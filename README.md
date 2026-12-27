@@ -6,6 +6,8 @@ A mod for [Herdr](https://herdr.dev). Stop thinking about which model, which eff
 
 ![ZeroShot](preview.png)
 
+![What you type, next to what your agent gets](docs/before-after.png)
+
 [Watch the first version get built.](https://youtu.be/ulPB3DrwgUI?t=789)
 
 ## Install
