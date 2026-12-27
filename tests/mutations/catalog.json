@@ -1,0 +1,319 @@
+{
+  "mutations": [
+    {
+      "id": "CF01",
+      "file": "catalog.js",
+      "find": "const folder = String(printed ?? \"\").replace(/\\r?\\n$/, \"\");",
+      "replace": "const folder = String(printed ?? \"\");",
+      "what": "the folder step's answer keeps its line break: every answer is refused, no rewrite ever"
+    },
+    {
+      "id": "CF02",
+      "file": "catalog.js",
+      "find": ": /^\\/[^\\r\\n\\0]*$/).test(folder)",
+      "replace": ": /^\\/[\\s\\S]*$/).test(folder)",
+      "what": "an answer of several lines (or with a NUL) is accepted as a folder"
+    },
+    {
+      "id": "CF03",
+      "file": "catalog.js",
+      "find": "  if (parts.some((part) => part === \".\" || part === \"..\")) return null;\n",
+      "replace": "",
+      "what": "a path with . or .. parts is accepted"
+    },
+    {
+      "id": "CF04",
+      "file": "catalog.js",
+      "find": "part === \".\" || part === \"..\"",
+      "replace": "part === \".\"",
+      "what": "a path with a .. part is accepted"
+    },
+    {
+      "id": "CF05",
+      "file": "catalog.js",
+      "find": "if (home.length === 0 || parts.at(-2) !== REWRITE_BASE_NAME",
+      "replace": "if (parts.at(-2) !== REWRITE_BASE_NAME",
+      "what": "a base straight under / is accepted"
+    },
+    {
+      "id": "CF06",
+      "file": "catalog.js",
+      "find": "if (home.length === 0 || parts.at(-2) !== REWRITE_BASE_NAME || ",
+      "replace": "if (home.length === 0 || ",
+      "what": "a folder under any parent is accepted, not only the mod's base"
+    },
+    {
+      "id": "CF07",
+      "file": "catalog.js",
+      "find": " || !REWRITE_FOLDER_NAME.test(parts.at(-1))) return null;",
+      "replace": ") return null;",
+      "what": "a folder of any name is accepted"
+    },
+    {
+      "id": "CF08",
+      "file": "catalog.js",
+      "find": "  if (localHome !== null && home.join(\"/\") !== split(localHome).join(\"/\")) return null;\n",
+      "replace": "",
+      "what": "a folder under another home than this account's is accepted"
+    },
+    {
+      "id": "CF09",
+      "file": "catalog.js",
+      "find": "home.join(\"/\") !== split(localHome).join(\"/\")",
+      "replace": "!home.join(\"/\").startsWith(split(localHome).join(\"/\"))",
+      "what": "a home whose path only starts like this account's is accepted"
+    },
+    {
+      "id": "CF10",
+      "file": "catalog.js",
+      "find": "(windows ? /^[A-Za-z]:[\\\\/][^\\r\\n\\0]*$/ :",
+      "replace": "(windows ? /^[^\\r\\n\\0]*$/ :",
+      "what": "Windows: a path with no drive letter is accepted"
+    },
+    {
+      "id": "CF11",
+      "file": "catalog.js",
+      "find": "const home = parts.slice(windows ? 1 : 0, -2);",
+      "replace": "const home = parts.slice(0, -2);",
+      "what": "Windows: a base straight under the drive is accepted"
+    },
+    {
+      "id": "CL01",
+      "file": "catalog.js",
+      "find": "    .replace(CONTROL_CHARACTERS, \" \")\n",
+      "replace": "",
+      "what": "titles keep control characters (terminal escape codes)"
+    },
+    {
+      "id": "CL02",
+      "file": "catalog.js",
+      "find": "    .replace(DIRECTION_MARKS, \"\")\n",
+      "replace": "",
+      "what": "titles keep marks that flip the reading direction"
+    },
+    {
+      "id": "CL03",
+      "file": "catalog.js",
+      "find": "    .replace(HALF_A_CHARACTER, \"\")\n",
+      "replace": "",
+      "what": "titles keep half characters (lone surrogates)"
+    },
+    {
+      "id": "CL04",
+      "file": "catalog.js",
+      "find": "      .replace(/\\s+/g, \" \")\n      .replace(LEADING_DASHES",
+      "replace": "      .replace(LEADING_DASHES",
+      "what": "runs of blanks in a title are not collapsed"
+    },
+    {
+      "id": "CL05",
+      "file": "catalog.js",
+      "find": "    .replace(LEADING_DASHES, \"\")\n",
+      "replace": "",
+      "what": "a title may start with a dash (read as an option by a CLI)"
+    },
+    {
+      "id": "CL06",
+      "file": "catalog.js",
+      "find": "    .slice(0, maxLength)\n",
+      "replace": "",
+      "what": "titles are not cut to length"
+    },
+    {
+      "id": "CL07",
+      "file": "catalog.js",
+      "find": "    .replace(/[\\uD800-\\uDBFF]$/, \"\")\n",
+      "replace": "",
+      "what": "a title cut between the halves of one character keeps the first half"
+    },
+    {
+      "id": "CL08",
+      "file": "catalog.js",
+      "find": "      .replace(/[\\uD800-\\uDBFF]$/, \"\")\n      .trim()\n",
+      "replace": "      .replace(/[\\uD800-\\uDBFF]$/, \"\")\n",
+      "what": "titles are not trimmed"
+    },
+    {
+      "id": "CL09",
+      "file": "catalog.js",
+      "find": "const CONTROL_CHARACTERS = /[\\u0000-\\u001F\\u007F-\\u009F]/g;",
+      "replace": "const CONTROL_CHARACTERS = /[\\u0000-\\u001F]/g;",
+      "what": "titles keep DEL and the C1 control characters (0x80-0x9F, one of them starts escape codes)"
+    },
+    {
+      "id": "CL10",
+      "file": "catalog.js",
+      "find": "const LEADING_DASHES = /^[\\s\\-\\u2010-\\u2015\\u2212\\uFE58\\uFE63\\uFF0D]+/;",
+      "replace": "const LEADING_DASHES = /^[\\s\\-]+/;",
+      "what": "only the plain dash is removed from a title's start, not its look-alikes"
+    },
+    {
+      "id": "CL11",
+      "file": "catalog.js",
+      "find": "const DIRECTION_MARKS = /[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]/g;",
+      "replace": "const DIRECTION_MARKS = /[\\u061C\\u200E\\u200F\\u202A-\\u202E]/g;",
+      "what": "titles keep the isolate marks (U+2066-2069)"
+    },
+    {
+      "id": "CR01",
+      "file": "catalog.js",
+      "find": "export const REWRITE_AGENT_IDS = [\"claude\", \"pi\"];",
+      "replace": "export const REWRITE_AGENT_IDS = [\"claude\", \"codex\", \"pi\"];",
+      "what": "Codex back on the list of CLIs that may rewrite"
+    },
+    {
+      "id": "CR02",
+      "file": "catalog.js",
+      "find": "export const REWRITE_AGENT_IDS = [\"claude\", \"pi\"];",
+      "replace": "export const REWRITE_AGENT_IDS = [\"claude\", \"antigravity\", \"pi\"];",
+      "what": "Antigravity back on the list of CLIs that may rewrite"
+    },
+    {
+      "id": "CR03",
+      "file": "catalog.js",
+      "find": "export const REWRITE_AGENT_IDS = [\"claude\", \"pi\"];",
+      "replace": "export const REWRITE_AGENT_IDS = [\"pi\", \"claude\"];",
+      "what": "Auto tries Pi before Claude"
+    },
+    {
+      "id": "CR04",
+      "file": "catalog.js",
+      "find": "export const REWRITE_AGENT_IDS = [\"claude\", \"pi\"];",
+      "replace": "export const REWRITE_AGENT_IDS = [\"claude\"];",
+      "what": "Pi may no longer rewrite"
+    },
+    {
+      "id": "CN01",
+      "file": "catalog.js",
+      "find": "if (cleanTitle) argv.push(`--name=${cleanTitle}`);",
+      "replace": "if (cleanTitle) argv.push(\"--name\", cleanTitle);",
+      "what": "Claude: the name is given as two tokens again"
+    },
+    {
+      "id": "CN02",
+      "file": "catalog.js",
+      "find": "if (cleanTitle) argv.push(\"--name\", cleanTitle);",
+      "replace": "if (cleanTitle) argv.push(`--name=${cleanTitle}`);",
+      "what": "Pi: the name is given as one token, which Pi answers with Unknown option"
+    },
+    {
+      "id": "CN03",
+      "file": "catalog.js",
+      "find": "  const cleanTitle = cleanLabel(title, 48);",
+      "replace": "  const cleanTitle = cleanLabel(title, 480);",
+      "what": "session names up to 480 characters"
+    },
+    {
+      "id": "CN04",
+      "file": "catalog.js",
+      "find": "let promptText = String(prompt ?? \"\").replace(/\\0/g, \"\");",
+      "replace": "let promptText = String(prompt ?? \"\");",
+      "what": "a NUL byte stays in the prompt (the program cannot be started)"
+    },
+    {
+      "id": "CN05",
+      "file": "catalog.js",
+      "find": "export const PROMPT_BYTE_LIMIT = 64 * 1024;",
+      "replace": "export const PROMPT_BYTE_LIMIT = 640 * 1024;",
+      "what": "the 64 KB cut becomes 640 KB (Linux refuses one argument over 128 KB)"
+    },
+    {
+      "id": "CN06",
+      "file": "catalog.js",
+      "find": "const promptTruncated = cutToBytes(promptText, PROMPT_BYTE_LIMIT).length < promptText.length;",
+      "replace": "const promptTruncated = false;",
+      "what": "the prompt is never cut"
+    },
+    {
+      "id": "CN07",
+      "file": "catalog.js",
+      "find": "${cutToBytes(promptText, PROMPT_BYTE_LIMIT - PROMPT_CUT_NOTICE.length)}${PROMPT_CUT_NOTICE}",
+      "replace": "${cutToBytes(promptText, PROMPT_BYTE_LIMIT)}${PROMPT_CUT_NOTICE}",
+      "what": "a cut prompt is 64 KB plus the notice, over the limit"
+    },
+    {
+      "id": "CN08",
+      "file": "catalog.js",
+      "find": "if (bytes > maxBytes) return str.slice(0, i);",
+      "replace": "if (bytes >= maxBytes) return str.slice(0, i);",
+      "what": "the cut is off by one: text of exactly the limit loses its last character"
+    },
+    {
+      "id": "CN09",
+      "file": "catalog.js",
+      "find": "if (bytes > maxBytes) return str.slice(0, i);\n    i += codePoint > 0xffff ? 2 : 1;",
+      "replace": "if (bytes > maxBytes) return str.slice(0, i);\n    i += 1;",
+      "what": "the cut walks emoji half by half (may end inside a character, miscounts bytes)"
+    },
+    {
+      "id": "CN10",
+      "file": "catalog.js",
+      "find": "codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4",
+      "replace": "codePoint < 0x800 ? 1 : codePoint < 0x10000 ? 3 : 4",
+      "what": "two-byte characters counted as one byte (accented text goes over the limit)"
+    },
+    {
+      "id": "CN11",
+      "file": "catalog.js",
+      "find": "${cutToBytes(promptText, PROMPT_BYTE_LIMIT - PROMPT_CUT_NOTICE.length)}${PROMPT_CUT_NOTICE}",
+      "replace": "${cutToBytes(promptText, PROMPT_BYTE_LIMIT - PROMPT_CUT_NOTICE.length)}",
+      "what": "the agent is not told its prompt was cut"
+    },
+    {
+      "id": "CT01",
+      "file": "catalog.js",
+      "find": "\"--tools\", \"\", \"--safe-mode\", \"--setting-sources\", \"user\"];",
+      "replace": "\"--tools\", \"\", \"--setting-sources\", \"user\"];",
+      "what": "Claude rewrite runs without --safe-mode"
+    },
+    {
+      "id": "CT02",
+      "file": "catalog.js",
+      "find": "\"--safe-mode\", \"--setting-sources\", \"user\"];",
+      "replace": "\"--safe-mode\", \"--setting-sources\", \"user,project\"];",
+      "what": "Claude rewrite also loads the settings of the folder it starts in"
+    },
+    {
+      "id": "CT03",
+      "file": "catalog.js",
+      "find": "const args = [\"--print\", \"--no-session-persistence\", \"--tools\",",
+      "replace": "const args = [\"--print\", \"--tools\",",
+      "what": "Claude rewrite keeps a copy of the text (session saved)"
+    },
+    {
+      "id": "CT04",
+      "file": "catalog.js",
+      "find": "\"--no-skills\", \"--no-context-files\", \"--no-session\"];",
+      "replace": "\"--no-skills\", \"--no-session\"];",
+      "what": "Pi rewrite reads instruction files from its folder"
+    },
+    {
+      "id": "CT05",
+      "file": "catalog.js",
+      "find": "\"--no-context-files\", \"--no-session\"];",
+      "replace": "\"--no-context-files\"];",
+      "what": "Pi rewrite keeps a copy of the text (session saved)"
+    },
+    {
+      "id": "CT06",
+      "file": "catalog.js",
+      "find": "[\"--no-tools\", \"--no-mcp\", \"--no-extensions\",",
+      "replace": "[\"--no-tools\", \"--no-extensions\",",
+      "what": "Pi rewrite starts the account's MCP servers"
+    },
+    {
+      "id": "CT07",
+      "file": "catalog.js",
+      "find": "\"--no-mcp\", \"--no-extensions\", \"--no-skills\",",
+      "replace": "\"--no-mcp\", \"--no-skills\",",
+      "what": "Pi rewrite loads extensions"
+    },
+    {
+      "id": "CT08",
+      "file": "catalog.js",
+      "find": "\"--no-extensions\", \"--no-skills\", \"--no-context-files\",",
+      "replace": "\"--no-extensions\", \"--no-context-files\",",
+      "what": "Pi rewrite loads skills"
+    }
+  ]
+}

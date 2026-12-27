@@ -1,0 +1,87 @@
+name: Release
+
+# A tag like v1.2.3 on a commit makes a release of that commit: every CI job runs on it, the
+# archive is packed and checked, signed with a record of how it was built, and published with the
+# notes of that version from CHANGELOG.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+# No job stores or restores a cache, so a poisoned cache has nothing to reach.
+cache-mode: none
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # "$/" is this repository at the commit being released: the CI workflow as the tag has it.
+  verify:
+    name: verify
+    permissions:
+      contents: read
+    uses: $/.github/workflows/ci.yml
+
+  # Runs code from the repository, so its token can only read.
+  pack:
+    name: pack
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Pack the tagged commit
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/pack-release.mjs "$TAG" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
+
+  # The only job with a token that can write. It checks out nothing and runs no code from the
+  # repository: it takes the files the pack job built, and publishes them.
+  publish:
+    name: publish
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the build record
+      attestations: write # store it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Check the archive against its checksum
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Sign a record of where and how the archive was built
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      # Draft first, files attached, then published: a published release may be locked against
+      # change, so it must be complete at that moment.
+      - name: Publish the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file RELEASE-NOTES.md ./*.zip SHA256SUMS
+          gh release edit "$TAG" --draft=false

@@ -1,0 +1,277 @@
+{
+  "mutations": [
+    {
+      "id": "TB01",
+      "file": "triage.js",
+      "find": "  if (typeof sleep !== \"function\") return work;\n  let timer;",
+      "replace": "  if (typeof sleep === \"function\") return work;\n  let timer;",
+      "what": "the mod's clock is never started: the work is awaited alone"
+    },
+    {
+      "id": "TB02",
+      "file": "triage.js",
+      "find": "    timer = Promise.resolve(sleep(ms));\n  } catch {\n    return work;\n  }",
+      "replace": "    timer = Promise.resolve(sleep(ms));\n  } catch {\n    return Promise.reject(new Error(\"timed out\"));\n  }",
+      "what": "a wait that throws stops the work instead of leaving it to the host"
+    },
+    {
+      "id": "TB03",
+      "file": "triage.js",
+      "find": "    () => new Promise(() => {}),\n  );\n  return Promise.race([work, timeUp]);",
+      "replace": "    () => Promise.reject(new Error(\"timed out\")),\n  );\n  return Promise.race([work, timeUp]);",
+      "what": "a wait that fails counts as time over"
+    },
+    {
+      "id": "TB04",
+      "file": "triage.js",
+      "find": "Object.assign(new Error(`timed out after ${ms} ms`), { ranOutOfTime: true })",
+      "replace": "Object.assign(new Error(`stopped after ${ms} ms`), { ranOutOfTime: true })",
+      "what": "time over reads as something other than a timeout"
+    },
+    {
+      "id": "TB05",
+      "file": "triage.js",
+      "find": "() => Promise.reject(Object.assign(new Error(`timed out after ${ms} ms`), { ranOutOfTime: true })),",
+      "replace": "() => null,",
+      "what": "time over resolves with nothing instead of rejecting"
+    },
+    {
+      "id": "TB06",
+      "file": "triage.js",
+      "find": "res = await endsWithin(made, TRANSLATOR_FOLDER_TIMEOUT_MS, sleep);",
+      "replace": "res = await made;",
+      "what": "the folder step is awaited without the mod's clock"
+    },
+    {
+      "id": "TB07",
+      "file": "triage.js",
+      "find": "res = await endsWithin(made, TRANSLATOR_FOLDER_TIMEOUT_MS, sleep);",
+      "replace": "res = await endsWithin(made, TRANSLATOR_FOLDER_TIMEOUT_MS * 10, sleep);",
+      "what": "the folder step's own clock runs ten times as long"
+    },
+    {
+      "id": "TB08",
+      "file": "triage.js",
+      "find": "const structured = await endsWithin(ran, left, sleep);",
+      "replace": "const structured = await ran;",
+      "what": "the program is awaited without the mod's clock"
+    },
+    {
+      "id": "TB09",
+      "file": "triage.js",
+      "find": "const structured = await endsWithin(ran, left, sleep);",
+      "replace": "const structured = await endsWithin(ran, left + TRANSLATOR_FOLDER_TIMEOUT_MS, sleep);",
+      "what": "the program's own clock runs past what is left"
+    },
+    {
+      "id": "TB10",
+      "file": "triage.js",
+      "find": "await makeTranslatorFolder(machine, sleep);",
+      "replace": "await makeTranslatorFolder(machine);",
+      "what": "the folder step is not handed the wait"
+    },
+    {
+      "id": "TB11",
+      "file": "triage.js",
+      "find": "                isCancelled,\n                sleep,\n              }),",
+      "replace": "                isCancelled,\n              }),",
+      "what": "the launch does not pass its wait on to the rewrite"
+    },
+    {
+      "id": "TB12",
+      "file": "triage.js",
+      "find": "await settleWithin(removeTranslatorFolder(folder, machine), wait, sleep);",
+      "replace": "await removeTranslatorFolder(folder, machine);",
+      "what": "the removal is waited for without end"
+    },
+    {
+      "id": "TB13",
+      "file": "triage.js",
+      "find": "await settleWithin(removeTranslatorFolder(folder, machine), wait, sleep);",
+      "replace": "await settleWithin(null, wait, sleep);",
+      "what": "the removal is no longer asked for"
+    },
+    {
+      "id": "TB14",
+      "file": "triage.js",
+      "find": "const wait = Math.min(TRANSLATOR_FOLDER_TIMEOUT_MS, Math.max(0, deadline - Date.now()));",
+      "replace": "const wait = Math.max(0, deadline - Date.now());",
+      "what": "the removal may be waited for until the 75 seconds end"
+    },
+    {
+      "id": "TB15",
+      "file": "triage.js",
+      "find": "const wait = Math.min(TRANSLATOR_FOLDER_TIMEOUT_MS, Math.max(0, deadline - Date.now()));",
+      "replace": "const wait = TRANSLATOR_FOLDER_TIMEOUT_MS;",
+      "what": "the removal is always given its 5 seconds, past the 75 too"
+    },
+    {
+      "id": "TB16",
+      "file": "triage.js",
+      "find": "const wait = Math.min(TRANSLATOR_FOLDER_TIMEOUT_MS, Math.max(0, deadline - Date.now()));",
+      "replace": "const wait = Math.min(TRANSLATOR_FOLDER_TIMEOUT_MS, deadline - Date.now());",
+      "what": "past the limit the removal's wait goes below zero"
+    },
+    {
+      "id": "TB17",
+      "file": "triage.js",
+      "find": "Object.assign(new Error(`timed out after ${ms} ms`), { ranOutOfTime: true })",
+      "replace": "Object.assign(new Error(`timed out after ${ms} ms`), { ranOutOfTime: false })",
+      "what": "time over is not marked as out of time"
+    },
+    {
+      "id": "RP01",
+      "file": "rewrite-pipeline.js",
+      "find": "export const REWRITE_BUDGET_MS = 75000;",
+      "replace": "export const REWRITE_BUDGET_MS = 750000;",
+      "what": "the rewrite may take 750 s instead of 75 s"
+    },
+    {
+      "id": "RP02",
+      "file": "rewrite-pipeline.js",
+      "find": "export const REWRITE_MIN_STEP_MS = 10000;",
+      "replace": "export const REWRITE_MIN_STEP_MS = 0;",
+      "what": "a rewrite step is started with any time left, however little"
+    },
+    {
+      "id": "RP03",
+      "file": "rewrite-pipeline.js",
+      "find": "const timeLeft = () => tDraft + REWRITE_BUDGET_MS - nowFn();",
+      "replace": "const timeLeft = () => REWRITE_BUDGET_MS;",
+      "what": "the budget never counts down: every step gets the full 75 s"
+    },
+    {
+      "id": "RP04",
+      "file": "rewrite-pipeline.js",
+      "find": "if (reviewWanted && timeLeft() < REWRITE_MIN_STEP_MS) {",
+      "replace": "if (reviewWanted && false) {",
+      "what": "the review is started with no time left"
+    },
+    {
+      "id": "RP05",
+      "file": "rewrite-pipeline.js",
+      "find": "if (findings.needsRevision && timeLeft() < REWRITE_MIN_STEP_MS) {",
+      "replace": "if (findings.needsRevision && false) {",
+      "what": "the revision is started with no time left"
+    },
+    {
+      "id": "RP06",
+      "file": "rewrite-pipeline.js",
+      "find": "(part) => part.length > SCRUB_MAX_CHARS,",
+      "replace": "(part) => false,",
+      "what": "a draft longer than the scrubber reads is revised from its reviewed start only"
+    },
+    {
+      "id": "RP07",
+      "file": "rewrite-pipeline.js",
+      "find": "[normDraft.rewritten_prompt, ...normDraft.workstreams].some(",
+      "replace": "[normDraft.rewritten_prompt].some(",
+      "what": "an over-long workstream no longer stops the revision"
+    },
+    {
+      "id": "RP08",
+      "file": "rewrite-pipeline.js",
+      "find": "(draftReadInPart || utf8Bytes(revPayload) > PROMPT_BYTE_LIMIT)",
+      "replace": "(utf8Bytes(revPayload) > PROMPT_BYTE_LIMIT)",
+      "what": "the revision runs although the draft was only read in part"
+    },
+    {
+      "id": "RP09",
+      "file": "rewrite-pipeline.js",
+      "find": "(draftReadInPart || utf8Bytes(revPayload) > PROMPT_BYTE_LIMIT)",
+      "replace": "(draftReadInPart)",
+      "what": "a revision request over 64 KB is sent"
+    },
+    {
+      "id": "RP10",
+      "file": "rewrite-pipeline.js",
+      "find": "rewriteFailure: usedRewrite ? null : rewriteFailure,",
+      "replace": "rewriteFailure,",
+      "what": "a launch that was rewritten can still be reported as not rewritten"
+    },
+    {
+      "id": "RP11",
+      "file": "rewrite-pipeline.js",
+      "find": "rewriteFailure: usedRewrite ? null : rewriteFailure,",
+      "replace": "rewriteFailure: null,",
+      "what": "the launch never reports that it was not rewritten"
+    },
+    {
+      "id": "RP12",
+      "file": "rewrite-pipeline.js",
+      "find": "rewriteFailure = toastReason(draftRes?.error || \"no usable rewrite came back\", draftRes?.whatToDo);",
+      "replace": "rewriteFailure = draftRes?.error || \"no usable rewrite came back\";",
+      "what": "the failure reason goes to the toast unscrubbed and uncut"
+    },
+    {
+      "id": "RP13",
+      "file": "rewrite-pipeline.js",
+      "find": "rewriteFailure = toastReason(err?.message ?? err ?? \"the rewrite stopped with an error\");",
+      "replace": "rewriteFailure = String(err?.message ?? err ?? \"the rewrite stopped with an error\");",
+      "what": "an unexpected error's text goes to the toast unscrubbed and uncut"
+    },
+    {
+      "id": "RP14",
+      "file": "rewrite-pipeline.js",
+      "find": "      if (!usedRewrite) notices.push(NOT_REWRITTEN_NOTICE);\n",
+      "replace": "",
+      "what": "after an unexpected error the agent is not told the text is as typed"
+    },
+    {
+      "id": "RP15",
+      "file": "rewrite-pipeline.js",
+      "find": "const TOAST_REASON_MAX = 200;",
+      "replace": "const TOAST_REASON_MAX = 20000;",
+      "what": "a failure reason of any length fills the toast"
+    },
+    {
+      "id": "RP16",
+      "file": "rewrite-pipeline.js",
+      "find": "const oneLine = scrubString(String(text ?? \"\").slice(0, 4000))",
+      "replace": "const oneLine = String(text ?? \"\").slice(0, 4000)",
+      "what": "the toast reason is not scrubbed of secrets"
+    },
+    {
+      "id": "RP17",
+      "file": "rewrite-pipeline.js",
+      "find": "    .replace(/[\\u0000-\\u001f\\u007f-\\u009f]+/g, \" \")\n",
+      "replace": "",
+      "what": "the toast reason keeps control characters (escape codes)"
+    },
+    {
+      "id": "RP18",
+      "file": "rewrite-pipeline.js",
+      "find": "        }),\n        PROMPT_BYTE_LIMIT,\n      );",
+      "replace": "        }),\n        Infinity,\n      );",
+      "what": "the rewrite request is not cut to 64 KB"
+    },
+    {
+      "id": "RP19",
+      "file": "rewrite-pipeline.js",
+      "find": "cutToBytes(structured.rewritten_prompt.trim(), PROMPT_BYTE_LIMIT)",
+      "replace": "structured.rewritten_prompt.trim()",
+      "what": "a rewrite of any size is accepted from the CLI"
+    },
+    {
+      "id": "RP20",
+      "file": "rewrite-pipeline.js",
+      "find": "    if (room < 0) break;\n",
+      "replace": "",
+      "what": "workstreams of any total size are accepted from the CLI"
+    },
+    {
+      "id": "RP21",
+      "file": "rewrite-pipeline.js",
+      "find": "pickedHarness:\n      modelById(overrides.overrideModel, extraModels, discoveredModels)?.harness ?? overrides.overrideHarness,",
+      "replace": "pickedHarness: \"auto\",",
+      "what": "the picked agent is not told to the rewrite choice: another company's CLI may rewrite"
+    },
+    {
+      "id": "RP22",
+      "file": "rewrite-pipeline.js",
+      "find": "pickedHarness:\n      modelById(overrides.overrideModel, extraModels, discoveredModels)?.harness ?? overrides.overrideHarness,",
+      "replace": "pickedHarness: overrides.overrideHarness,",
+      "what": "a picked model does not count as picking its agent for the rewrite"
+    }
+  ]
+}

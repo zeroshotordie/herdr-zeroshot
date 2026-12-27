@@ -1,0 +1,29 @@
+{
+  "mutations": [],
+  "equivalent": [
+    {
+      "id": "Z01",
+      "file": "catalog.js",
+      "find": "export const REWRITE_AGENT_IDS = [\"claude\", \"pi\"];",
+      "replace": "export const REWRITE_AGENT_IDS = [\"claude\", \"pi\"]; // unchanged",
+      "what": "a comment added",
+      "reason": "Control. A comment changes nothing the mod does. If the replay counts this as caught, it is measuring something other than behaviour and none of its numbers mean anything."
+    },
+    {
+      "id": "Z02",
+      "file": "triage.js",
+      "find": "const OUT_OF_TIME = \"the rewrite ran out of time\";",
+      "replace": "const OUT_OF_TIME = \"the rewrite ran\" + \" out of time\";",
+      "what": "one text built from two halves",
+      "reason": "Control. The two halves join into the same text before anything reads it."
+    },
+    {
+      "id": "Z03",
+      "file": "time-core.js",
+      "find": "  const age = now - at;",
+      "replace": "  const age = -(at - now);",
+      "what": "the same subtraction written the other way round",
+      "reason": "Control. Both forms give the same number for every pair of times."
+    }
+  ]
+}

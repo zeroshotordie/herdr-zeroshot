@@ -1,0 +1,259 @@
+{
+  "mutations": [
+    {
+      "id": "L01",
+      "file": "triage.js",
+      "find": "if (res.code !== 0) {",
+      "replace": "if (false) {",
+      "what": "translator's non-zero exit code is ignored"
+    },
+    {
+      "id": "L02",
+      "file": "triage.js",
+      "find": "if (providerId === \"claude\" && env?.is_error) {",
+      "replace": "if (providerId === \"claude\" && false) {",
+      "what": "Claude's is_error reply is accepted as a brief"
+    },
+    {
+      "id": "L03",
+      "file": "triage.js",
+      "find": "if (!structured?.rewritten_prompt) {",
+      "replace": "if (false) {",
+      "what": "empty translator output is accepted"
+    },
+    {
+      "id": "L04",
+      "file": "triage.js",
+      "find": "{ cwd: folder, on: machine || null, timeout: timeoutMs }",
+      "replace": "{ cwd: folder, on: machine || null, timeout: 0 }",
+      "what": "translator timeout removed"
+    },
+    {
+      "id": "L05",
+      "file": "triage.js",
+      "find": "{ cwd: folder, on: machine || null, timeout: timeoutMs }",
+      "replace": "{ cwd: undefined, on: machine || null, timeout: timeoutMs }",
+      "what": "translator no longer starts in its own empty folder"
+    },
+    {
+      "id": "L06",
+      "file": "triage.js",
+      "find": "if (!result || result.cancelled || isCancelled()) {",
+      "replace": "if (!result || result.cancelled) {",
+      "what": "a cancel that lands during the last routing step no longer stops the launch"
+    },
+    {
+      "id": "L07",
+      "file": "triage.js",
+      "find": "yolo: Boolean(job.yolo),",
+      "replace": "yolo: true,",
+      "what": "skip-permissions forced on for every launch"
+    },
+    {
+      "id": "L08",
+      "file": "triage.js",
+      "find": "if (job.createNewSpace || !job.spaceId) {",
+      "replace": "if (job.createNewSpace && !job.spaceId) {",
+      "what": "\"new space\" choice ignored when a space id exists"
+    },
+    {
+      "id": "L09",
+      "file": "triage.js",
+      "find": "    if (job.machine) args.machine = job.machine;\n",
+      "replace": "",
+      "what": "remote machine dropped: the session starts on this computer instead"
+    },
+    {
+      "id": "L10",
+      "file": "triage.js",
+      "find": "      space: job.spaceId,",
+      "replace": "      space: job.newSpaceName,",
+      "what": "tab opened in the wrong space (argument swapped)"
+    },
+    {
+      "id": "L11",
+      "file": "triage.js",
+      "find": "      if (job.folder) args.folder = job.folder;\n      if (launch.usesTaskField && launch.task) args.task = launch.task;\n      run(\"tab.new\", args);",
+      "replace": "      if (launch.usesTaskField && launch.task) args.task = launch.task;\n      run(\"tab.new\", args);",
+      "what": "project folder dropped for a new tab"
+    },
+    {
+      "id": "L12",
+      "file": "triage.js",
+      "find": "  const recorded = await settleWithin(historyWrite, HISTORY_WRITE_WAIT_MS, sleep);",
+      "replace": "  const recorded = { ok: true };",
+      "what": "history write no longer awaited before returning"
+    },
+    {
+      "id": "L13",
+      "file": "triage.js",
+      "find": "platform: job.machine ? null : (win()?.platform ?? null),",
+      "replace": "platform: null,",
+      "what": "Windows size clamp never applied"
+    },
+    {
+      "id": "L14",
+      "file": "triage.js",
+      "find": "? (prompt, opts) => queryJevRouting(prompt, { ...opts, sleep })\n          : null,",
+      "replace": "? (prompt, opts) => queryJevRouting(prompt, { ...opts, sleep })\n          : (prompt, opts) => queryJevRouting(prompt, { ...opts, sleep }),",
+      "what": "cloud routing is called even when the user paused it or has no key"
+    },
+    {
+      "id": "L15",
+      "file": "triage.js",
+      "find": "const mode = normalizeLaunchMode(job?.launchMode ?? \"translate\");",
+      "replace": "const mode = \"translate\";",
+      "what": "Raw mode ignored: the prompt is always sent to the translator"
+    },
+    {
+      "id": "L16",
+      "file": "triage.js",
+      "find": "      : sanitizeForNetwork(err?.message ?? err ?? `${id} translation failed`);",
+      "replace": "      : String(err?.message ?? err ?? `${id} translation failed`);",
+      "what": "translator error text no longer scrubbed (escape removed)"
+    },
+    {
+      "id": "L17",
+      "file": "triage.js",
+      "find": "      if (launch.usesTaskField && launch.task) args.task = launch.task;\n      run(\"space.new\", args);",
+      "replace": "      run(\"space.new\", args);",
+      "what": "generic agents in a new space get no prompt at all"
+    },
+    {
+      "id": "L18",
+      "file": "triage.js",
+      "find": "level: plan.degradedFromJev || cutNote || notRewritten ? \"warning\" : \"success\",",
+      "replace": "level: \"success\",",
+      "what": "truncation / degraded warning shown as plain success"
+    },
+    {
+      "id": "L20",
+      "file": "triage.js",
+      "find": "        argv: launch.argv,\n        focus,\n      };\n      if (job.folder) args.folder = job.folder;\n      if (job.machine)",
+      "replace": "        argv: launch.argv,\n        focus: true,\n      };\n      if (job.folder) args.folder = job.folder;\n      if (job.machine)",
+      "what": "background launch setting ignored for new spaces"
+    },
+    {
+      "id": "C01",
+      "file": "catalog.js",
+      "find": "    if (cleanTitle) argv.push(`--name=${cleanTitle}`);\n    argv.push(\"--\", promptText);",
+      "replace": "    if (cleanTitle) argv.push(`--name=${cleanTitle}`);\n    argv.push(promptText);",
+      "what": "Claude: `--` guard before the prompt removed"
+    },
+    {
+      "id": "C02",
+      "file": "catalog.js",
+      "find": "if (finalEffort) argv.push(\"-c\", `model_reasoning_effort=\"${finalEffort}\"`);\n    argv.push(\"--\", promptText);",
+      "replace": "if (finalEffort) argv.push(\"-c\", `model_reasoning_effort=\"${finalEffort}\"`);\n    argv.push(promptText);",
+      "what": "Codex: `--` guard before the prompt removed"
+    },
+    {
+      "id": "C03",
+      "file": "catalog.js",
+      "find": "    if (cleanTitle) argv.push(\"--name\", cleanTitle);\n    argv.push(\"--\", promptText);",
+      "replace": "    if (cleanTitle) argv.push(\"--name\", cleanTitle);\n    argv.push(promptText);",
+      "what": "Pi: `--` guard before the prompt removed"
+    },
+    {
+      "id": "C04",
+      "file": "catalog.js",
+      "find": "argv.push(`--prompt-interactive=${promptText}`);",
+      "replace": "argv.push(\"--prompt-interactive\", promptText);",
+      "what": "Antigravity: prompt split into its own argument"
+    },
+    {
+      "id": "C05",
+      "file": "catalog.js",
+      "find": "argv.push(`--prompt=${promptText}`);",
+      "replace": "argv.push(\"--prompt\", promptText);",
+      "what": "OpenCode: prompt split into its own argument"
+    },
+    {
+      "id": "C06",
+      "file": "catalog.js",
+      "find": "  yolo = false,\n  platform = null,",
+      "replace": "  yolo = true,\n  platform = null,",
+      "what": "skip-permissions default flipped to on in the command builder"
+    },
+    {
+      "id": "C07",
+      "file": "catalog.js",
+      "find": "if (yolo && !argv.includes(\"--dangerously-bypass-approvals-and-sandbox\")) {",
+      "replace": "if (!argv.includes(\"--dangerously-bypass-approvals-and-sandbox\")) {",
+      "what": "Codex always launched with approvals and sandbox bypassed"
+    },
+    {
+      "id": "C08",
+      "file": "catalog.js",
+      "find": "promptText.length > WINDOWS_ARGV_CHAR_LIMIT) {",
+      "replace": "promptText.length > WINDOWS_ARGV_CHAR_LIMIT * 10) {",
+      "what": "Windows clamp starts ten times too late"
+    },
+    {
+      "id": "C09",
+      "file": "catalog.js",
+      "find": "  const cleanTitle = cleanLabel(title, 48);",
+      "replace": "  const cleanTitle = title ? String(title).trim().slice(0, 48) : \"\";",
+      "what": "the session name is no longer cleaned (line breaks, escape codes, leading dashes)"
+    },
+    {
+      "id": "C10",
+      "file": "catalog.js",
+      "find": "    if (!argv.includes(\"--no-daemon\")) argv.push(\"--no-daemon\");\n",
+      "replace": "",
+      "what": "Codex `--no-daemon` dropped"
+    },
+    {
+      "id": "C11",
+      "file": "catalog.js",
+      "find": "    task: promptText,\n    harness: finalHarness,",
+      "replace": "    task: \"\",\n    harness: finalHarness,",
+      "what": "generic agents receive an empty task"
+    },
+    {
+      "id": "C12",
+      "file": "catalog.js",
+      "find": "if (finalEffort) argv.push(\"--thinking\", finalEffort === \"max\" ? \"xhigh\" : finalEffort);",
+      "replace": "if (finalEffort) argv.push(\"--thinking\", finalEffort);",
+      "what": "Pi gets an effort word it does not know"
+    },
+    {
+      "id": "C13",
+      "file": "catalog.js",
+      "find": "const args = [\"--print\", \"--no-session-persistence\", \"--tools\", \"\", \"--safe-mode\", \"--setting-sources\", \"user\"];",
+      "replace": "const args = [\"--print\", \"--no-session-persistence\", \"--safe-mode\", \"--setting-sources\", \"user\"];",
+      "what": "Claude translator runs with all its tools enabled"
+    },
+    {
+      "id": "C14",
+      "file": "catalog.js",
+      "find": "const args = [\"exec\", \"--sandbox\", \"read-only\", \"--ephemeral\", \"--skip-git-repo-check\"];",
+      "replace": "const args = [\"exec\", \"--ephemeral\", \"--skip-git-repo-check\"];",
+      "what": "Codex translator loses its read-only sandbox"
+    },
+    {
+      "id": "C15",
+      "file": "catalog.js",
+      "find": "    args.push(\"--\", body);\n    return { bin: \"claude\", args };",
+      "replace": "    args.push(body);\n    return { bin: \"claude\", args };",
+      "what": "Claude translator: `--` guard before the payload removed"
+    },
+    {
+      "id": "C16",
+      "file": "catalog.js",
+      "find": "const args = [\"--no-tools\", \"--no-mcp\",",
+      "replace": "const args = [\"--no-mcp\",",
+      "what": "Pi translator runs with tools"
+    }
+  ],
+  "equivalent": [
+    {
+      "id": "L19",
+      "file": "triage.js",
+      "find": "  if (isCancelled?.()) return { ok: false, error: \"Cancelled\" };\n",
+      "replace": "",
+      "what": "the launch step no longer asks about a cancel before it starts the rewrite program",
+      "reason": "The pipeline asks the same question in the same turn, right before each of its two calls into this function, and nothing can pause between the two checks: a cancel is never seen by one and missed by the other. The bug this id first named (a cancel did not stop the second program after the first failed) cannot be planted any more: since D36 there is no second program."
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "slug": "zeroshot",
+  "name": "ZeroShot",
+  "shortName": "ZeroShot",
+  "tagline": "Type half an idea. ZeroShot rewrites it into a real prompt and starts an agent on it.",
+  "publisher": "Zero Shot or Die",
+  "repo": "herdr-zeroshot",
+  "shortcut": {
+    "macos": "cmd-i",
+    "other": "ctrl-shift-i"
+  },
+  "paletteGroup": "Agent",
+  "paletteWords": "new session prompt route dispatch triage model effort team lead orchestrator claude gemini codex pi opencode jev"
+}

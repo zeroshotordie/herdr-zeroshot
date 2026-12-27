@@ -1,0 +1,24 @@
+# Weekly update proposals for the pinned actions and the two dev tools. A new version waits seven
+# days before it is proposed, the same wait .npmrc sets for installs: most bad releases are pulled
+# within days. Security fixes are not held back by the wait.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      dev-tools:
+        patterns: ["*"]

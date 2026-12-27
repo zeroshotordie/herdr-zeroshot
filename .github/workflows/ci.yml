@@ -1,0 +1,231 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release workflow runs every job here before it packs anything.
+  workflow_call:
+
+permissions: {}
+
+# No job stores or restores a cache, so a poisoned cache has nothing to reach.
+cache-mode: none
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # A pull request is tested as its own last commit, not as GitHub's trial merge: the trial merge
+  # is a commit GitHub writes, and the clean-room history tests would judge GitHub instead.
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  # Commits in a pull request from anyone but the owner carry that person's name and clock. Both
+  # are re-made when the maintainer lands the change, so the two history tests are skipped there.
+  # Every other clean-room test still runs.
+  SKIP_HISTORY: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login != github.repository_owner && '--test-skip-pattern=Published.history' || '' }}
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run lint
+
+  types:
+    name: types
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run typecheck
+
+  # The suite needs nothing installed, so this job never runs npm ci. A healthy run takes a minute
+  # or two. The job's limit is far above that on purpose: a test that never ends is named after
+  # three minutes (the limit is in the test script), and several of them in one file, one after
+  # the other, must still be named before the job is stopped. On Node 24 and 26 the file of such
+  # a test may run on, and then this limit is what ends the job. The same goes for the parity and
+  # coverage jobs.
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24, 26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm test -- ${SKIP_HISTORY:+"$SKIP_HISTORY"}
+        shell: bash
+
+  # The same suite once more, with Node made to behave like Herdr's engine for the mod's code:
+  # frozen Object and Array prototypes, no Intl or TextEncoder, timers that throw. The runners
+  # have no Herdr, and a test that passes in plain Node says nothing about that engine.
+  parity:
+    name: parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: npm run test:parity -- ${SKIP_HISTORY:+"$SKIP_HISTORY"}
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: npm run coverage -- ${SKIP_HISTORY:+"$SKIP_HISTORY"}
+
+  # The only job that sees the whole history; the others test a one-commit checkout.
+  clean-room:
+    name: clean-room
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: npm test -- ${SKIP_HISTORY:+"$SKIP_HISTORY"} tests/clean-room.test.mjs tests/clean-room-history.test.mjs
+
+  rebrand:
+    name: rebrand
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node scripts/rebrand.mjs --check
+
+  # GitHub's runners have no Herdr, so here both steps print "skipped". They are real checks on
+  # any machine or runner where herdr-app is installed: the first loads the mod in Herdr, the
+  # second runs the pure modules and the fixture texts inside Herdr's engine.
+  herdr-check:
+    name: herdr-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node tests/herdr-check.mjs --optional
+      - run: node tests/engine/in-engine.mjs --optional
+
+  workflows:
+    name: workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Lint the workflows for mistakes (actionlint)
+        run: npm run lint:workflows
+      - name: Audit the workflows for security problems (zizmor)
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          persona: pedantic
+          # Findings fail this job instead of going to the Security tab.
+          advanced-security: false
+
+  # One job that says whether every job above passed: the one result to read on a commit or a
+  # pull request. It is not a required check on main: this workflow starts after a push, so
+  # requiring it would refuse every direct push.
+  all-green:
+    name: all-green
+    if: always()
+    needs: [lint, types, test, parity, coverage, clean-room, rebrand, herdr-check, workflows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Every job above succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

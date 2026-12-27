@@ -1,0 +1,56 @@
+name: Bug report
+description: Something the mod does wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **A security problem does not go here.** This page is public. Report it the private way described in SECURITY.md, in the root of this repository.
+
+        Please use made-up text in examples: no real prompts, keys, names or paths.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+      description: The shortest list of steps that shows the problem, starting from opening the dialog.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the mod
+      description: The release tag you installed, for example v1.1.0.
+    validations:
+      required: true
+  - type: input
+    id: herdr
+    attributes:
+      label: Herdr version
+      description: The first line that `herdr-app --version` prints.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS, Linux, Windows]
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent it was starting, if it matters
+      description: For example Claude Code, Codex or Pi, with its version.
+  - type: checkboxes
+    id: not-security
+    attributes:
+      label: Before you send
+      options:
+        - label: This is not a security problem, and the text above has no real keys, names or paths.
+          required: true

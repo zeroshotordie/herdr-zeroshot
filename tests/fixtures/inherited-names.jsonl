@@ -1,0 +1,12 @@
+{"id":"constructor","text":"constructor"}
+{"id":"toString","text":"toString"}
+{"id":"valueOf","text":"valueOf"}
+{"id":"hasOwnProperty","text":"hasOwnProperty"}
+{"id":"isPrototypeOf","text":"isPrototypeOf"}
+{"id":"propertyIsEnumerable","text":"propertyIsEnumerable"}
+{"id":"toLocaleString","text":"toLocaleString"}
+{"id":"__proto__","text":"__proto__"}
+{"id":"__defineGetter__","text":"__defineGetter__"}
+{"id":"__defineSetter__","text":"__defineSetter__"}
+{"id":"__lookupGetter__","text":"__lookupGetter__"}
+{"id":"__lookupSetter__","text":"__lookupSetter__"}

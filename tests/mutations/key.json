@@ -1,0 +1,308 @@
+{
+  "mutations": [
+    {
+      "id": "K02",
+      "file": "jev-core.js",
+      "find": "if (val && !val.startsWith(\"$\")) return { keyName: k, value: val };",
+      "replace": "if (val) return { keyName: k, value: val };",
+      "what": "a `$OTHER_VAR` reference is sent as the key"
+    },
+    {
+      "id": "K03",
+      "file": "jev-core.js",
+      "find": "      .trim()\n      .replace(/^export\\s+/, \"\");",
+      "replace": "      .trim();",
+      "what": "`export KEY=...` lines no longer recognised"
+    },
+    {
+      "id": "K04",
+      "file": "jev-core.js",
+      "find": "      val = val.replace(/\\s+#.*$/, \"\").trim();\n    }\n    if (val && !val.startsWith(\"$\")) return { keyName: k, value: val };",
+      "replace": "      val = val.trim();\n    }\n    if (val && !val.startsWith(\"$\")) return { keyName: k, value: val };",
+      "what": "a trailing comment becomes part of the key"
+    },
+    {
+      "id": "K05",
+      "file": "jev.js",
+      "find": "keyCache && isFresh(keyCache.checkedAt, Date.now(), KEY_CACHE_TTL_MS)",
+      "replace": "keyCache && !isFresh(keyCache.checkedAt, Date.now(), KEY_CACHE_TTL_MS)",
+      "what": "key cache check flipped: fresh entries ignored, stale ones trusted"
+    },
+    {
+      "id": "K06",
+      "file": "jev.js",
+      "find": "if (res?.code === 0 && val) {",
+      "replace": "if (val) {",
+      "what": "output of a failed shell probe is used as the key"
+    },
+    {
+      "id": "K07",
+      "file": "jev.js",
+      "find": "state: sanitizePayloadDeep(payload?.state ?? {}),",
+      "replace": "state: payload?.state ?? {},",
+      "what": "text sent to the cloud router is no longer scrubbed (escape removed)"
+    },
+    {
+      "id": "K08",
+      "file": "jev.js",
+      "find": "  if (!apiKey) {\n    throw new Error(\"No TYPESAFE_API_KEY or JEV_TYPESAFE_API_KEY configured.\");\n  }",
+      "replace": "",
+      "what": "request sent with no key (`Bearer null`)"
+    },
+    {
+      "id": "K09",
+      "file": "jev.js",
+      "find": "return { available: Boolean(value), source };",
+      "replace": "return { available: Boolean(value), source, value };",
+      "what": "the raw key is handed to the interface layer"
+    },
+    {
+      "id": "K10",
+      "file": "rewrite-core.js",
+      "find": "  if (s.includes(\"ts_\")) s = s.replace(TYPESAFE_KEY_RE, (match) => (/\\d/.test(match) ? REDACTED : match));\n",
+      "replace": "",
+      "what": "TypeSafe keys no longer redacted"
+    },
+    {
+      "id": "K11",
+      "file": "rewrite-core.js",
+      "find": "  [[\"sk-\"], /\\bsk-[A-Za-z0-9_-]{8,}/g], // OpenAI, Anthropic\n",
+      "replace": "",
+      "what": "`sk-` keys no longer redacted"
+    },
+    {
+      "id": "K12",
+      "file": "rewrite-core.js",
+      "find": "  [[\"ghp_\", \"gho_\", \"ghu_\", \"ghs_\", \"ghr_\"], /\\bgh[pousr]_[A-Za-z0-9_]{12,}/g], // GitHub\n",
+      "replace": "",
+      "what": "GitHub tokens no longer redacted"
+    },
+    {
+      "id": "K13",
+      "file": "rewrite-core.js",
+      "find": "  [[\"AIza\"], /\\bAIza[0-9A-Za-z_-]{20,}/g], // Google\n",
+      "replace": "",
+      "what": "Google keys no longer redacted"
+    },
+    {
+      "id": "K14",
+      "file": "rewrite-core.js",
+      "find": "untilStable((pass) => collapseHomePaths(scrubOnce(pass)), s), input);",
+      "replace": "untilStable((pass) => collapseHomePaths(pass), s), input);",
+      "what": "outbound scrubber skipped entirely"
+    },
+    {
+      "id": "K15",
+      "file": "rewrite-core.js",
+      "find": "untilStable((pass) => collapseHomePaths(scrubOnce(pass)), s), input);",
+      "replace": "untilStable((pass) => scrubOnce(pass), s), input);",
+      "what": "home paths no longer collapsed"
+    },
+    {
+      "id": "K16",
+      "file": "jev.js",
+      "find": "const ms = Math.max(1000, Number(timeoutMs) || DEFAULT_FETCH_TIMEOUT_MS);",
+      "replace": "const ms = Math.max(1000, Number(timeoutMs) || DEFAULT_FETCH_TIMEOUT_MS) * 1000;",
+      "what": "network timeout made a thousand times longer"
+    },
+    {
+      "id": "K17",
+      "file": "jev.js",
+      "find": "          { path: `${h}/.zshrc`, label: \"~/.zshrc\" },",
+      "replace": "          { path: `.env`, label: \"~/.zshrc\" },",
+      "what": "key is read from a `.env` in the current project folder"
+    },
+    {
+      "id": "JV02",
+      "file": "jev.js",
+      "find": "const LONG_CONTEXT_TIMEOUT_MS = 20000;",
+      "replace": "const LONG_CONTEXT_TIMEOUT_MS = 200000;",
+      "what": "a long cloud call may wait 200 s"
+    },
+    {
+      "id": "JV05",
+      "file": "jev.js",
+      "find": "  if (!resp.ok) {",
+      "replace": "  if (false) {",
+      "what": "an error reply from the cloud router is read as answers"
+    },
+    {
+      "id": "JV07",
+      "file": "jev.js",
+      "find": "detail = sanitizeForNetwork((await withTimeout(resp.text(), 3000, sleep)).slice(0, 180));",
+      "replace": "detail = (await withTimeout(resp.text(), 3000, sleep)).slice(0, 180);",
+      "what": "the cloud router's error text is shown unscrubbed"
+    },
+    {
+      "id": "K18",
+      "file": "rewrite-core.js",
+      "find": "  [[\"k_live_\", \"k_test_\"], /\\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/g], // Stripe\n",
+      "replace": "",
+      "what": "Stripe keys no longer redacted"
+    },
+    {
+      "id": "K19",
+      "file": "rewrite-core.js",
+      "find": "  [[\"github_pat_\"], /\\bgithub_pat_[A-Za-z0-9_]{20,}/g], // GitHub fine-grained\n",
+      "replace": "",
+      "what": "fine-grained GitHub tokens no longer redacted"
+    },
+    {
+      "id": "K20",
+      "file": "rewrite-core.js",
+      "find": "  [[\"AKIA\", \"ASIA\"], /\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/g], // AWS access key id\n",
+      "replace": "",
+      "what": "AWS access key ids no longer redacted"
+    },
+    {
+      "id": "K21",
+      "file": "rewrite-core.js",
+      "find": "  [[\"xox\"], /\\bxox[abeoprs]-[A-Za-z0-9-]{10,}/g], // Slack\n",
+      "replace": "",
+      "what": "Slack tokens no longer redacted"
+    },
+    {
+      "id": "K22",
+      "file": "rewrite-core.js",
+      "find": "  [[\"npm_\"], /\\bnpm_[A-Za-z0-9]{20,}/g], // npm\n",
+      "replace": "",
+      "what": "npm tokens no longer redacted"
+    },
+    {
+      "id": "K23",
+      "file": "rewrite-core.js",
+      "find": "  [[\"SG.\"], /\\bSG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}/g], // SendGrid\n",
+      "replace": "",
+      "what": "SendGrid keys no longer redacted"
+    },
+    {
+      "id": "K24",
+      "file": "rewrite-core.js",
+      "find": "  [[\"hf_\"], /\\bhf_[A-Za-z0-9]{20,}/g], // Hugging Face\n",
+      "replace": "",
+      "what": "Hugging Face tokens no longer redacted"
+    },
+    {
+      "id": "K25",
+      "file": "rewrite-core.js",
+      "find": "  [[\"SK\", \"AC\"], /\\b(?:SK|AC)[0-9a-fA-F]{32}\\b/g], // Twilio\n",
+      "replace": "",
+      "what": "Twilio keys no longer redacted"
+    },
+    {
+      "id": "JV01",
+      "file": "jev.js",
+      "find": "const DEFAULT_FETCH_TIMEOUT_MS = 10000;",
+      "replace": "const DEFAULT_FETCH_TIMEOUT_MS = 100000;",
+      "what": "a cloud routing call may wait 100 s"
+    },
+    {
+      "id": "JV06",
+      "file": "jev.js",
+      "find": "const answers = checkJevAnswers(data?.answers, payload?.questions);",
+      "replace": "const answers = data?.answers;",
+      "what": "the cloud router's reply is not checked"
+    },
+    {
+      "id": "JV09",
+      "file": "jev-core.js",
+      "find": "const cleanBrief = sanitizeForNetwork(String(rewrittenBrief ?? \"\").trim());",
+      "replace": "const cleanBrief = String(rewrittenBrief ?? \"\").trim();",
+      "what": "the rewritten brief is put in the cloud request unscrubbed (the sender scrubs again)"
+    },
+    {
+      "id": "JV11",
+      "file": "jev-core.js",
+      "find": "const inUnitRange = (n) => typeof n === \"number\" && n >= 0 && n <= 1;",
+      "replace": "const inUnitRange = (n) => typeof n === \"number\" && n <= 1;",
+      "what": "a negative probability is accepted from the cloud router"
+    },
+    {
+      "id": "JV12",
+      "file": "jev-core.js",
+      "find": "const inUnitRange = (n) => typeof n === \"number\" && n >= 0 && n <= 1;",
+      "replace": "const inUnitRange = (n) => n >= 0 && n <= 1;",
+      "what": "a probability given as text is accepted from the cloud router"
+    },
+    {
+      "id": "JV13",
+      "file": "jev-core.js",
+      "find": "if (question.type === \"noul\") return inUnitRange(answer.noul);",
+      "replace": "if (question.type === \"noul\") return true;",
+      "what": "a yes/no answer of any value is accepted from the cloud router"
+    },
+    {
+      "id": "JV14",
+      "file": "jev-core.js",
+      "find": "if (!options.includes(option) || !inUnitRange(p)) return false;",
+      "replace": "if (!inUnitRange(p)) return false;",
+      "what": "probabilities for options that were never asked are accepted"
+    },
+    {
+      "id": "JV15",
+      "file": "jev-core.js",
+      "find": "typeof answer.score === \"number\" && answer.score >= 0 && answer.score <= options.length - 1;",
+      "replace": "typeof answer.score === \"number\" && answer.score >= 0;",
+      "what": "a score above the top of its scale is accepted"
+    },
+    {
+      "id": "JV16",
+      "file": "jev-core.js",
+      "find": "typeof answer.choice === \"string\" && options.includes(answer.choice);",
+      "replace": "typeof answer.choice === \"string\";",
+      "what": "a choice that is not one of the options is accepted"
+    },
+    {
+      "id": "JV17",
+      "file": "jev-core.js",
+      "find": "  if (answer.confidence !== undefined && answer.confidence !== null && !inUnitRange(answer.confidence)) return false;\n",
+      "replace": "",
+      "what": "a confidence outside 0..1 is accepted"
+    },
+    {
+      "id": "JV18",
+      "file": "jev-core.js",
+      "find": "return Math.ceil((askedCount * 2) / 3);",
+      "replace": "return Math.ceil(askedCount / 3);",
+      "what": "a reply with a third of the answers is enough to route on"
+    },
+    {
+      "id": "JV20",
+      "file": "jev-core.js",
+      "find": "      throw new Error(`TypeSafe API returned an answer that is out of range or malformed (${key}).`);",
+      "replace": "      continue;",
+      "what": "a malformed answer is skipped instead of failing the reply"
+    },
+    {
+      "id": "JV21",
+      "file": "jev-core.js",
+      "find": "  if (kept.length < minimumJevAnswers(asked.length)) {",
+      "replace": "  if (false) {",
+      "what": "a reply with almost no answers is routed on"
+    },
+    {
+      "id": "JV22",
+      "file": "jev-core.js",
+      "find": "  return Object.fromEntries(kept);",
+      "replace": "  return answers;",
+      "what": "answers to questions that were never asked are kept"
+    },
+    {
+      "id": "JV23",
+      "file": "jev-core.js",
+      "find": "  if (!isPlainObject(answers)) throw new Error(\"TypeSafe API returned a reply without answers.\");\n",
+      "replace": "",
+      "what": "a reply without answers is not refused by name"
+    }
+  ],
+  "equivalent": [
+    {
+      "id": "K01",
+      "file": "jev-core.js",
+      "find": "if (!line || line.startsWith(\"#\")) continue;",
+      "replace": "if (!line) continue;",
+      "what": "a commented-out key line is read as a live key",
+      "reason": "A line that starts with # can never name a key: its name part keeps the # and matches no key name, with or without this check."
+    }
+  ]
+}

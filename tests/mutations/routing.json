@@ -1,0 +1,329 @@
+{
+  "mutations": [
+    {
+      "id": "R01",
+      "file": "router-local.js",
+      "find": "signals.ambiguity < 0.45 && wordCount <= 28) {",
+      "replace": "signals.ambiguity < 0.45 && wordCount <= 2800) {",
+      "what": "long rambling prompts treated as crisp: never translated"
+    },
+    {
+      "id": "R02",
+      "file": "router-local.js",
+      "find": "if (STACK_TRACE_RE.test(text) && signals.ambiguity < 0.55) {",
+      "replace": "if (STACK_TRACE_RE.test(text) || signals.ambiguity < 0.55) {",
+      "what": "translation skipped for almost everything (condition flipped)"
+    },
+    {
+      "id": "R03",
+      "file": "router-local.js",
+      "find": "if (!text) return { needsTranslation: false, p: 0.05, reason: \"empty\" };",
+      "replace": "if (!text) return { needsTranslation: true, p: 0.05, reason: \"empty\" };",
+      "what": "empty input is sent to the translator"
+    },
+    {
+      "id": "R04",
+      "file": "router-local.js",
+      "find": "postTranslation: Boolean(postTranslation || cleanBrief),",
+      "replace": "postTranslation: false,",
+      "what": "post-translation flag lost in local routing"
+    },
+    {
+      "id": "R05",
+      "file": "router-local.js",
+      "find": "  const signals = cleanBrief\n    ? mergeRawAndBriefSignals(rawSignals, readSignals(cleanBrief, { hasImages, attachmentCount }, NO_TYPED_EDGES))\n    : rawSignals;",
+      "replace": "  const signals = rawSignals;",
+      "what": "the translated brief is ignored when choosing the final route"
+    },
+    {
+      "id": "R06",
+      "file": "rewrite-pipeline.js",
+      "find": "if (usedRewrite && !allOverridesLocked(overrides)) {",
+      "replace": "if (usedRewrite && allOverridesLocked(overrides)) {",
+      "what": "manual model/effort lock is overridden after translation (condition flipped)"
+    },
+    {
+      "id": "R07",
+      "file": "rewrite-pipeline.js",
+      "find": "const cleanTitle = usedRewrite ? activeRewrite.title : deriveFallbackTitle(rawPrompt);",
+      "replace": "const cleanTitle = deriveFallbackTitle(rawPrompt);",
+      "what": "translator's title thrown away"
+    },
+    {
+      "id": "R08",
+      "file": "rewrite-pipeline.js",
+      "find": "const normDraft = draftRes?.ok ? normalizeStructured(draftRes.structured, rawPrompt) : null;",
+      "replace": "const normDraft = normalizeStructured(draftRes?.structured, rawPrompt);",
+      "what": "translator's failure flag ignored"
+    },
+    {
+      "id": "R09",
+      "file": "rewrite-pipeline.js",
+      "find": "        notices.push(NOT_REWRITTEN_NOTICE);\n      } else {",
+      "replace": "      } else {",
+      "what": "user is no longer told that translation failed"
+    },
+    {
+      "id": "R10",
+      "file": "rewrite-pipeline.js",
+      "find": "job?.jevAvailable !== false && !jevOffline) {",
+      "replace": "job?.jevAvailable !== false) {",
+      "what": "cloud router is called again after it already failed once in the same launch"
+    },
+    {
+      "id": "R12",
+      "file": "rewrite-pipeline.js",
+      "find": "  if (isCancelled()) {\n    return { cancelled: true, stages, totalLatencyMs: Math.max(0, nowFn() - tStart) };\n  }\n\n  // ---- Stage 2",
+      "replace": "  // ---- Stage 2",
+      "what": "cancel after translation no longer stops the pipeline"
+    },
+    {
+      "id": "R13",
+      "file": "rewrite-core.js",
+      "find": "const parsed = parseJsonLoose(envelope.result);\n    if (parsed && typeof parsed.rewritten_prompt === \"string\") return parsed;",
+      "replace": "const parsed = parseJsonLoose(envelope.result);\n    if (parsed) return parsed;",
+      "what": "any JSON in the translator's reply is accepted as a brief"
+    },
+    {
+      "id": "R14",
+      "file": "rewrite-core.js",
+      "find": "    String(cleanTitle || DISPLAY_NAME)\n      .replace(/[\\r\\n]+/g, \" \")\n      .trim()",
+      "replace": "    String(cleanTitle || DISPLAY_NAME)\n      .trim()",
+      "what": "line breaks no longer stripped from the tab title (escape removed)"
+    },
+    {
+      "id": "R15",
+      "file": "rewrite-core.js",
+      "find": "if (mode === \"team_lead\") return `Lead: ${base}`;",
+      "replace": "if (mode === \"orchestrator\") return `Lead: ${base}`;",
+      "what": "tab title prefix attached to the wrong mode"
+    },
+    {
+      "id": "R16",
+      "file": "triage.js",
+      "find": "runTranslatorCli(id, systemPrompt, userPayload, folder, model, effort, machine, left);",
+      "replace": "runTranslatorCli(id, systemPrompt, userPayload, home(), model, effort, machine, left);",
+      "what": "translator started in the home folder instead of its own empty one"
+    },
+    {
+      "id": "RL01",
+      "file": "router-local.js",
+      "find": "const READ_AT_EACH_END = 4 * 1024;",
+      "replace": "const READ_AT_EACH_END = 40 * 1024;",
+      "what": "the local router reads 80 KB of a long text, not 8 KB (slow typing on a big paste)"
+    },
+    {
+      "id": "RL02",
+      "file": "router-local.js",
+      "find": "return `${text.slice(0, READ_AT_EACH_END)} ${text.slice(1 - READ_AT_EACH_END)}`;",
+      "replace": "return text.slice(0, READ_AT_EACH_END);",
+      "what": "the end of a long text is not read: a request typed under a paste is missed"
+    },
+    {
+      "id": "RL04",
+      "file": "router-local.js",
+      "find": "const EDGE_WORDS = 6;",
+      "replace": "const EDGE_WORDS = 60;",
+      "what": "an agent is taken from the first or last 60 words, not 6 (pasted text names the agent)"
+    },
+    {
+      "id": "RL05",
+      "file": "router-local.js",
+      "find": "const EDGE_WORDS = 6;",
+      "replace": "const EDGE_WORDS = 1;",
+      "what": "an agent is only read from the very first or last word"
+    },
+    {
+      "id": "RL06",
+      "file": "router-local.js",
+      "find": "const EDGE_WORD_MAX_CHARS = 40;",
+      "replace": "const EDGE_WORD_MAX_CHARS = 4000;",
+      "what": "a long unbroken token no longer ends the typed words at an edge"
+    },
+    {
+      "id": "RL07",
+      "file": "router-local.js",
+      "find": "const atAnEdge = (re) => re.test(edges.start) || re.test(edges.end);",
+      "replace": "const atAnEdge = (re) => re.test(edges.start);",
+      "what": "an agent named in the last words is not read"
+    },
+    {
+      "id": "RL08",
+      "file": "router-local.js",
+      "find": "const atAnEdge = (re) => re.test(edges.start) || re.test(edges.end);",
+      "replace": "const atAnEdge = (re) => re.test(text);",
+      "what": "an agent named anywhere in the text, pasted lines included, steers the launch"
+    },
+    {
+      "id": "RL11",
+      "file": "router-local.js",
+      "find": "const IDEOGRAPHS_PER_WORD = 2;",
+      "replace": "const IDEOGRAPHS_PER_WORD = 20;",
+      "what": "Chinese and Japanese text counts a tenth of its words"
+    },
+    {
+      "id": "RL12",
+      "file": "router-local.js",
+      "find": "const ABUGIDA_CHARS_PER_WORD = 4;",
+      "replace": "const ABUGIDA_CHARS_PER_WORD = 40;",
+      "what": "Thai, Lao, Khmer and Burmese text counts a tenth of its words"
+    },
+    {
+      "id": "RL13",
+      "file": "router-local.js",
+      "find": "const WORD_COUNT_CAP = 200;",
+      "replace": "const WORD_COUNT_CAP = 20;",
+      "what": "no text counts as longer than 20 words"
+    },
+    {
+      "id": "RL14",
+      "file": "router-local.js",
+      "find": "const ASK_COUNT_CAP = 4;",
+      "replace": "const ASK_COUNT_CAP = 1;",
+      "what": "no text counts as more than one ask"
+    },
+    {
+      "id": "RL15",
+      "file": "router-local.js",
+      "find": "const LINE_COUNT_CAP = 6;",
+      "replace": "const LINE_COUNT_CAP = 1;",
+      "what": "no text counts as more than one line"
+    },
+    {
+      "id": "RL16",
+      "file": "router-local.js",
+      "find": "if (match[1]) words += Math.ceil(match[1].length / IDEOGRAPHS_PER_WORD);",
+      "replace": "if (match[1]) words += 1;",
+      "what": "a run of Chinese or Japanese characters counts as one word"
+    },
+    {
+      "id": "RL17",
+      "file": "router-local.js",
+      "find": "else if (match[2]) words += Math.ceil(match[2].length / ABUGIDA_CHARS_PER_WORD);",
+      "replace": "else if (match[2]) words += 1;",
+      "what": "a run of Thai, Lao, Khmer or Burmese characters counts as one word"
+    },
+    {
+      "id": "RL20",
+      "file": "router-local.js",
+      "find": "head.slice(0, firstWall < 0 ? EDGE_WORDS : Math.min(firstWall, EDGE_WORDS))",
+      "replace": "head.slice(0, EDGE_WORDS)",
+      "what": "the first words are read past a pasted wall of text"
+    },
+    {
+      "id": "RL21",
+      "file": "router-local.js",
+      "find": "      .slice(lastWall + 1)\n",
+      "replace": "",
+      "what": "the last words are read from before a pasted wall of text"
+    },
+    {
+      "id": "DC01",
+      "file": "discovery-core.js",
+      "find": "    if (!REWRITE_AGENT_IDS.includes(pin.harness)) {",
+      "replace": "    if (false) {",
+      "what": "a rewrite choice naming Codex or Antigravity is honoured"
+    },
+    {
+      "id": "DC02",
+      "file": "discovery-core.js",
+      "find": "    if (!ready.includes(pin.harness)) {",
+      "replace": "    if (false) {",
+      "what": "a chosen rewrite CLI that is signed out or missing is started anyway"
+    },
+    {
+      "id": "DC03",
+      "file": "discovery-core.js",
+      "find": "    if (!REWRITE_AGENT_IDS.includes(picked)) {",
+      "replace": "    if (false) {",
+      "what": "a picked agent that may not rewrite falls through to the next check"
+    },
+    {
+      "id": "DC04",
+      "file": "discovery-core.js",
+      "find": "    if (!ready.includes(picked)) {",
+      "replace": "    if (false) {",
+      "what": "a picked agent is named for the rewrite whether or not it may or can do it"
+    },
+    {
+      "id": "DC05",
+      "file": "discovery-core.js",
+      "find": "  const picked = normalizeHarnessId(pickedHarness);",
+      "replace": "  const picked = \"auto\";",
+      "what": "the picked agent is ignored: another company's CLI rewrites its task"
+    },
+    {
+      "id": "DC06",
+      "file": "discovery-core.js",
+      "find": "const ready = hasUsableRoutable ? REWRITE_AGENT_IDS.filter((id) => routable.some((h) => h.id === id)) : [];",
+      "replace": "const ready = REWRITE_AGENT_IDS.filter((id) => routable.some((h) => h.id === id));",
+      "what": "with every agent signed out, a signed-out CLI is still given the rewrite"
+    },
+    {
+      "id": "DC07",
+      "file": "discovery-core.js",
+      "find": "const ready = hasUsableRoutable ? REWRITE_AGENT_IDS.filter((id) => routable.some((h) => h.id === id)) : [];",
+      "replace": "const ready = hasUsableRoutable ? routable.map((h) => h.id) : [];",
+      "what": "any signed-in agent counts as ready to rewrite"
+    },
+    {
+      "id": "DC08",
+      "file": "discovery-core.js",
+      "find": "const [first, ...others] = ready;",
+      "replace": "const [first, ...others] = REWRITE_AGENT_IDS;",
+      "what": "on Auto, the first listed CLI is picked even when it is missing or signed out"
+    },
+    {
+      "id": "DC09",
+      "file": "discovery-core.js",
+      "find": "return { harness: pin.harness, model: pin.model, effort, pinned: true, candidates: [pin.harness] };",
+      "replace": "return { harness: pin.harness, model: pin.model, effort, pinned: true, candidates: ready };",
+      "what": "another CLI may stand in for the one chosen in Settings"
+    },
+    {
+      "id": "DC11",
+      "file": "discovery-core.js",
+      "find": "const mayFillSlot = (id) => slotKey !== \"translator\" || REWRITE_AGENT_IDS.includes(id);",
+      "replace": "const mayFillSlot = () => true;",
+      "what": "Settings offers every agent's models for the rewrite slot"
+    },
+    {
+      "id": "DC15",
+      "file": "discovery-core.js",
+      "find": "({ harness, model, effort, pinned, candidates: [], reason });",
+      "replace": "({ harness, model, effort, pinned, candidates: harness ? [harness] : [], reason });",
+      "what": "when nobody may rewrite, the refused agent is still handed on as a candidate"
+    },
+    {
+      "id": "DJ01",
+      "file": "discovery.js",
+      "find": "cached.checkedAt > 0 && isFresh(cached.checkedAt, now, AUTH_TTL_MS);",
+      "replace": "cached.checkedAt > 0 && now - cached.checkedAt < AUTH_TTL_MS;",
+      "what": "a sign-in answer dated in the future is trusted (the old check)"
+    },
+    {
+      "id": "DJ02",
+      "file": "discovery.js",
+      "find": "cached.modelsAt > 0 && isFresh(cached.modelsAt, now, MODELS_TTL_MS);",
+      "replace": "cached.modelsAt > 0 && now - cached.modelsAt < MODELS_TTL_MS;",
+      "what": "a model list dated in the future is trusted (the old check)"
+    },
+    {
+      "id": "DJ03",
+      "file": "discovery.js",
+      "find": "cached.checkedAt > 0 && isFresh(cached.checkedAt, now, AUTH_TTL_MS);",
+      "replace": "cached.checkedAt > 0 && Math.abs(now - cached.checkedAt) < AUTH_TTL_MS;",
+      "what": "a sign-in answer dated a little in the future is trusted"
+    }
+  ],
+  "equivalent": [
+    {
+      "id": "R11",
+      "file": "rewrite-pipeline.js",
+      "find": "const rawPrompt = String(job?.rawPrompt ?? \"\").trim();",
+      "replace": "const rawPrompt = String(job?.rawPrompt ?? \"\");",
+      "what": "prompt no longer trimmed",
+      "reason": "Every function that reads the prompt after this line trims it again (the payload builders, the fallback title, the final prompt and both router entry points), so the launch comes out the same."
+    }
+  ]
+}

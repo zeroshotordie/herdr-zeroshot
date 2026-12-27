@@ -1,0 +1,708 @@
+// ZeroShot v2 Flipped Pipeline:
+//   - "translate" (default): A first check sends clear short prompts and stack traces as typed; messy
+//                            brain dumps run Flagship Translator (medium effort default) FIRST,
+//                            then Final Jev/Local Route over BOTH scrubbed raw + scrubbed brief -> Launch.
+//   - "raw"                : No rewrite: routes and launches the prompt as typed.
+//   - "jev_qa"             : Needs Jev: Translate -> 13-question Jev QA Interrogation -> Targeted Revision
+//                            (skips Revision when clean) -> Final Jev Route over raw + brief -> Launch.
+//
+// Legacy aliases ("direct" -> "raw", "polish" -> "translate", "jev_deep" -> "jev_qa") are accepted seamlessly.
+// Pure ES module (zero "herdr" or UI imports): all I/O is injected via `deps`.
+
+import {
+  clampEffortForModel,
+  cutToBytes,
+  harnessById,
+  modelById,
+  normalizeLaunchMode,
+  PROMPT_BYTE_LIMIT,
+  resolveAvailableHarnesses,
+  utf8Bytes,
+} from "./catalog.js";
+import {
+  filterRoutableHarnesses,
+  resolveAllCapabilitySlots,
+  resolveSlotModelForHarness,
+  resolveTranslatorSpec,
+} from "./discovery-core.js";
+import { decideRouteFromJev, extractSignalsFromJevAnswers, TRANSLATION_GATE_THRESHOLD } from "./jev-core.js";
+import {
+  assembleFinalPrompt,
+  buildInterrogationPayload,
+  buildRevisionUserPayload,
+  buildTranslatorUserPayload,
+  compileInterrogationFindings,
+  deriveFallbackTitle,
+  formatTabTitle,
+  REVISION_SYSTEM_PROMPT,
+  SCRUB_MAX_CHARS,
+  sanitizeForNetwork,
+  scrubString,
+  TRANSLATOR_SYSTEM_PROMPT,
+  TRIVIAL_SCOPE_THRESHOLD,
+  validateInterrogationAnswers,
+} from "./rewrite-core.js";
+import { detectNeedsTranslationLocally, extractLocalSignals, routeLocally } from "./router-local.js";
+
+// The one sentence the launched prompt carries when the rewrite step failed. Whatever the
+// translator program printed stays out of the prompt: a program's error output is not the mod's
+// words, and the agent would read it as an instruction. The reason goes to the toast instead.
+export const NOT_REWRITTEN_NOTICE = "This prompt was not rewritten: it is the text as typed.";
+const TOAST_REASON_MAX = 200;
+
+// One time budget for the whole rewrite step: the draft, the review and the revision share it, so
+// programs that hang cannot each take a full limit in turn.
+export const REWRITE_BUDGET_MS = 75000;
+// With less than this left no further program is started: it could not finish in time.
+export const REWRITE_MIN_STEP_MS = 10000;
+const OUT_OF_TIME = "No time left in the rewrite budget";
+const TOO_LONG_TO_REVISE = "The text and its draft are too long to revise";
+// Said when the scrubber sends none of the typed text: a text longer than it reads that opens with
+// one unbroken run has no place where a cut is known to fall outside a secret.
+const NOTHING_TO_SEND = "none of this text can be sent safely for a rewrite";
+const REQUEST_FIRST = "Put your request first, ahead of any long stretch without a space";
+
+const cutToLength = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/**
+ * A failure reason fit for a toast: secrets scrubbed, one line, at most 200 characters. `whatToDo`
+ * is the mod's own sentence on what the person can do next. It follows the reason and is kept
+ * whole, so the cut falls on the reason.
+ */
+export function toastReason(text, whatToDo = "") {
+  const oneLine = scrubString(String(text ?? "").slice(0, 4000))
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the pattern is there to find control characters
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!whatToDo) return cutToLength(oneLine, TOAST_REASON_MAX);
+  if (!oneLine) return whatToDo;
+  const sentence = /[.…!?]$/.test(oneLine) ? oneLine : `${oneLine}.`;
+  return `${cutToLength(sentence, TOAST_REASON_MAX - whatToDo.length - 1)} ${whatToDo}`;
+}
+
+function normalizeStructured(structured, rawPrompt) {
+  if (!structured || typeof structured !== "object") return null;
+  // Whatever a translator returns, the brief taken from it is 64 KB at most, tracks included: it
+  // goes on to the router, the review and the launched prompt.
+  const rewritten =
+    typeof structured.rewritten_prompt === "string"
+      ? cutToBytes(structured.rewritten_prompt.trim(), PROMPT_BYTE_LIMIT)
+      : "";
+  if (!rewritten) return null;
+  const title =
+    String(structured.title || deriveFallbackTitle(rawPrompt))
+      .replace(/[\r\n]+/g, " ")
+      .trim()
+      .slice(0, 48) || deriveFallbackTitle(rawPrompt);
+  const workstreams = [];
+  let room = PROMPT_BYTE_LIMIT - utf8Bytes(rewritten);
+  for (const entry of Array.isArray(structured.workstreams) ? structured.workstreams : []) {
+    const track = String(entry || "").trim();
+    if (!track) continue;
+    room -= utf8Bytes(track);
+    if (room < 0) break;
+    workstreams.push(track);
+  }
+  return { title, rewritten_prompt: rewritten, workstreams };
+}
+
+/**
+ * Shared pre-gate helper used by BOTH the compose UI (honest `Est.` footer & runner handoff)
+ * and `runLaunchPipeline` so both always agree on whether translation will run.
+ */
+export function shouldTranslatePrompt(
+  rawPrompt,
+  { launchMode = "translate", cachedJev = null, hasImages = false, attachmentCount = 0 } = {},
+) {
+  const mode = normalizeLaunchMode(launchMode);
+  if (mode === "raw") return { translate: false, reason: "raw_mode", p: 0 };
+
+  const text = String(rawPrompt ?? "").trim();
+  if (!text) return { translate: false, reason: "empty", p: 0 };
+
+  const localSignals = extractLocalSignals(text, { hasImages, attachmentCount });
+  const localGate = detectNeedsTranslationLocally(text, localSignals);
+
+  // If Jev already scored `needs_prompt_translation`, trust its calibrated probability!
+  if (cachedJev?.answers && Object.hasOwn(cachedJev.answers, "needs_prompt_translation")) {
+    const p = Number(cachedJev.answers.needs_prompt_translation?.noul ?? 0);
+    if (Number.isFinite(p)) {
+      return {
+        translate: p >= TRANSLATION_GATE_THRESHOLD,
+        reason: p >= TRANSLATION_GATE_THRESHOLD ? "jev_translate" : "jev_crisp_bypass",
+        p,
+      };
+    }
+  }
+
+  // If Jev answered without `needs_prompt_translation` (e.g. legacy mock), fall back to Jev scope + local gate.
+  if (cachedJev?.answers) {
+    const sig = extractSignalsFromJevAnswers(cachedJev.answers);
+    if (sig.scope < TRIVIAL_SCOPE_THRESHOLD && sig.ambiguity < 0.45 && text.length < 180) {
+      return { translate: false, reason: "jev_trivial_scope", p: 0.15 };
+    }
+    return { translate: true, reason: "jev_non_trivial", p: Math.max(0.6, localGate.p) };
+  }
+
+  return {
+    translate: localGate.needsTranslation,
+    reason: localGate.reason,
+    p: localGate.p,
+  };
+}
+
+function formatInteractiveCliPrefix(harnessId, model, effort, { availableHarnesses = null, yolo = false } = {}) {
+  const meta = harnessById(harnessId, availableHarnesses);
+  const baseRun = Array.isArray(meta?.run) && meta.run.length > 0 ? [...meta.run] : [meta?.binary || harnessId];
+  const clamped = clampEffortForModel(model, effort);
+
+  if (harnessId === "claude") {
+    const args = [baseRun[0] || "claude", ...baseRun.slice(1)];
+    if (yolo && !args.includes("--dangerously-skip-permissions")) args.push("--dangerously-skip-permissions");
+    if (model && !model.isDefault) args.push("--model", model.id);
+    if (clamped) args.push("--effort", clamped);
+    return args.join(" ");
+  }
+  if (harnessId === "antigravity") {
+    const args = [baseRun[0] || "agy", ...baseRun.slice(1)];
+    if (yolo && !args.includes("--dangerously-skip-permissions")) args.push("--dangerously-skip-permissions");
+    if (model && !model.isDefault) args.push("--model", model.id);
+    if (clamped) args.push("--effort", clamped);
+    return args.join(" ");
+  }
+  if (harnessId === "codex") {
+    const args = [baseRun[0] || "codex", ...baseRun.slice(1)];
+    if (!args.includes("--no-daemon")) args.push("--no-daemon");
+    if (yolo && !args.includes("--dangerously-bypass-approvals-and-sandbox")) {
+      args.push("--dangerously-bypass-approvals-and-sandbox");
+    }
+    if (model && !model.isDefault) args.push("--model", model.id);
+    if (clamped) args.push("-c", `model_reasoning_effort="${clamped}"`);
+    return args.join(" ");
+  }
+  if (harnessId === "pi") {
+    const args = [baseRun[0] || "pi", ...baseRun.slice(1)];
+    if (model && !model.isDefault) args.push("--model", model.id);
+    if (clamped) args.push("--thinking", clamped === "max" ? "xhigh" : clamped);
+    return args.join(" ");
+  }
+  if (harnessId === "opencode") {
+    const args = [baseRun[0] || "opencode", ...baseRun.slice(1)];
+    if (model && !model.isDefault) args.push("--model", model.id);
+    return args.join(" ");
+  }
+  return baseRun.join(" ");
+}
+
+/**
+ * Builds the pure Herdr `hc` orchestration + fleet + Jev stage context injected into
+ * Team Lead and Orchestrator launch prompts using strictly installed, routable CLIs.
+ */
+export function buildOrchestrationContext(
+  plan,
+  job,
+  { availableHarnesses, authMap, authBypass, slots, extraModels, discoveredModels } = {},
+) {
+  const harnesses =
+    Array.isArray(availableHarnesses) && availableHarnesses.length > 0
+      ? availableHarnesses
+      : resolveAvailableHarnesses(null);
+  const pool = filterRoutableHarnesses(harnesses, authMap, { authBypass });
+  const routable = pool.routable.length > 0 ? pool.routable : harnesses;
+  const yolo = Boolean(job?.yolo);
+
+  const resolvedSlots = resolveAllCapabilitySlots({
+    availableHarnesses: harnesses,
+    authMap,
+    authBypass,
+    slots,
+    extraModels,
+    discoveredModels,
+  });
+  const bySlot = Object.fromEntries(resolvedSlots.map((s) => [s.id, s]));
+
+  const slotCmd = (slotId, eff) => {
+    const s = bySlot[slotId];
+    if (!s?.harness) return null;
+    return formatInteractiveCliPrefix(s.harness, s.model, eff, { availableHarnesses: harnesses, yolo });
+  };
+
+  let uiCmd = null;
+  if (routable.some((h) => h.id === "antigravity")) {
+    const agyModel = resolveSlotModelForHarness("deep", "antigravity", { slots, extraModels, discoveredModels });
+    uiCmd = formatInteractiveCliPrefix("antigravity", agyModel, "high", { availableHarnesses: harnesses, yolo });
+  }
+
+  // Surface any additional ready harnesses (e.g. Codex, Pi, OpenCode) not already represented in slots
+  // so the Team Lead sees its full installed multi-model fleet.
+  const coveredHarnesses = new Set(
+    [bySlot.deep?.harness, bySlot.balanced?.harness, bySlot.fast?.harness, uiCmd ? "antigravity" : null].filter(
+      Boolean,
+    ),
+  );
+  const extras = [];
+  for (const h of routable) {
+    if (coveredHarnesses.has(h.id)) continue;
+    coveredHarnesses.add(h.id);
+    const m = resolveSlotModelForHarness("balanced", h.id, { slots, extraModels, discoveredModels });
+    const cmd = formatInteractiveCliPrefix(h.id, m, "medium", { availableHarnesses: harnesses, yolo });
+    if (cmd) extras.push({ label: h.short || h.label || h.id, cmd });
+  }
+
+  let crossModelReviewer = null;
+  const alt =
+    routable.find((h) => h.id !== plan?.harness && h.id !== "opencode") || routable.find((h) => h.id !== plan?.harness);
+  if (alt) {
+    const altModel = resolveSlotModelForHarness("deep", alt.id, { slots, extraModels, discoveredModels });
+    crossModelReviewer = formatInteractiveCliPrefix(alt.id, altModel, "high", { availableHarnesses: harnesses, yolo });
+  }
+
+  return {
+    fleet: {
+      deep: slotCmd("deep", "high"),
+      balanced: slotCmd("balanced", "medium"),
+      fast: slotCmd("fast", "low"),
+      ui: uiCmd,
+      extras,
+    },
+    crossModelReviewer,
+    jevActive: Boolean(job?.jevEnabled === true && (job?.jevAvailable === true || plan?.tier === "jev")),
+    machine: job?.machine || null,
+  };
+}
+
+function allOverridesLocked(overrides) {
+  return Boolean(
+    overrides?.overrideHarness &&
+      overrides.overrideHarness !== "auto" &&
+      overrides?.overrideModel &&
+      overrides.overrideModel !== "auto" &&
+      overrides?.overrideEffort &&
+      overrides.overrideEffort !== "auto",
+  );
+}
+
+/**
+ * Never throws on routing, translation, or Jev interrogation errors:
+ * always yields a valid, safe launch plan + finalPrompt (falling back to the local router / the text as typed).
+ */
+export async function runLaunchPipeline(job, deps = {}) {
+  const nowFn = typeof deps.now === "function" ? deps.now : () => Date.now();
+  const onStage = typeof deps.onStage === "function" ? deps.onStage : () => {};
+  const isCancelled = typeof deps.isCancelled === "function" ? deps.isCancelled : () => false;
+  const callTranslator = deps.callTranslator || deps.callRewriter || null;
+  const tStart = nowFn();
+
+  const rawPrompt = String(job?.rawPrompt ?? "").trim();
+  const attachments = Array.isArray(job?.attachments) ? job.attachments : [];
+  const hasImages = Boolean(job?.hasImages);
+  const availableHarnesses = job?.availableHarnesses ?? null;
+  const authMap = job?.authMap ?? {};
+  const authBypass = Boolean(job?.authBypass);
+  const extraModels = job?.extraModels ?? [];
+  const discoveredModels = job?.discoveredModels ?? [];
+  const slots = job?.slots ?? {};
+  const translatorEffort = job?.translatorEffort || "medium";
+  const overrides = {
+    overrideHarness: job?.overrideHarness ?? "auto",
+    overrideModel: job?.overrideModel ?? "auto",
+    overrideEffort: job?.overrideEffort ?? "auto",
+  };
+  const requestedLaunchMode = normalizeLaunchMode(job?.launchMode ?? "translate");
+
+  const routeOpts = {
+    overrides,
+    availableHarnesses,
+    authMap,
+    authBypass,
+    extraModels,
+    discoveredModels,
+    slots,
+  };
+
+  const stages = [];
+  const notices = [];
+  let jevResult = job?.cachedJev?.answers ? job.cachedJev : null;
+  let prePlan = null;
+  let jevOffline = false;
+  let jevOfflineReason = null;
+
+  // ---- Helper: Route via Jev or the local router ----
+  async function runRouting(rewrittenBrief, stageName, label) {
+    if (rewrittenBrief === "" && jevResult) {
+      const p = decideRouteFromJev(jevResult, routeOpts);
+      stages.push({ stage: stageName, tier: "jev", status: "cached", latency_ms: 0 });
+      return p;
+    }
+
+    if (typeof deps.queryRoutingJev === "function" && job?.jevAvailable !== false && !jevOffline) {
+      onStage(label);
+      const t0 = nowFn();
+      try {
+        const resp = await deps.queryRoutingJev(rawPrompt, {
+          rewrittenBrief,
+          folder: job?.folder,
+          hasImages,
+          attachmentCount: attachments.length,
+        });
+        if (resp?.answers) {
+          jevResult = resp;
+          const p = decideRouteFromJev(resp, { ...routeOpts, postTranslation: Boolean(rewrittenBrief) });
+          stages.push({
+            stage: stageName,
+            tier: "jev",
+            status: "ok",
+            latency_ms: Number.isFinite(resp.latencyMs) ? resp.latencyMs : nowFn() - t0,
+          });
+          return p;
+        }
+      } catch (err) {
+        jevOffline = true;
+        jevOfflineReason = scrubString(err?.message ?? err ?? "Jev unavailable");
+        stages.push({
+          stage: stageName,
+          tier: "jev",
+          status: "fallback",
+          latency_ms: nowFn() - t0,
+          reason: jevOfflineReason,
+        });
+      }
+    }
+
+    const t0 = nowFn();
+    const p = routeLocally(rawPrompt, {
+      rewrittenBrief,
+      hasImages,
+      attachmentCount: attachments.length,
+      ...routeOpts,
+      degradedFromJev: jevOffline,
+      degradedReason: jevOfflineReason,
+      postTranslation: Boolean(rewrittenBrief),
+    });
+    stages.push({ stage: stageName, tier: "local", status: "ok", latency_ms: nowFn() - t0 });
+    return p;
+  }
+
+  // ---- Path A: Raw mode (no rewrite) ----
+  if (requestedLaunchMode === "raw") {
+    const plan = await runRouting("", "routing", "Routing with Jev…");
+    const cleanTitle = deriveFallbackTitle(rawPrompt);
+    const tabTitle = formatTabTitle(cleanTitle, plan.mode);
+    const orchestration = buildOrchestrationContext(plan, job, routeOpts);
+    const finalPrompt = assembleFinalPrompt(plan, null, rawPrompt, {
+      usedRewrite: false,
+      attachments,
+      orchestration,
+    });
+    return {
+      plan,
+      jevResult,
+      launchMode: requestedLaunchMode,
+      usedRewrite: false,
+      translationBypassed: false,
+      findings: null,
+      cleanTitle,
+      tabTitle,
+      finalPrompt,
+      stages,
+      totalLatencyMs: Math.max(0, nowFn() - tStart),
+    };
+  }
+
+  // ---- Stage 0: Fast Translation Pre-Gate ----
+  // Use cached Jev if present; otherwise evaluate with local pre-gate (or quick Jev if available and no cache)
+  // so clear prompts, stack traces and tiny fixes are never sent to the rewrite.
+  if (!jevResult && typeof deps.queryRoutingJev === "function" && job?.jevAvailable !== false) {
+    prePlan = await runRouting("", "pre_gate_routing", "Checking prompt clarity…");
+  }
+
+  const gate = shouldTranslatePrompt(rawPrompt, {
+    launchMode: requestedLaunchMode,
+    cachedJev: jevResult,
+    hasImages,
+    attachmentCount: attachments.length,
+  });
+
+  if (!gate.translate || typeof callTranslator !== "function") {
+    const bypassReason = typeof callTranslator !== "function" ? "no_translator" : gate.reason;
+    stages.push({
+      stage: "translation_gate",
+      status: "bypassed_crisp",
+      reason: bypassReason,
+      p: Number(gate.p?.toFixed?.(2) ?? 0),
+      latency_ms: 0,
+    });
+    const plan = prePlan || (await runRouting("", "routing", "Routing…"));
+    const cleanTitle = deriveFallbackTitle(rawPrompt);
+    const tabTitle = formatTabTitle(cleanTitle, plan.mode);
+    const orchestration = buildOrchestrationContext(plan, job, routeOpts);
+    const finalPrompt = assembleFinalPrompt(plan, null, rawPrompt, {
+      usedRewrite: false,
+      attachments,
+      orchestration,
+    });
+    return {
+      plan,
+      jevResult,
+      launchMode: requestedLaunchMode,
+      usedRewrite: false,
+      translationBypassed: true,
+      bypassReason,
+      findings: null,
+      cleanTitle,
+      tabTitle,
+      finalPrompt,
+      stages,
+      totalLatencyMs: Math.max(0, nowFn() - tStart),
+    };
+  }
+
+  stages.push({
+    stage: "translation_gate",
+    status: "translate",
+    reason: gate.reason,
+    p: Number(gate.p?.toFixed?.(2) ?? 1),
+    latency_ms: 0,
+  });
+
+  // ---- Stage 1: Flagship Prompt Translator (Runs BEFORE Final Route!) ----
+  const translatorSpec = resolveTranslatorSpec({
+    availableHarnesses,
+    authMap,
+    authBypass,
+    slots,
+    extraModels,
+    discoveredModels,
+    translatorEffort,
+    // A picked model names its agent, as it does for the router.
+    pickedHarness:
+      modelById(overrides.overrideModel, extraModels, discoveredModels)?.harness ?? overrides.overrideHarness,
+  });
+
+  let activeRewrite = null;
+  let usedRewrite = false;
+  let rewriteFailure = null;
+  let findings = null;
+
+  // With nothing of the typed text left to send, the translator would be asked to rewrite an empty
+  // request and its answer would stand in for what the person wrote. It is not asked.
+  if (sanitizeForNetwork(rawPrompt) === "") {
+    rewriteFailure = toastReason(NOTHING_TO_SEND, REQUEST_FIRST);
+    stages.push({ stage: "translate", status: "fallback", latency_ms: 0, reason: rewriteFailure });
+    notices.push(NOT_REWRITTEN_NOTICE);
+  } else if (!isCancelled()) {
+    const modelLabel = translatorSpec?.model?.short || "default model";
+    const effLabel =
+      (translatorSpec?.effort || translatorEffort).slice(0, 1).toUpperCase() +
+      (translatorSpec?.effort || translatorEffort).slice(1);
+    onStage(`Translating brief (${modelLabel} · ${effLabel})…`);
+
+    const tDraft = nowFn();
+    const timeLeft = () => tDraft + REWRITE_BUDGET_MS - nowFn();
+    try {
+      const harnessesForTranslator =
+        Array.isArray(availableHarnesses) && availableHarnesses.length > 0
+          ? availableHarnesses
+          : resolveAvailableHarnesses(null);
+      const routableForTranslator = filterRoutableHarnesses(harnessesForTranslator, authMap, { authBypass });
+      const fleetHarnesses = (
+        routableForTranslator.routable.length > 0 ? routableForTranslator.routable : harnessesForTranslator
+      ).map((h) => h.id);
+      const jevActiveForTranslator = Boolean(
+        job?.jevEnabled === true && !jevOffline && (job?.jevAvailable === true || Boolean(jevResult)),
+      );
+
+      // The typed text comes last in what the translator is handed, so a cut drops its tail.
+      const userPayload = cutToBytes(
+        buildTranslatorUserPayload(rawPrompt, {
+          attachments,
+          prePlan,
+          jevActive: jevActiveForTranslator,
+          fleetHarnesses,
+        }),
+        PROMPT_BYTE_LIMIT,
+      );
+      const draftRes = await callTranslator({
+        stage: "draft",
+        systemPrompt: TRANSLATOR_SYSTEM_PROMPT,
+        userPayload,
+        availableHarnesses,
+        translatorSpec,
+        timeoutMs: timeLeft(),
+      });
+      if (isCancelled()) return { cancelled: true, stages, totalLatencyMs: Math.max(0, nowFn() - tStart) };
+
+      const normDraft = draftRes?.ok ? normalizeStructured(draftRes.structured, rawPrompt) : null;
+      if (!normDraft) {
+        rewriteFailure = toastReason(draftRes?.error || "no usable rewrite came back", draftRes?.whatToDo);
+        stages.push({ stage: "translate", status: "fallback", latency_ms: nowFn() - tDraft, reason: rewriteFailure });
+        notices.push(NOT_REWRITTEN_NOTICE);
+      } else {
+        activeRewrite = normDraft;
+        usedRewrite = true;
+        stages.push({
+          stage: "translate",
+          status: "ok",
+          provider: draftRes.provider ?? translatorSpec?.harness ?? "cli",
+          model: draftRes.model ?? translatorSpec?.model?.id ?? null,
+          effort: translatorSpec?.effort ?? translatorEffort,
+          latency_ms: nowFn() - tDraft,
+        });
+
+        // ---- Optional Stage 1b: Jev Adversarial QA (13 Questions + Targeted Revision) ----
+        const reviewWanted =
+          requestedLaunchMode === "jev_qa" &&
+          typeof deps.queryInterrogationJev === "function" &&
+          !jevOffline &&
+          job?.jevAvailable !== false &&
+          !isCancelled();
+        if (reviewWanted && timeLeft() < REWRITE_MIN_STEP_MS) {
+          stages.push({ stage: "jev_interrogation", status: "skipped", latency_ms: 0, reason: OUT_OF_TIME });
+        } else if (reviewWanted) {
+          onStage("Jev QA check…");
+          const tJev = nowFn();
+          try {
+            const req = buildInterrogationPayload(rawPrompt, normDraft, prePlan || { mode: "single" });
+            const jevResp = await deps.queryInterrogationJev(req.payload, {
+              folder: job?.folder,
+              useLongContext: req.useLongContext,
+              timeoutMs: timeLeft(),
+            });
+            const check = validateInterrogationAnswers(jevResp?.answers);
+            if (check.ok) {
+              findings = compileInterrogationFindings(jevResp);
+              stages.push({
+                stage: "jev_interrogation",
+                status: "ok",
+                latency_ms: Number.isFinite(jevResp.latencyMs) ? jevResp.latencyMs : nowFn() - tJev,
+                quality_index: findings.qualityIndex,
+                critical_count: findings.critical.length,
+                warning_count: findings.warnings.length,
+              });
+
+              // The draft comes last in what a revision is handed: cut, it would be half a draft.
+              // The scrubber on the way out reads a bounded stretch of each part, and a revision of
+              // the start of a longer draft would take the place of all of it.
+              const revPayload = findings.needsRevision
+                ? buildRevisionUserPayload(rawPrompt, normDraft, findings, prePlan || { mode: "single" })
+                : "";
+              const draftReadInPart = [normDraft.rewritten_prompt, ...normDraft.workstreams].some(
+                (part) => part.length > SCRUB_MAX_CHARS,
+              );
+              if (findings.needsRevision && timeLeft() < REWRITE_MIN_STEP_MS) {
+                stages.push({ stage: "revision", status: "skipped", latency_ms: 0, reason: OUT_OF_TIME });
+              } else if (findings.needsRevision && (draftReadInPart || utf8Bytes(revPayload) > PROMPT_BYTE_LIMIT)) {
+                stages.push({ stage: "revision", status: "skipped", latency_ms: 0, reason: TOO_LONG_TO_REVISE });
+              } else if (findings.needsRevision && !isCancelled()) {
+                onStage("Revising brief from Jev QA…");
+                const tRev = nowFn();
+                const revRes = await callTranslator({
+                  stage: "revision",
+                  systemPrompt: REVISION_SYSTEM_PROMPT,
+                  userPayload: revPayload,
+                  availableHarnesses,
+                  translatorSpec,
+                  timeoutMs: timeLeft(),
+                });
+                const normRev = revRes?.ok ? normalizeStructured(revRes.structured, rawPrompt) : null;
+                if (normRev) {
+                  activeRewrite = normRev;
+                  stages.push({
+                    stage: "revision",
+                    status: "ok",
+                    provider: revRes.provider ?? translatorSpec?.harness ?? "cli",
+                    latency_ms: nowFn() - tRev,
+                  });
+                } else {
+                  stages.push({
+                    stage: "revision",
+                    status: "skipped",
+                    latency_ms: nowFn() - tRev,
+                    reason: scrubString(revRes?.error || "Revision returned empty"),
+                  });
+                }
+              } else {
+                stages.push({ stage: "revision", status: "passed_clean", latency_ms: 0 });
+              }
+            } else {
+              stages.push({
+                stage: "jev_interrogation",
+                status: "skipped",
+                latency_ms: nowFn() - tJev,
+                reason: `Incomplete interrogation (${check.validCount} valid answers)`,
+              });
+            }
+          } catch (err) {
+            stages.push({
+              stage: "jev_interrogation",
+              status: "skipped",
+              latency_ms: nowFn() - tJev,
+              reason: scrubString(err?.message ?? err ?? "Jev interrogation unavailable"),
+            });
+          }
+        }
+      }
+    } catch (err) {
+      rewriteFailure = toastReason(err?.message ?? err ?? "the rewrite stopped with an error");
+      stages.push({ stage: "translate", status: "fallback", latency_ms: nowFn() - tDraft, reason: rewriteFailure });
+      if (!usedRewrite) notices.push(NOT_REWRITTEN_NOTICE);
+    }
+  }
+
+  if (isCancelled()) {
+    return { cancelled: true, stages, totalLatencyMs: Math.max(0, nowFn() - tStart) };
+  }
+
+  // ---- Stage 2: Final Post-Translation Route (Reading BOTH Scrubbed Raw + Scrubbed Brief!) ----
+  let finalPlan;
+  if (usedRewrite && !allOverridesLocked(overrides)) {
+    finalPlan = await runRouting(activeRewrite.rewritten_prompt, "final_routing", "Routing translated brief…");
+  } else if (allOverridesLocked(overrides)) {
+    finalPlan = prePlan
+      ? prePlan
+      : jevResult
+        ? decideRouteFromJev(jevResult, { ...routeOpts, postTranslation: usedRewrite })
+        : routeLocally(rawPrompt, {
+            rewrittenBrief: usedRewrite ? activeRewrite.rewritten_prompt : "",
+            hasImages,
+            attachmentCount: attachments.length,
+            ...routeOpts,
+            degradedFromJev: jevOffline,
+            degradedReason: jevOfflineReason,
+            postTranslation: usedRewrite,
+          });
+    stages.push({ stage: "final_routing", tier: finalPlan.tier, status: "manual_locked", latency_ms: 0 });
+  } else if (prePlan) {
+    finalPlan = prePlan;
+    stages.push({ stage: "final_routing", tier: prePlan.tier, status: "raw_kept", latency_ms: 0 });
+  } else {
+    finalPlan = await runRouting(usedRewrite ? activeRewrite.rewritten_prompt : "", "final_routing", "Routing…");
+  }
+
+  // ---- Stage 3: Final Deterministic Assembly ----
+  const cleanTitle = usedRewrite ? activeRewrite.title : deriveFallbackTitle(rawPrompt);
+  const tabTitle = formatTabTitle(cleanTitle, finalPlan.mode);
+  const orchestration = buildOrchestrationContext(finalPlan, job, routeOpts);
+  const finalPrompt = assembleFinalPrompt(finalPlan, activeRewrite, rawPrompt, {
+    usedRewrite,
+    notice: notices.join(" "),
+    attachments,
+    orchestration,
+  });
+
+  return {
+    plan: finalPlan,
+    jevResult,
+    launchMode: requestedLaunchMode,
+    usedRewrite,
+    rewriteFailure: usedRewrite ? null : rewriteFailure,
+    translationBypassed: false,
+    findings,
+    cleanTitle,
+    tabTitle,
+    finalPrompt,
+    stages,
+    totalLatencyMs: Math.max(0, nowFn() - tStart),
+  };
+}

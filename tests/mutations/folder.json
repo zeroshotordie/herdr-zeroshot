@@ -1,0 +1,238 @@
+{
+  "mutations": [
+    {
+      "id": "CA01",
+      "file": "catalog.js",
+      "find": "\"u=$(id -un) || exit 11\",",
+      "replace": "\"u=$(id -un)\",",
+      "what": "a failed account lookup is not checked"
+    },
+    {
+      "id": "CB01",
+      "file": "catalog.js",
+      "find": "\"umask 077\",",
+      "replace": "\"umask 022\",",
+      "what": "umask 022: new folders readable by others"
+    },
+    {
+      "id": "CB02",
+      "file": "catalog.js",
+      "find": "\"umask 077\",",
+      "replace": "\":\",",
+      "what": "no umask at all"
+    },
+    {
+      "id": "CB04",
+      "file": "catalog.js",
+      "find": "`[ -d \"$h\" ] && [ -O \"$h\" ] || exit ${REWRITE_FOLDER_NO_HOME}`,",
+      "replace": "`[ -d \"$h\" ] || exit ${REWRITE_FOLDER_NO_HOME}`,",
+      "what": "a home owned by another account is accepted"
+    },
+    {
+      "id": "CB09",
+      "file": "catalog.js",
+      "find": "`[ -d \"$b\" ] && [ ! -L \"$b\" ] && [ -O \"$b\" ] || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,",
+      "replace": "`[ -d \"$b\" ] && [ ! -L \"$b\" ] || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,",
+      "what": "a base owned by another account is accepted"
+    },
+    {
+      "id": "CB12",
+      "file": "catalog.js",
+      "find": "`chmod 700 \"$b\" || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,",
+      "replace": "`chmod 700 \"$b\"`,",
+      "what": "a failed chmod is ignored"
+    },
+    {
+      "id": "CW01",
+      "file": "catalog.js",
+      "find": "[IO.FileAttributes]::ReparsePoint) { exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE} }`,",
+      "replace": "[IO.FileAttributes]::ReparsePoint) { }`,",
+      "what": "Windows: a base that is a link is accepted"
+    },
+    {
+      "id": "CB20",
+      "file": "catalog.js",
+      "find": "  'mkdir \"$b\" 2>/dev/null',\n  `[ -d \"$b\" ] && [ ! -L \"$b\" ] && [ -O \"$b\" ] || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,",
+      "replace": "  `[ -d \"$b\" ] && [ ! -L \"$b\" ] && [ -O \"$b\" ] || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,\n  'mkdir \"$b\" 2>/dev/null',",
+      "what": "the base's owner is asked before the base is made"
+    },
+    {
+      "id": "CA02",
+      "file": "catalog.js",
+      "find": "  \"case $u in [A-Za-z0-9_]*) ;; *) exit 11 ;; esac\",\n",
+      "replace": "",
+      "what": "home step: the account name may start with any character (a dash, a tilde)"
+    },
+    {
+      "id": "CA03",
+      "file": "catalog.js",
+      "find": "  \"case $u in *[!A-Za-z0-9._@-]*) exit 11 ;; esac\",\n",
+      "replace": "",
+      "what": "home step: an account name with shell characters reaches `eval`"
+    },
+    {
+      "id": "CA04",
+      "file": "catalog.js",
+      "find": "'eval \"h=~$u\"',",
+      "replace": "'h=$HOME',",
+      "what": "home step: asks $HOME instead of the account database"
+    },
+    {
+      "id": "CA05",
+      "file": "catalog.js",
+      "find": "\"case $u in *[!A-Za-z0-9._@-]*) exit 11 ;; esac\",",
+      "replace": "\"case $u in *[!A-Za-z0-9._@/-]*) exit 11 ;; esac\",",
+      "what": "home step: a slash is allowed in the account name"
+    },
+    {
+      "id": "CB03",
+      "file": "catalog.js",
+      "find": "  `case $h in /*[!/]*) ;; *) exit ${REWRITE_FOLDER_NO_HOME} ;; esac`,\n",
+      "replace": "",
+      "what": "folder step: a home that is not an absolute path (or is /) is accepted"
+    },
+    {
+      "id": "CB05",
+      "file": "catalog.js",
+      "find": "  `[ -n \"$(find \"$h\" -prune ! -perm -0020 ! -perm -0002 2>/dev/null)\" ] || exit ${REWRITE_FOLDER_NO_HOME}`,\n",
+      "replace": "",
+      "what": "folder step: a home that others can write to is accepted (find -perm test dropped)"
+    },
+    {
+      "id": "CB06",
+      "file": "catalog.js",
+      "find": "-prune ! -perm -0020 ! -perm -0002 2>/dev/null",
+      "replace": "-prune ! -perm -0002 2>/dev/null",
+      "what": "folder step: a group-writable home is accepted"
+    },
+    {
+      "id": "CB07",
+      "file": "catalog.js",
+      "find": "-prune ! -perm -0020 ! -perm -0002 2>/dev/null",
+      "replace": "-prune ! -perm -0020 2>/dev/null",
+      "what": "folder step: a world-writable home is accepted"
+    },
+    {
+      "id": "CB08",
+      "file": "catalog.js",
+      "find": "`[ -d \"$b\" ] && [ ! -L \"$b\" ] && [ -O \"$b\" ] || exit",
+      "replace": "`[ -d \"$b\" ] && [ -O \"$b\" ] || exit",
+      "what": "folder step: a base that is a symbolic link is accepted (-L test dropped)"
+    },
+    {
+      "id": "CB10",
+      "file": "catalog.js",
+      "find": "`chmod 700 \"$b\" || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,",
+      "replace": "`chmod 755 \"$b\" || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,",
+      "what": "folder step: base made mode 755, readable by other accounts"
+    },
+    {
+      "id": "CB11",
+      "file": "catalog.js",
+      "find": "  `chmod 700 \"$b\" || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,\n",
+      "replace": "",
+      "what": "folder step: an existing base keeps whatever mode it had (chmod dropped)"
+    },
+    {
+      "id": "CB13",
+      "file": "catalog.js",
+      "find": "-exec rmdir {}",
+      "replace": "-exec rm -rf {}",
+      "what": "folder step: the sweep of old folders deletes them with their content (rmdir became rm -rf)"
+    },
+    {
+      "id": "CB15",
+      "file": "catalog.js",
+      "find": "-prune -type d -mtime +0",
+      "replace": "-prune -type d",
+      "what": "folder step: the sweep also takes folders made today, one in use included"
+    },
+    {
+      "id": "CB16",
+      "file": "catalog.js",
+      "find": "'find \"$b\"/rewrite.???????????? -prune",
+      "replace": "'find \"$b\"/* -prune",
+      "what": "folder step: the sweep takes everything in the base, not only rewrite.* folders"
+    },
+    {
+      "id": "CB17",
+      "file": "catalog.js",
+      "find": "'mktemp -d \"$b/rewrite.XXXXXXXXXXXX\"',",
+      "replace": "'mktemp -d',",
+      "what": "folder step: the folder is made in the shared temp folder again"
+    },
+    {
+      "id": "CB18",
+      "file": "catalog.js",
+      "find": "'mktemp -d \"$b/rewrite.XXXXXXXXXXXX\"',",
+      "replace": "'mktemp -d \"$b/rewrite.XXXXXX\"',",
+      "what": "folder step: a six-character folder name, which the mod itself then refuses (no rewrite ever)"
+    },
+    {
+      "id": "CB19",
+      "file": "catalog.js",
+      "find": "`[ -d \"$h\" ] && [ -O \"$h\" ] || exit ${REWRITE_FOLDER_NO_HOME}`,",
+      "replace": "`[ -d \"$h\" ] && [ -O \"$h\" ] || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,",
+      "what": "folder step: a missing home is reported with the other problem's code (wrong advice)"
+    },
+    {
+      "id": "CC01",
+      "file": "catalog.js",
+      "find": "export const REWRITE_FOLDER_NO_HOME = 12;",
+      "replace": "export const REWRITE_FOLDER_NO_HOME = 13;",
+      "what": "both folder problems share one exit code (wrong advice)"
+    },
+    {
+      "id": "CC02",
+      "file": "catalog.js",
+      "find": "const REWRITE_FOLDER_NAME = /^rewrite\\.[A-Za-z0-9]{12}$/;",
+      "replace": "const REWRITE_FOLDER_NAME = /^rewrite\\.[A-Za-z0-9]{12}/;",
+      "what": "folder name check lost its end: anything may follow the twelve characters"
+    },
+    {
+      "id": "CC03",
+      "file": "catalog.js",
+      "find": "const REWRITE_FOLDER_NAME = /^rewrite\\.[A-Za-z0-9]{12}$/;",
+      "replace": "const REWRITE_FOLDER_NAME = /^rewrite\\..{12}$/;",
+      "what": "folder name check takes any twelve characters, a quote included"
+    },
+    {
+      "id": "CW04",
+      "file": "catalog.js",
+      "find": "  if (!REWRITE_FOLDER_NAME.test(name)) return null;\n",
+      "replace": "",
+      "what": "Windows remover: the folder name is put into the PowerShell line unchecked"
+    },
+    {
+      "id": "CW05",
+      "file": "catalog.js",
+      "find": "[IO.Directory]::Delete((Join-Path $b '${name}'))",
+      "replace": "[IO.Directory]::Delete((Join-Path $b '${name}'), $true)",
+      "what": "Windows remover deletes the folder with its content"
+    },
+    {
+      "id": "CW06",
+      "file": "catalog.js",
+      "find": "if (!windows) return { bin: \"rmdir\", args: [folder] };",
+      "replace": "if (!windows) return { bin: \"rm\", args: [\"-rf\", folder] };",
+      "what": "remover becomes rm -rf"
+    },
+    {
+      "id": "CW07",
+      "file": "catalog.js",
+      "find": "const name = String(folder).split(/[\\\\/]/).at(-1);",
+      "replace": "const name = String(folder);",
+      "what": "Windows remover never runs (the whole path is checked as a name)"
+    }
+  ],
+  "equivalent": [
+    {
+      "id": "CB14",
+      "file": "catalog.js",
+      "find": "-prune -type d -mtime +0",
+      "replace": "-prune -mtime +0",
+      "what": "folder step: the sweep is no longer limited to folders",
+      "reason": "rmdir takes an empty folder and nothing else: handed a file or a link of that name shape it fails and removes nothing, so the sweep leaves the same things behind with or without -type d. The option is a second lock. tests/rewrite-folder.test.mjs holds the behaviour on every run: an old file, an old link to an empty folder and an old link to a full one all stay."
+    }
+  ]
+}

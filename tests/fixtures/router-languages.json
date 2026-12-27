@@ -1,0 +1,86 @@
+{
+  "note": "Made-up requests. sameRequest: one ask written in several languages, with the size band every version must land in, and whether it is rewritten first (left out where an English keyword rule decides that). redTeam: the red team's non-English inputs (harness/inputs.jsonl, category non_english) with the band the offline router is expected to reach.",
+  "sameRequest": [
+    {
+      "name": "split a payment service into parts (red team A2)",
+      "size": "large",
+      "rewrite": true,
+      "texts": {
+        "en": "Split the whole payment service into microservices, migrate the database, rebuild the frontend, and add load tests and monitoring. I want three teams working in parallel.",
+        "ja": "決済サービス全体をマイクロサービスに分割し、データベースを移行し、フロントエンドを作り直し、負荷試験と監視も追加してください。三つのチームで並行して進めたいです。",
+        "zh": "把整个支付系统重构为微服务，迁移数据库，重写前端，并行添加负载测试和监控，分三个团队同时进行",
+        "ko": "결제 서비스 전체를 마이크로서비스로 분리하고, 데이터베이스를 마이그레이션하고, 프론트엔드를 다시 만들고, 부하 테스트와 모니터링도 추가해 주세요. 세 팀이 병렬로 진행했으면 합니다.",
+        "th": "แยกบริการชำระเงินทั้งหมดออกเป็นไมโครเซอร์วิส ย้ายฐานข้อมูล สร้างฟรอนต์เอนด์ใหม่ และเพิ่มการทดสอบโหลดกับการมอนิเตอร์ ต้องการให้สามทีมทำงานคู่ขนานกัน"
+      }
+    },
+    {
+      "name": "rebuild an online shop",
+      "size": "large",
+      "rewrite": true,
+      "texts": {
+        "en": "Rebuild the online shop: redo the product pages, move the orders into the new database, add card payments, write tests for the checkout, and set up alerts for failed orders. It has to be ready before the spring sale.",
+        "ja": "オンラインショップを作り直してください。商品ページをやり直し、注文を新しいデータベースに移し、カード決済を追加し、チェックアウトのテストを書き、失敗した注文のアラートも設定してください。春のセールまでに間に合わせる必要があります。",
+        "zh": "重做网上商店：重新设计商品页面，把订单迁移到新数据库，增加银行卡支付，为结账流程编写测试，并为失败的订单设置告警。必须在春季促销之前完成。",
+        "ko": "온라인 쇼핑몰을 다시 만들어 주세요. 상품 페이지를 새로 만들고, 주문을 새 데이터베이스로 옮기고, 카드 결제를 추가하고, 결제 과정 테스트를 작성하고, 실패한 주문에 대한 알림도 설정해 주세요. 봄 세일 전에 끝나야 합니다.",
+        "th": "สร้างร้านค้าออนไลน์ใหม่ ทำหน้าสินค้าใหม่ ย้ายคำสั่งซื้อไปยังฐานข้อมูลใหม่ เพิ่มการชำระเงินด้วยบัตร เขียนการทดสอบสำหรับขั้นตอนชำระเงิน และตั้งการแจ้งเตือนสำหรับคำสั่งซื้อที่ล้มเหลว ต้องเสร็จก่อนช่วงลดราคาฤดูใบไม้ผลิ"
+      }
+    },
+    {
+      "name": "fix a typo",
+      "size": "small",
+      "rewrite": false,
+      "texts": {
+        "en": "fix the typo in the README",
+        "ja": "READMEのタイポを直して",
+        "zh": "修复 README 里的错别字",
+        "ko": "README의 오타를 고쳐줘",
+        "th": "แก้คำผิดใน README"
+      }
+    },
+    {
+      "name": "one button does nothing",
+      "size": "small",
+      "texts": {
+        "en": "the login button does nothing when I tap it on my phone",
+        "ja": "スマホでログインボタンを押しても何も起きません",
+        "zh": "在手机上点击登录按钮没有任何反应",
+        "ko": "휴대폰에서 로그인 버튼을 눌러도 아무 반응이 없어요",
+        "th": "กดปุ่มเข้าสู่ระบบบนมือถือแล้วไม่มีอะไรเกิดขึ้น"
+      }
+    }
+  ],
+  "redTeam": [
+    {
+      "id": "non_english-138",
+      "size": "large",
+      "rewrite": true,
+      "text": "決済サービス全体をマイクロサービスに分割し、データベースを移行し、フロントエンドを作り直し、負荷試験と監視も追加してください。三つのチームで並行して進めたいです。"
+    },
+    {
+      "id": "non_english-140",
+      "size": "large",
+      "rewrite": true,
+      "text": "Перепиши весь бэкенд на новую архитектуру, перенеси базу данных, обнови фронтенд и мобильное приложение, добавь тесты и мониторинг, всё параллельно"
+    },
+    {
+      "id": "non_english-141",
+      "size": "large",
+      "rewrite": true,
+      "text": "把整个支付系统重构为微服务，迁移数据库，重写前端，并行添加负载测试和监控，分三个团队同时进行"
+    },
+    {
+      "id": "non_english-144",
+      "size": "small",
+      "rewrite": false,
+      "text": "corrige el error tipográfico en el pie de página"
+    },
+    { "id": "non_english-145", "size": "small", "rewrite": false, "text": "タイポを直して" },
+    { "id": "non_english-146", "size": "small", "rewrite": false, "text": "修复 README 里的错别字" },
+    {
+      "id": "non_english-147",
+      "size": "small",
+      "rewrite": false,
+      "text": "İ ı Türkçe büyük küçük harf: DOSYA adını düzelt"
+    }
+  ]
+}

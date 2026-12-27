@@ -1,0 +1,107 @@
+{
+  "engine": "herdr-app 0.1.21 (its JavaScript shell reports gpui-shell 0.7.1)",
+  "probed": "2026-12-27",
+  "how": "Every entry was read from the engine itself. `npm run test:engine` checks the whole file against the installed engine again.",
+  "missingGlobals": {
+    "AbortController": "",
+    "AbortSignal": "",
+    "BroadcastChannel": "",
+    "ByteLengthQueuingStrategy": "",
+    "clearImmediate": "",
+    "CloseEvent": "",
+    "CompressionStream": "",
+    "CountQueuingStrategy": "",
+    "CustomEvent": "",
+    "DecompressionStream": "",
+    "document": "",
+    "ErrorEvent": "",
+    "eval": "the engine runs no code from text",
+    "Event": "",
+    "EventTarget": "",
+    "FormData": "",
+    "global": "use globalThis",
+    "Headers": "",
+    "Intl": "format dates and numbers by hand",
+    "MessageChannel": "",
+    "MessageEvent": "",
+    "MessagePort": "",
+    "Navigator": "",
+    "navigator": "read process.platform",
+    "Performance": "",
+    "PerformanceEntry": "",
+    "PerformanceMark": "",
+    "PerformanceMeasure": "",
+    "PerformanceObserver": "",
+    "PerformanceObserverEntryList": "",
+    "PerformanceResourceTiming": "",
+    "QuotaExceededError": "",
+    "ReadableByteStreamController": "",
+    "ReadableStream": "",
+    "ReadableStreamBYOBReader": "",
+    "ReadableStreamBYOBRequest": "",
+    "ReadableStreamDefaultController": "",
+    "ReadableStreamDefaultReader": "",
+    "Request": "",
+    "Response": "",
+    "self": "",
+    "setImmediate": "use queueMicrotask",
+    "Storage": "",
+    "structuredClone": "copy with spread, or JSON.parse(JSON.stringify(value)) for plain data",
+    "Temporal": "",
+    "TextDecoder": "the host's file and program calls hand over text already",
+    "TextDecoderStream": "",
+    "TextEncoder": "count or cut bytes with utf8Bytes and cutToBytes in catalog.js",
+    "TextEncoderStream": "",
+    "TransformStream": "",
+    "TransformStreamDefaultController": "",
+    "URLPattern": "",
+    "WebAssembly": "",
+    "WebSocket": "",
+    "Worker": "",
+    "WritableStream": "",
+    "WritableStreamDefaultController": "",
+    "WritableStreamDefaultWriter": ""
+  },
+  "throwingGlobals": {
+    "setTimeout": "use cx.timer.after(ms, callback)",
+    "clearTimeout": "cancel the handle returned by cx.timer.after",
+    "setInterval": "use cx.timer.every(ms, callback)",
+    "clearInterval": "cancel the handle returned by cx.timer.every",
+    "require": "use import",
+    "Function": "the engine runs no code from text"
+  },
+  "differentGlobals": {
+    "Buffer": "a buffer there finds no text with includes, indexOf or lastIndexOf, has no equals or compare, and comes out of JSON.stringify as numbered keys. Work on the text itself, and count or cut bytes with utf8Bytes and cutToBytes in catalog.js"
+  },
+  "limitedObjects": {
+    "process": ["arch", "exit", "nextTick", "platform", "run"],
+    "console": ["debug", "error", "info", "log", "warn"]
+  },
+  "undefinedValues": {
+    "import.meta.url": "pass paths in, or build them from the mod's own name"
+  },
+  "differentMethods": {
+    "localeCompare": "sorts by plain character order, capitals first: compare with < and > on text you have lower-cased yourself",
+    "toLocaleString": "ignores locale and options, and adds no thousands separators: format by hand",
+    "toLocaleDateString": "ignores locale and options: format by hand",
+    "toLocaleTimeString": "ignores locale and options: format by hand",
+    "toLocaleUpperCase": "ignores the locale: use toUpperCase",
+    "toLocaleLowerCase": "ignores the locale: use toLowerCase"
+  },
+  "unsupportedRegex": {
+    "vFlag": "the v flag is a syntax error: use the u flag",
+    "inlineModifiers": "groups like (?i:x) are a syntax error: put the flag on the whole pattern",
+    "duplicateGroupNames": "one group name used twice is a syntax error: give each group its own name"
+  },
+  "frozenPrototypes": {
+    "Object": "obj[key] = value throws on a plain {} when key names an inherited method (constructor, toString, valueOf, hasOwnProperty): keep keys from outside in a Map or an Object.create(null)",
+    "Array": "no method can be added to or replaced on Array.prototype"
+  },
+  "onlyVisibleInTheEngine": [
+    "fetch refuses any host the mod's capabilities do not grant (network.hosts).",
+    "localStorage.getItem gives undefined for a missing key, not null.",
+    "window is not globalThis.",
+    "herdr-app check does not wait for work started with cx.spawn or a promise.",
+    "herdr-app check stops a script that runs for about half a second without a pause and reports \"interrupted\": seen for init() and for code that runs while a module loads."
+  ]
+}

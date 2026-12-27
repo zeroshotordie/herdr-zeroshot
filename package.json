@@ -1,0 +1,48 @@
+{
+  "name": "herdr-zeroshot",
+  "version": "1.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Type half an idea. ZeroShot rewrites it into a real prompt and starts an agent on it.",
+  "author": "Zero Shot or Die <325787040+zeroshotordie@users.noreply.github.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zeroshotordie/herdr-zeroshot.git"
+  },
+  "homepage": "https://github.com/zeroshotordie/herdr-zeroshot#readme",
+  "bugs": {
+    "url": "https://github.com/zeroshotordie/herdr-zeroshot/issues"
+  },
+  "keywords": [
+    "herdr",
+    "herdr-mod",
+    "ai-agents",
+    "prompt-router",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "typesafe",
+    "jev"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=180000 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/count-reporter.mjs --test-reporter-destination=stdout",
+    "test:parity": "node --import ./tests/engine/parity.mjs --test --test-timeout=180000 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/count-reporter.mjs --test-reporter-destination=stdout",
+    "test:engine": "node tests/engine/in-engine.mjs",
+    "check": "node tests/herdr-check.mjs",
+    "rebrand": "node scripts/rebrand.mjs",
+    "verify": "npm run lint && npm run typecheck && npm run coverage && npm run test:parity && node scripts/rebrand.mjs --check && node tests/herdr-check.mjs --optional && node tests/engine/in-engine.mjs --optional && npm run mutate",
+    "typecheck": "node scripts/ratchet.mjs types",
+    "lint": "node scripts/ratchet.mjs lint",
+    "mutate": "node scripts/mutate.mjs",
+    "coverage": "node --test --test-timeout=180000 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/count-reporter.mjs --test-reporter-destination=stdout --experimental-test-coverage --test-coverage-include-all \"--test-coverage-include=mods/**/*.js\" --test-coverage-lines=56 --test-coverage-branches=85 --test-coverage-functions=92",
+    "lint:workflows": "node scripts/actionlint.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "typescript": "7.1.2"
+  }
+}

@@ -1,0 +1,47 @@
+name: Seeded bugs
+
+# Plants every bug listed in tests/mutations, one at a time, and fails when the suite misses one
+# that is not listed there as harmless. It takes far longer than the checks a push gets, so only
+# a person starts it: Actions, "Seeded bugs", "Run workflow". No other workflow calls it or waits
+# for it, the release included. The publisher runs the same replay before a release: it is the
+# last step of `npm run verify`.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# No job stores or restores a cache, so a poisoned cache has nothing to reach.
+cache-mode: none
+
+concurrency:
+  group: seeded-bugs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    name: replay (${{ matrix.area }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job for each file in tests/mutations. tests/mutate.test.mjs fails when the lists differ.
+        area: [catalog, controls, dialog, folder, history, key, launch, pipeline, rewrite-step, routing, scrubber]
+    runs-on: ubuntu-latest
+    # Nobody has timed this on GitHub's machines yet, so the limit is only there to end a run that
+    # is stuck for good.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      # The whole history: the scratch copies are committed under the identity of the first commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Replay the seeded bugs of one area
+        env:
+          AREA: ${{ matrix.area }}
+        run: npm run mutate -- --area "$AREA"

@@ -1,0 +1,20 @@
+{
+  "place": "none",
+  "title": "ZeroShot",
+  "overlay": {
+    "kind": "dialog",
+    "width": 760,
+    "height": 540
+  },
+  "palette": [
+    {
+      "title": "ZeroShot",
+      "command": "mod.open",
+      "args": {
+        "name": "zeroshot"
+      },
+      "group": "Agent",
+      "words": "new session prompt route dispatch triage model effort team lead orchestrator claude gemini codex pi opencode jev"
+    }
+  ]
+}

@@ -1,0 +1,193 @@
+{
+  "mutations": [
+    {
+      "id": "H01",
+      "file": "history.js",
+      "find": "[...lines, line].slice(-MAX_RECORDS)",
+      "replace": "[...lines, line].slice(0, MAX_RECORDS)",
+      "what": "once full, new launches are never recorded (keeps the oldest 500)"
+    },
+    {
+      "id": "H02",
+      "file": "history.js",
+      "find": "await writeTextFile(target, nextText, before);",
+      "replace": "await writeTextFile(target, nextText);",
+      "what": "compare-before-write argument dropped: concurrent launches overwrite each other"
+    },
+    {
+      "id": "H03",
+      "file": "history.js",
+      "find": "        await writeTextFile(target, nextText, before);",
+      "replace": "        writeTextFile(target, nextText, before);",
+      "what": "history write not awaited (dropped await)"
+    },
+    {
+      "id": "H04",
+      "file": "history.js",
+      "find": "attempt <= MAX_TRIES; attempt++",
+      "replace": "attempt <= 1; attempt++",
+      "what": "no retry after a write conflict"
+    },
+    {
+      "id": "H05",
+      "file": "history.js",
+      "find": "        if (before === null) await ensureDir(dataDir());\n",
+      "replace": "",
+      "what": "data folder never created: a first-ever launch is never recorded"
+    },
+    {
+      "id": "H06",
+      "file": "history-core.js",
+      "find": "  assertNoSecrets(line);\n",
+      "replace": "",
+      "what": "secret check on the history line removed (escape removed)"
+    },
+    {
+      "id": "H07",
+      "file": "history-core.js",
+      "find": "  if (keys.length !== ALLOWED_HISTORY_KEYS.length || !ALLOWED_HISTORY_KEYS.every(",
+      "replace": "  if (false || !ALLOWED_HISTORY_KEYS.every(",
+      "what": "extra keys allowed into a history line"
+    },
+    {
+      "id": "H08",
+      "file": "history-core.js",
+      "find": "latency_ms: isNum(latencyMs) && latencyMs >= 0 ? Math.round(latencyMs) : null,",
+      "replace": "latency_ms: isNum(latencyMs) ? Math.round(latencyMs) : null,",
+      "what": "negative latency recorded"
+    },
+    {
+      "id": "H09",
+      "file": "history-core.js",
+      "find": "  return id !== \"auto\" && SAFE_HARNESS_ID_RE.test(id) ? id : null;",
+      "replace": "  return id || null;",
+      "what": "any string accepted as the agent name in history"
+    },
+    {
+      "id": "H10",
+      "file": "history-core.js",
+      "find": "return Boolean(v && v !== \"auto\" && !v.includes(\"..\") && SAFE_MODEL_ID_RE.test(v));",
+      "replace": "return Boolean(v && v !== \"auto\");",
+      "what": "path-like strings accepted as a model name in history"
+    },
+    {
+      "id": "H11",
+      "file": "history-core.js",
+      "find": "const newest = parsed.slice(-Math.max(1, limit)).reverse();",
+      "replace": "const newest = parsed.slice(-Math.max(1, limit));",
+      "what": "history shown oldest first"
+    },
+    {
+      "id": "H12",
+      "file": "history-core.js",
+      "find": "if (!isObject(obj) || typeof obj.timestamp !== \"string\") {",
+      "replace": "if (!isObject(obj)) {",
+      "what": "lines without a timestamp accepted"
+    },
+    {
+      "id": "H13",
+      "file": "history-core.js",
+      "find": "  /[\\r\\n\\u2028\\u2029]/,\n",
+      "replace": "",
+      "what": "line-break guard on history lines removed"
+    },
+    {
+      "id": "H14",
+      "file": "history-core.js",
+      "find": "const normTier = VALID_TIERS.includes(tier) ? tier : \"local\";",
+      "replace": "const normTier = tier;",
+      "what": "any string accepted as the tier"
+    },
+    {
+      "id": "H15",
+      "file": "history.js",
+      "find": "const allParsed = parseHistoryJsonl(raw ?? \"\", MAX_RECORDS);",
+      "replace": "const allParsed = parseHistoryJsonl(raw ?? \"\", limit);",
+      "what": "history totals computed from the visible rows only"
+    },
+    {
+      "id": "H16",
+      "file": "history-core.js",
+      "find": "return (Number.isNaN(d.getTime()) ? new Date() : d).toISOString();",
+      "replace": "return d.toISOString();",
+      "what": "a bad timestamp crashes the history write"
+    },
+    {
+      "id": "H17",
+      "file": "history-core.js",
+      "find": "mode: VALID_MODES.includes(mode) ? mode : null,",
+      "replace": "mode,",
+      "what": "any string accepted as the mode in history"
+    },
+    {
+      "id": "HI01",
+      "file": "history.js",
+      "find": "const MAX_RECORDS = 500;",
+      "replace": "const MAX_RECORDS = 5000;",
+      "what": "the history keeps 5,000 launches, not 500"
+    },
+    {
+      "id": "HI02",
+      "file": "history.js",
+      "find": "const QUEUE_STALLED_MS = 3000;",
+      "replace": "const QUEUE_STALLED_MS = 3000000;",
+      "what": "a queue left behind by a closed window holds back every later line for 50 minutes"
+    },
+    {
+      "id": "HI03",
+      "file": "history.js",
+      "find": "  if (queue.open > 0 && !isFresh(queue.movedAt, Date.now(), QUEUE_STALLED_MS)) queue = emptyQueue();\n",
+      "replace": "",
+      "what": "a queue left behind by a closed window holds back every later line for good"
+    },
+    {
+      "id": "HI04",
+      "file": "history.js",
+      "find": "const result = mine.tail\n    .then(() => appendOne(recordArgs, moved))",
+      "replace": "const result = Promise.resolve()\n    .then(() => appendOne(recordArgs, moved))",
+      "what": "history lines are not queued: launches that finish together lose lines"
+    },
+    {
+      "id": "HI07",
+      "file": "history.js",
+      "find": "        if (before !== null) return { ok: true, record };\n",
+      "replace": "        return { ok: true, record };\n",
+      "what": "a new history file is not closed to other accounts and not read back"
+    },
+    {
+      "id": "HI08",
+      "file": "history.js",
+      "find": "        await restrictToOwner();\n",
+      "replace": "",
+      "what": "a new history file is not closed to other accounts"
+    },
+    {
+      "id": "HI09",
+      "file": "history.js",
+      "find": "if (after?.split(/\\r?\\n/).includes(line)) return { ok: true, record };",
+      "replace": "if (after) return { ok: true, record };",
+      "what": "a first line that another program's file replaced is reported as saved"
+    },
+    {
+      "id": "HI14",
+      "file": "history-core.js",
+      "find": "const SAFE_HARNESS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;",
+      "replace": "const SAFE_HARNESS_ID_RE = /^[a-z0-9._-]{1,32}$/;",
+      "what": "text shaped like a command flag is written to History as an agent name"
+    },
+    {
+      "id": "HI18",
+      "file": "history-core.js",
+      "find": "    harness: safeHarnessId(overrides?.harness),",
+      "replace": "    harness: lowerId(overrides?.harness) || null,",
+      "what": "any typed text is written to History as the overridden agent"
+    },
+    {
+      "id": "HI19",
+      "file": "history-core.js",
+      "find": "\"overrides\",\n];",
+      "replace": "\"overrides\",\n  \"title\",\n];",
+      "what": "a tenth field is expected in a history line (every write fails)"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+# Changelog
+
+What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D37, are in [docs/decisions.md](docs/decisions.md).
+
+## [1.1.0] - 2026-12-27
+
+What is different for someone who installed 1.0.1, safety first.
+
+### Security
+
+- Jev, TypeSafe's router, is off until you turn it on in Settings, under one line that says your draft is sent to TypeSafe as you type. Finding a key no longer switches it on. If you had Jev on, this upgrade switches it off: turn it on again in Settings. (RT-11)
+- If the dialog opens and finds no key, Jev switches itself off and stays off until you turn it on again. (RT-38)
+- Jev's reply is checked before it is used. An empty or nonsense reply is dropped and the pick is made on your machine, with a warning. (RT-22)
+- Your text goes to one rewrite program per launch, never two. In 1.0.1, on Auto, a second program was tried when the first failed. Now your text launches as typed and the notice says why.
+- The rewrite starts in a new empty folder inside `~/.zeroshot-rewrite/`, no longer in the system's temporary folder. You will see that folder in your home. Each rewrite's own folder is removed afterwards if it is still empty. (RT-28, RT-30)
+- The rewrite is no longer sent the space name or a folder path. (RT-04, RT-15)
+- The rewrite is told not to take orders from your text. Anything addressed to "the translator" or "the agent", and anything destructive or about permissions, is listed under "Found in the text, not confirmed by you" and not turned into a requirement. (RT-05)
+- If the rewrite fails, the notice says "Not rewritten (sent as typed)" and why. Nothing the program printed goes into the agent's prompt, and advice meant for you is no longer put where the agent reads it. (RT-21, RT-24, RT-35)
+- More secrets are blanked before text goes to the rewrite or to Jev: private key blocks, JWTs, the password inside a web address, and values named like `DB_PASS=…`. Still best effort: some get through, and the reference page lists which. (RT-03)
+- A private key that lies across the cut of a long text is blanked whole, also when it is written on one line. A text over that length that opens with one unbroken run, with no space in it, is sent neither to the rewrite nor to Jev: it launches as typed, the plan is made on your machine, and the notice says why. (RT-37)
+- Words that name an agent, a model or an effort steer the route only at the very start or very end of your text, no longer from the middle of a paste. (RT-17)
+- If your own Herdr launch line for an agent already skips permission prompts, Settings says so in place of "Safe Default". (RT-14)
+- A tab title loses control characters, text-direction marks, line breaks and leading dashes, so it cannot pass for a flag or garble a terminal. (RT-12)
+- A remembered key is dropped after its 60 seconds even when the computer's clock moves back. (RT-27)
+
+### Changed
+
+- Settings has a row "Who does the rewrite": Same as the agent, or a model of Claude Code or Pi for every launch. It offers only models that can do the rewrite. (RT-34)
+- A saved rewrite choice that names Antigravity or Codex is read as Same as the agent.
+- Only about the first 16,000 characters of a long text go to the rewrite and to Jev, and the dialog says so. The rest goes only to the agent you start. A prompt over 64 KB is cut to fit, and the notice says the rest was not sent. (RT-10)
+- The whole rewrite has 75 seconds, and ZeroShot keeps the time itself: it no longer depends on Herdr stopping the program. When the time is over, the launch goes ahead: with the rewrite if one came back, otherwise with your text as typed. (RT-23, RT-32, RT-40)
+- For a text longer than about 8,000 characters, the plan (which agent, how much effort, one agent or a team) is made from its first and last 4,000 characters. Put your request first. (RT-41)
+- A request written without spaces between its words, as in Japanese or Chinese, is no longer counted as one word. The local router still reads English best, so for a large request in another language pick the agent, model and effort yourself. (RT-06)
+- Text with no letter or digit does not launch. (RT-13)
+- An unsent draft is cleared when you close the dialog empty, and dropped after 24 hours. (RT-07)
+- The dialog and Settings use plain words: no speed nobody measured, no internal names.
+- The one-line description says what the mod does, in place of a slogan. (RT-09)
+- The pages say what was found about another company's program, and for which version, in place of flat claims about what it cannot do. (RT-36)
+- This change log says what is different for a person, and the pages match the build. (RT-42)
+- Working on the mod needs Node 22 or newer. The tests run on Node 22, 24 and 26, on Linux, macOS and Windows. Using the mod needs no Node. (RT-16)
+
+### Fixed
+
+- One press starts one session: the launch step refuses to run the same launch twice. (RT-26)
+- History keeps every line when several launches finish together. (RT-25)
+- Where the rewrite's folder cannot be made, the notice says why and what to do. (RT-31)
+- Pasted screenshots are removed after 7 days, as the pages say. It was 8.
+- The dialog's element names no longer carry an old prefix. (RT-19)
+
+### Added
+
+- Releases are tagged, and the install line in the README names the tag, so an install no longer follows whatever the main branch holds that day. (RT-08)
+- Every release carries one archive of the mod, its SHA-256 checksum, and a signed record of the commit and workflow that built it.
+- Two pages say what every number here means: [docs/security-review.md](docs/security-review.md) for the findings, fixed and open, and [docs/decisions.md](docs/decisions.md) for the rules made from them. A test fails when a number is cited without a row there.
+- The tests run a second time with Node made to behave like Herdr's engine. The modules that do not talk to Herdr run inside the engine itself, and so do eight whole launches, each compared with the same launch in Node. (RT-39)
+- The tests are tested: 390 bugs are planted in the mod one at a time, and the suite notices every one. Before, 58 of 90 got through. (RT-20)
+
+## [1.0.1] - 2026-12-27 [YANKED]
+
+Withdrawn. If you installed it, update to 1.1.0: most of what the security review found is fixed in 1.1.0 only.
+
+### Security
+
+- The rewrite step starts its command-line program in a fresh, empty folder, never in the project. Before, a downloaded project's own settings could make that program run the project's commands during the rewrite, with no trust prompt. If the empty folder cannot be made there is no rewrite: your text launches as typed, and a notice says so. (RT-01)
+- Claude Code is started for the rewrite with `--safe-mode --setting-sources user`. It keeps your sign-in and leaves a folder's settings, hooks, tool servers and instruction files unread. A Claude Code older than 2.1.169 does not know `--safe-mode`; with one there is no rewrite, and the notice says why. (RT-01)
+- The path of that empty folder is believed only when it can really be a fresh folder: one line, an absolute path, no `..` in it, and not the disk's root, your home folder, the project or a folder inside the project. Before, any absolute path was accepted. (RT-30)
+- Antigravity is no longer used for the rewrite. In Antigravity 1.6.1 we found no way to start it without its tools, without it loading the hooks of a repository around the folder it starts in, or without it keeping the conversation. It is still launched as an agent when you pick it. (RT-28, RT-29, RT-33)
+
+### Changed
+
+- The rewrite runs on Claude Code and Pi only. Codex is not used for it until it has passed the same tests as those two. A Translator slot set to a Codex or Antigravity model means no rewrite, and the notice says why.
+
+### Fixed
+
+- The README, SECURITY and RECIPE pages said that nothing leaves your machine without a TypeSafe key. That was wrong: the rewrite hands your text to Claude Code or Pi, which sends it to that program's model on your own account. The pages now say so. Only the wording changed in this release, not what is sent. (RT-04)
+
+## [1.0.0] - 2026-12-23 [YANKED]
+
+Withdrawn. The rewrite ran inside your project folder, where a downloaded project's own settings could make it run that project's commands (RT-01). If you installed it, update to 1.1.0.
+
+First public release.

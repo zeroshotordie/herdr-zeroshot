@@ -1,0 +1,284 @@
+{
+  "mutations": [
+    {
+      "id": "TR01",
+      "file": "triage.js",
+      "find": "const LAUNCHED_JOBS_REMEMBERED = 200;",
+      "replace": "const LAUNCHED_JOBS_REMEMBERED = 2000000;",
+      "what": "the list of launched jobs is never trimmed"
+    },
+    {
+      "id": "TR02",
+      "file": "triage.js",
+      "find": "const LAUNCHED_JOBS_REMEMBERED = 200;",
+      "replace": "const LAUNCHED_JOBS_REMEMBERED = 1;",
+      "what": "only the last launch is remembered: an older job can open a second tab"
+    },
+    {
+      "id": "TR03",
+      "file": "triage.js",
+      "find": "  if (launchedJobIds.has(jobId)) return false;\n",
+      "replace": "",
+      "what": "the same job can launch twice"
+    },
+    {
+      "id": "TR04",
+      "file": "triage.js",
+      "find": "  if (typeof jobId !== \"string\" || !jobId) return true;",
+      "replace": "  if (typeof jobId !== \"string\" || !jobId) return false;",
+      "what": "a job without an id never launches"
+    },
+    {
+      "id": "TR05",
+      "file": "triage.js",
+      "find": "launchedJobIds.delete(launchedJobIds.values().next().value);",
+      "replace": "launchedJobIds.delete(jobId);",
+      "what": "once 200 are remembered, the newest job is forgotten instead of the oldest"
+    },
+    {
+      "id": "TR07",
+      "file": "triage.js",
+      "find": "    launchedJobIds.delete(job.id);\n    throw err;",
+      "replace": "    throw err;",
+      "what": "a launch that failed keeps its claim: it can never be tried again"
+    },
+    {
+      "id": "TR08",
+      "file": "triage.js",
+      "find": "return { ...result, launch: null, duplicate: true };",
+      "replace": "return { ...result, launch: null, duplicate: false };",
+      "what": "a duplicate launch is not reported as one"
+    },
+    {
+      "id": "TR10",
+      "file": "triage.js",
+      "find": "    if (!machine && !windows) {\n      localHome = home();\n      if (!localHome) return { reason: NO_TRANSLATOR_FOLDER };\n    }\n",
+      "replace": "",
+      "what": "the folder answer is never compared with this account's home"
+    },
+    {
+      "id": "TR11",
+      "file": "triage.js",
+      "find": "acceptRewriteFolder(res.stdout, { windows, localHome })",
+      "replace": "acceptRewriteFolder(res.stdout, { windows })",
+      "what": "this account's home is not handed to the folder check"
+    },
+    {
+      "id": "TR12",
+      "file": "triage.js",
+      "find": "const folder = res?.code === 0 ? acceptRewriteFolder(res.stdout, { windows, localHome }) : null;",
+      "replace": "const folder = acceptRewriteFolder(res?.stdout, { windows, localHome });",
+      "what": "a failed folder step's output is accepted as a folder"
+    },
+    {
+      "id": "TR13",
+      "file": "triage.js",
+      "find": "  if (res?.code === REWRITE_FOLDER_NO_HOME) return { reason: NO_PRIVATE_HOME };\n",
+      "replace": "",
+      "what": "the person is not told their home folder is missing or open to others"
+    },
+    {
+      "id": "TR14",
+      "file": "triage.js",
+      "find": "  if (res?.code === REWRITE_FOLDER_BASE_NOT_PRIVATE) return { reason: BASE_NOT_PRIVATE };\n",
+      "replace": "",
+      "what": "the person is not told the rewrite folder is not private"
+    },
+    {
+      "id": "TR15",
+      "file": "triage.js",
+      "find": "return { reason: NO_PRIVATE_HOME };",
+      "replace": "return { reason: BASE_NOT_PRIVATE };",
+      "what": "the two folder reasons are mixed up"
+    },
+    {
+      "id": "TR16",
+      "file": "triage.js",
+      "find": "? FOLDER_STEP_TOO_SLOW : NO_TRANSLATOR_FOLDER };",
+      "replace": "? NO_TRANSLATOR_FOLDER : FOLDER_STEP_TOO_SLOW };",
+      "what": "a slow folder step and a failed one give each other's reason"
+    },
+    {
+      "id": "TR17",
+      "file": "triage.js",
+      "find": "const TRANSLATOR_FOLDER_TIMEOUT_MS = 5000;",
+      "replace": "const TRANSLATOR_FOLDER_TIMEOUT_MS = 500000;",
+      "what": "the folder steps may wait 500 s"
+    },
+    {
+      "id": "TR18",
+      "file": "triage.js",
+      "find": "const made = exec(bin, args, { on: machine || null, timeout: TRANSLATOR_FOLDER_TIMEOUT_MS });",
+      "replace": "const made = exec(bin, args, { timeout: TRANSLATOR_FOLDER_TIMEOUT_MS });",
+      "what": "the folder is made on this computer while the CLI runs on the other machine"
+    },
+    {
+      "id": "TR19",
+      "file": "triage.js",
+      "find": "await exec(removal.bin, removal.args, { on: machine || null, timeout:",
+      "replace": "await exec(removal.bin, removal.args, { timeout:",
+      "what": "the folder is removed on this computer, not on the machine it was made on"
+    },
+    {
+      "id": "TR20",
+      "file": "triage.js",
+      "find": "const isLocalWindows = (machine) => !machine && win()?.platform === \"windows\";",
+      "replace": "const isLocalWindows = (machine) => win()?.platform === \"windows\";",
+      "what": "from Windows, a remote machine is sent the PowerShell folder step"
+    },
+    {
+      "id": "TR21",
+      "file": "triage.js",
+      "find": "  if (!folder) return { ok: false, error: reason };\n",
+      "replace": "",
+      "what": "with no folder made, the CLI is started anyway"
+    },
+    {
+      "id": "TR22",
+      "file": "triage.js",
+      "find": "const deadline = Date.now() + timeoutMs;",
+      "replace": "const deadline = Date.now() + timeoutMs * 10;",
+      "what": "the rewrite's deadline is ten times later"
+    },
+    {
+      "id": "TR23",
+      "file": "triage.js",
+      "find": "    if (left < REWRITE_MIN_STEP_MS) return { ok: false, error: OUT_OF_TIME };\n",
+      "replace": "",
+      "what": "a CLI is started with almost no time left"
+    },
+    {
+      "id": "TR24",
+      "file": "triage.js",
+      "find": "const left = deadline - t0;",
+      "replace": "const left = timeoutMs;",
+      "what": "each CLI that is tried gets the whole budget again"
+    },
+    {
+      "id": "TR25",
+      "file": "triage.js",
+      "find": "failure.ranOutOfTime = Date.now() - started >= timeoutMs || RAN_OUT_OF_TIME.test(message);",
+      "replace": "failure.ranOutOfTime = false;",
+      "what": "a timeout is never recognised: the next CLI is tried after the time ran out"
+    },
+    {
+      "id": "TR26",
+      "file": "triage.js",
+      "find": "failure.ranOutOfTime = Date.now() - started >= timeoutMs || RAN_OUT_OF_TIME.test(message);",
+      "replace": "failure.ranOutOfTime = RAN_OUT_OF_TIME.test(message);",
+      "what": "a timeout is recognised by its wording only"
+    },
+    {
+      "id": "TR27",
+      "file": "triage.js",
+      "find": "failure.ranOutOfTime = Date.now() - started >= timeoutMs || RAN_OUT_OF_TIME.test(message);",
+      "replace": "failure.ranOutOfTime = Date.now() - started >= timeoutMs;",
+      "what": "a timeout is recognised by the clock only"
+    },
+    {
+      "id": "TR29",
+      "file": "triage.js",
+      "find": "const REFUSED_AN_OPTION = /unknown option|unknown argument|unrecognized option|unexpected argument/i;",
+      "replace": "const REFUSED_AN_OPTION = /unknown option/i;",
+      "what": "only one of the four refused-option wordings is recognised"
+    },
+    {
+      "id": "TR30",
+      "file": "triage.js",
+      "find": "if (REFUSED_AN_OPTION.test(said)) {",
+      "replace": "if (false) {",
+      "what": "a CLI that refuses an option gives its raw error, not the advice to update it"
+    },
+    {
+      "id": "TR32",
+      "file": "triage.js",
+      "find": "const HISTORY_WRITE_WAIT_MS = 2000;",
+      "replace": "const HISTORY_WRITE_WAIT_MS = 200000;",
+      "what": "the launch waits up to 200 s for the history line"
+    },
+    {
+      "id": "TR34",
+      "file": "triage.js",
+      "find": "level: plan.degradedFromJev || cutNote || notRewritten ? \"warning\" : \"success\",",
+      "replace": "level: plan.degradedFromJev || cutNote ? \"warning\" : \"success\",",
+      "what": "a launch that was not rewritten shows as plain success"
+    },
+    {
+      "id": "TR35",
+      "file": "triage.js",
+      "find": "level: plan.degradedFromJev || cutNote || notRewritten ? \"warning\" : \"success\",",
+      "replace": "level: plan.degradedFromJev || notRewritten ? \"warning\" : \"success\",",
+      "what": "a launch whose text was cut shows as plain success"
+    },
+    {
+      "id": "TR36",
+      "file": "triage.js",
+      "find": "? ` · Not rewritten (sent as typed)${result.rewriteFailure ? `: ${result.rewriteFailure}` : \"\"}`",
+      "replace": "? ` · Not rewritten (sent as typed)`",
+      "what": "the toast no longer says why the text was not rewritten"
+    },
+    {
+      "id": "TR38",
+      "file": "triage.js",
+      "find": "? \" · Cut to 64 KB: the rest of the text was not sent\"",
+      "replace": "? \"\"",
+      "what": "the toast no longer says the text was cut"
+    },
+    {
+      "id": "TR39",
+      "file": "triage.js",
+      "find": "if (!recorded?.ok) {",
+      "replace": "if (false) {",
+      "what": "a launch that was not saved to History says nothing"
+    },
+    {
+      "id": "TR40",
+      "file": "triage.js",
+      "find": "body: `This launch was not saved to History: ${why}`,\n      level: \"warning\",",
+      "replace": "body: `This launch was not saved to History: ${why}`,\n      level: \"success\",",
+      "what": "the not-saved-to-History toast shows as success"
+    },
+    {
+      "id": "TR41",
+      "file": "triage.js",
+      "find": "queryRoutingJev:\n        job.jevEnabled === true && job.jevAvailable",
+      "replace": "queryRoutingJev:\n        job.jevAvailable",
+      "what": "cloud routing is called at launch although the person paused it"
+    },
+    {
+      "id": "TR42",
+      "file": "triage.js",
+      "find": "queryInterrogationJev:\n        job.jevEnabled === true && job.jevAvailable",
+      "replace": "queryInterrogationJev:\n        job.jevAvailable",
+      "what": "the cloud review is called although the person paused cloud routing"
+    },
+    {
+      "id": "TR43",
+      "file": "triage.js",
+      "find": "? translatorSpec.candidates.find((candidate) => REWRITE_AGENT_IDS.includes(candidate))",
+      "replace": "? translatorSpec.candidates[0]",
+      "what": "the launch step starts whatever CLI the request names for the rewrite"
+    },
+    {
+      "id": "TR48",
+      "file": "triage.js",
+      "find": "const tabTitle = cleanLabel(result.tabTitle) || DISPLAY_NAME;",
+      "replace": "const tabTitle = result.tabTitle || DISPLAY_NAME;",
+      "what": "the tab title goes to the tab, the toast and the CLI uncleaned"
+    },
+    {
+      "id": "TR49",
+      "file": "triage.js",
+      "find": "name: cleanLabel(job.newSpaceName) || tabTitle,",
+      "replace": "name: job.newSpaceName || tabTitle,",
+      "what": "a new space's name is used uncleaned"
+    },
+    {
+      "id": "TR50",
+      "file": "triage.js",
+      "find": "cleanLabel(job.spaceName) || \"New space\"",
+      "replace": "job.spaceName || \"New space\"",
+      "what": "the space name is shown in the toast uncleaned"
+    }
+  ]
+}

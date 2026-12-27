@@ -1,0 +1,101 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    // Prose keeps its hand-set tables, icons stay one line each, and npm owns the lockfile.
+    "includes": ["**", "!**/*.md", "!**/*.svg", "!package-lock.json"]
+  },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "overrides": [
+    {
+      // scripts/rebrand.mjs writes this file and its --check compares it byte for byte, so a
+      // formatter that rewraps one line would put the two at odds. The linter still reads it.
+      "includes": ["mods/*/brand.js"],
+      "formatter": { "enabled": false }
+    },
+    {
+      // Herdr runs the mod in its own engine, not in Node. This list is a copy of
+      // tests/engine/limits.json: tests/engine-limits.test.mjs fails when the two differ, and its
+      // message is the block to paste here.
+      "includes": ["mods/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "AbortController": "Herdr's engine has no AbortController.",
+                  "AbortSignal": "Herdr's engine has no AbortSignal.",
+                  "BroadcastChannel": "Herdr's engine has no BroadcastChannel.",
+                  "ByteLengthQueuingStrategy": "Herdr's engine has no ByteLengthQueuingStrategy.",
+                  "clearImmediate": "Herdr's engine has no clearImmediate.",
+                  "CloseEvent": "Herdr's engine has no CloseEvent.",
+                  "CompressionStream": "Herdr's engine has no CompressionStream.",
+                  "CountQueuingStrategy": "Herdr's engine has no CountQueuingStrategy.",
+                  "CustomEvent": "Herdr's engine has no CustomEvent.",
+                  "DecompressionStream": "Herdr's engine has no DecompressionStream.",
+                  "document": "Herdr's engine has no document.",
+                  "ErrorEvent": "Herdr's engine has no ErrorEvent.",
+                  "eval": "Herdr's engine has no eval: the engine runs no code from text.",
+                  "Event": "Herdr's engine has no Event.",
+                  "EventTarget": "Herdr's engine has no EventTarget.",
+                  "FormData": "Herdr's engine has no FormData.",
+                  "global": "Herdr's engine has no global: use globalThis.",
+                  "Headers": "Herdr's engine has no Headers.",
+                  "Intl": "Herdr's engine has no Intl: format dates and numbers by hand.",
+                  "MessageChannel": "Herdr's engine has no MessageChannel.",
+                  "MessageEvent": "Herdr's engine has no MessageEvent.",
+                  "MessagePort": "Herdr's engine has no MessagePort.",
+                  "Navigator": "Herdr's engine has no Navigator.",
+                  "navigator": "Herdr's engine has no navigator: read process.platform.",
+                  "Performance": "Herdr's engine has no Performance.",
+                  "PerformanceEntry": "Herdr's engine has no PerformanceEntry.",
+                  "PerformanceMark": "Herdr's engine has no PerformanceMark.",
+                  "PerformanceMeasure": "Herdr's engine has no PerformanceMeasure.",
+                  "PerformanceObserver": "Herdr's engine has no PerformanceObserver.",
+                  "PerformanceObserverEntryList": "Herdr's engine has no PerformanceObserverEntryList.",
+                  "PerformanceResourceTiming": "Herdr's engine has no PerformanceResourceTiming.",
+                  "QuotaExceededError": "Herdr's engine has no QuotaExceededError.",
+                  "ReadableByteStreamController": "Herdr's engine has no ReadableByteStreamController.",
+                  "ReadableStream": "Herdr's engine has no ReadableStream.",
+                  "ReadableStreamBYOBReader": "Herdr's engine has no ReadableStreamBYOBReader.",
+                  "ReadableStreamBYOBRequest": "Herdr's engine has no ReadableStreamBYOBRequest.",
+                  "ReadableStreamDefaultController": "Herdr's engine has no ReadableStreamDefaultController.",
+                  "ReadableStreamDefaultReader": "Herdr's engine has no ReadableStreamDefaultReader.",
+                  "Request": "Herdr's engine has no Request.",
+                  "Response": "Herdr's engine has no Response.",
+                  "self": "Herdr's engine has no self.",
+                  "setImmediate": "Herdr's engine has no setImmediate: use queueMicrotask.",
+                  "Storage": "Herdr's engine has no Storage.",
+                  "structuredClone": "Herdr's engine has no structuredClone: copy with spread, or JSON.parse(JSON.stringify(value)) for plain data.",
+                  "Temporal": "Herdr's engine has no Temporal.",
+                  "TextDecoder": "Herdr's engine has no TextDecoder: the host's file and program calls hand over text already.",
+                  "TextDecoderStream": "Herdr's engine has no TextDecoderStream.",
+                  "TextEncoder": "Herdr's engine has no TextEncoder: count or cut bytes with utf8Bytes and cutToBytes in catalog.js.",
+                  "TextEncoderStream": "Herdr's engine has no TextEncoderStream.",
+                  "TransformStream": "Herdr's engine has no TransformStream.",
+                  "TransformStreamDefaultController": "Herdr's engine has no TransformStreamDefaultController.",
+                  "URLPattern": "Herdr's engine has no URLPattern.",
+                  "WebAssembly": "Herdr's engine has no WebAssembly.",
+                  "WebSocket": "Herdr's engine has no WebSocket.",
+                  "Worker": "Herdr's engine has no Worker.",
+                  "WritableStream": "Herdr's engine has no WritableStream.",
+                  "WritableStreamDefaultController": "Herdr's engine has no WritableStreamDefaultController.",
+                  "WritableStreamDefaultWriter": "Herdr's engine has no WritableStreamDefaultWriter.",
+                  "setTimeout": "setTimeout throws in Herdr's engine: use cx.timer.after(ms, callback).",
+                  "clearTimeout": "clearTimeout throws in Herdr's engine: cancel the handle returned by cx.timer.after.",
+                  "setInterval": "setInterval throws in Herdr's engine: use cx.timer.every(ms, callback).",
+                  "clearInterval": "clearInterval throws in Herdr's engine: cancel the handle returned by cx.timer.every.",
+                  "require": "require throws in Herdr's engine: use import.",
+                  "Function": "Function throws in Herdr's engine: the engine runs no code from text.",
+                  "Buffer": "Buffer in Herdr's engine is not the one Node has: a buffer there finds no text with includes, indexOf or lastIndexOf, has no equals or compare, and comes out of JSON.stringify as numbered keys. Work on the text itself, and count or cut bytes with utf8Bytes and cutToBytes in catalog.js."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

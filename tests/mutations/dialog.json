@@ -1,0 +1,333 @@
+{
+  "mutations": [
+    {
+      "id": "M01",
+      "file": "submit-core.js",
+      "find": "  if (dialog.submitting && (!forceRaw || dialog.rawInFlight)) return DROPPED;\n",
+      "replace": "",
+      "what": "double-launch lock on Enter removed"
+    },
+    {
+      "id": "M02",
+      "file": "submit-core.js",
+      "find": "  if (!hasLaunchableText(dialog.text)) return refused(\"Type a task, bug, or idea before launching.\");\n",
+      "replace": "",
+      "what": "empty-input guard removed"
+    },
+    {
+      "id": "M03",
+      "file": "submit-core.js",
+      "find": "  return seq === activeSubmitSeq && !closed;",
+      "replace": "  return true;",
+      "what": "stale-launch guard removed after dispatch"
+    },
+    {
+      "id": "M04",
+      "file": "submit-core.js",
+      "find": "  if (dialog.noAgentsInstalled) return DROPPED;\n",
+      "replace": "",
+      "what": "launch allowed with no agent installed"
+    },
+    {
+      "id": "TC04",
+      "file": "time-core.js",
+      "find": "Promise.resolve(work).catch(/** @returns {null} */ () => null)",
+      "replace": "Promise.resolve(work)",
+      "what": "the bounded wait throws when the work fails"
+    },
+    {
+      "id": "CO20",
+      "file": "config.js",
+      "find": "      await writeTextFile(target, text, before);\n      if (before === null) await restrictToOwner();\n",
+      "replace": "      await writeTextFile(target, text, before);\n",
+      "what": "a new settings file is not closed to other accounts"
+    },
+    {
+      "id": "CO21",
+      "file": "config.js",
+      "find": "      await writeTextFile(target, payload, before);\n      if (before === null) await restrictToOwner();\n",
+      "replace": "      await writeTextFile(target, payload, before);\n",
+      "what": "a new draft file is not closed to other accounts"
+    },
+    {
+      "id": "CO22",
+      "file": "config.js",
+      "find": "  } catch {}\n  await restrictToOwner();\n}",
+      "replace": "  } catch {}\n}",
+      "what": "a newly made data folder is not closed to other accounts"
+    },
+    {
+      "id": "SC01",
+      "file": "submit-core.js",
+      "find": "return config?.jevEnabled === true && config?.jevConsent === true;",
+      "replace": "return config?.jevEnabled === true;",
+      "what": "cloud routing runs without the recorded yes"
+    },
+    {
+      "id": "SC02",
+      "file": "submit-core.js",
+      "find": "return config?.jevEnabled === true && config?.jevConsent === true;",
+      "replace": "return config?.jevConsent === true;",
+      "what": "pausing cloud routing does not stop it"
+    },
+    {
+      "id": "SC03",
+      "file": "submit-core.js",
+      "find": "return cloudRoutingAllowed(config) && keyStatus?.available === true;",
+      "replace": "return cloudRoutingAllowed(config);",
+      "what": "cloud routing counts as on with no key"
+    },
+    {
+      "id": "SC04",
+      "file": "submit-core.js",
+      "find": "return on ? { jevEnabled: true, jevConsent: true } : { jevEnabled: false };",
+      "replace": "return on ? { jevEnabled: true } : { jevEnabled: false };",
+      "what": "turning the switch on never records the yes (it turns itself off again)"
+    },
+    {
+      "id": "SC06",
+      "file": "submit-core.js",
+      "find": "if (String(text ?? \"\").trim().length <= SCRUB_MAX_CHARS) return null;",
+      "replace": "if (String(text ?? \"\").trim().length <= SCRUB_MAX_CHARS * 2) return null;",
+      "what": "the long-text line appears only at twice the length the scrubber reads"
+    },
+    {
+      "id": "SC09",
+      "file": "submit-core.js",
+      "find": "return /[\\p{L}\\p{N}]/u.test(String(text ?? \"\"));",
+      "replace": "return /\\S/u.test(String(text ?? \"\"));",
+      "what": "punctuation or zero-width characters alone start a launch"
+    },
+    {
+      "id": "SC10",
+      "file": "submit-core.js",
+      "find": "if (dialog.submitting && (!forceRaw || dialog.rawInFlight)) return DROPPED;",
+      "replace": "if (dialog.submitting && !forceRaw) return DROPPED;",
+      "what": "Launch Raw Now can be pressed again while a raw launch is on its way"
+    },
+    {
+      "id": "SC13",
+      "file": "submit-core.js",
+      "find": "return { go: true, jobId: dialog.submitting && dialog.jobId ? dialog.jobId : newJobId() };",
+      "replace": "return { go: true, jobId: newJobId() };",
+      "what": "Launch Raw Now gets a new id: it and the launch on its way can both open a tab"
+    },
+    {
+      "id": "SC14",
+      "file": "submit-core.js",
+      "find": "  return seq === activeSubmitSeq && !closed;",
+      "replace": "  return seq === activeSubmitSeq;",
+      "what": "a launch's answer still acts on a dialog that was closed"
+    },
+    {
+      "id": "SC15",
+      "file": "submit-core.js",
+      "find": "  return seq === activeSubmitSeq && !closed;",
+      "replace": "  return !closed;",
+      "what": "an overtaken launch's answer clears the later launch's draft and closes its dialog"
+    },
+    {
+      "id": "SC16",
+      "file": "submit-core.js",
+      "find": "dialog.machineState === \"connecting\"",
+      "replace": "dialog.machineState !== \"connecting\"",
+      "what": "a connecting machine is called offline and the other way round"
+    },
+    {
+      "id": "SE01",
+      "file": "settings-core.js",
+      "find": ".filter((choice) => choice.value === \"auto\" || REWRITE_AGENT_IDS.includes(choice.harness))",
+      "replace": ".filter(() => true)",
+      "what": "Settings offers every agent's models for the rewrite"
+    },
+    {
+      "id": "SE02",
+      "file": "settings-core.js",
+      "find": ": underAgentName(harnessById(choice.harness, availableHarnesses).label, choice.label),",
+      "replace": ": choice.label,",
+      "what": "a rewrite choice no longer shows which agent the text goes to"
+    },
+    {
+      "id": "SE03",
+      "file": "settings-core.js",
+      "find": "  \"--dangerously-bypass-approvals-and-sandbox\",\n  \"--yolo\",\n];",
+      "replace": "  \"--dangerously-bypass-approvals-and-sandbox\",\n];",
+      "what": "a launch line with --yolo still shows Safe Default"
+    },
+    {
+      "id": "SE04",
+      "file": "settings-core.js",
+      "find": "  \"--dangerously-skip-permissions\",\n  \"--dangerously-bypass-approvals-and-sandbox\",\n",
+      "replace": "  \"--dangerously-skip-permissions\",\n",
+      "what": "a Codex launch line that bypasses the sandbox still shows Safe Default"
+    },
+    {
+      "id": "SE05",
+      "file": "settings-core.js",
+      "find": "      arg === `--permission-mode=${BYPASS_MODE}` ||\n",
+      "replace": "",
+      "what": "--permission-mode=bypassPermissions still shows Safe Default"
+    },
+    {
+      "id": "SE06",
+      "file": "settings-core.js",
+      "find": "(arg === \"--permission-mode\" && run[i + 1] === BYPASS_MODE),",
+      "replace": "false,",
+      "what": "--permission-mode bypassPermissions (two tokens) still shows Safe Default"
+    },
+    {
+      "id": "SE07",
+      "file": "settings-core.js",
+      "find": ".filter((harness) => launchLineSkipsPermissions(harness?.run))",
+      "replace": ".filter(() => false)",
+      "what": "Settings always says Safe Default, whatever the launch lines do"
+    },
+    {
+      "id": "TC01",
+      "file": "time-core.js",
+      "find": "return age >= 0 && age < maxAgeMs;",
+      "replace": "return age < maxAgeMs;",
+      "what": "a time in the future counts as fresh"
+    },
+    {
+      "id": "TC02",
+      "file": "time-core.js",
+      "find": "return age >= 0 && age < maxAgeMs;",
+      "replace": "return age >= 0 && age <= maxAgeMs;",
+      "what": "fresh for one millisecond longer"
+    },
+    {
+      "id": "TC03",
+      "file": "time-core.js",
+      "find": "  if (typeof at !== \"number\" || !Number.isFinite(at)) return false;\n",
+      "replace": "",
+      "what": "a time that is not a number is no longer refused"
+    },
+    {
+      "id": "CO01",
+      "file": "config-core.js",
+      "find": "  jevEnabled: false,\n  jevConsent: false,",
+      "replace": "  jevEnabled: true,\n  jevConsent: false,",
+      "what": "cloud routing defaults to on"
+    },
+    {
+      "id": "CO02",
+      "file": "config-core.js",
+      "find": "  jevEnabled: false,\n  jevConsent: false,",
+      "replace": "  jevEnabled: false,\n  jevConsent: true,",
+      "what": "the yes to cloud routing defaults to given"
+    },
+    {
+      "id": "CO03",
+      "file": "config-core.js",
+      "find": "const jevConsent = has(\"jevConsent\") && obj.jevConsent === true;",
+      "replace": "const jevConsent = !has(\"jevConsent\") || obj.jevConsent === true;",
+      "what": "a settings file from before the yes existed counts as a yes"
+    },
+    {
+      "id": "CO04",
+      "file": "config-core.js",
+      "find": "jevEnabled: jevConsent && has(\"jevEnabled\") && obj.jevEnabled === true,",
+      "replace": "jevEnabled: has(\"jevEnabled\") && obj.jevEnabled === true,",
+      "what": "cloud routing is read as on without the yes"
+    },
+    {
+      "id": "CO05",
+      "file": "config-core.js",
+      "find": "const jevConsent = has(\"jevConsent\") && obj.jevConsent === true;",
+      "replace": "const jevConsent = has(\"jevConsent\") && Boolean(obj.jevConsent);",
+      "what": "any non-empty value counts as the yes (the text \"false\" too)"
+    },
+    {
+      "id": "CO06",
+      "file": "config-core.js",
+      "find": "return agent && !REWRITE_AGENT_IDS.includes(agent) ? \"auto\" : saved;",
+      "replace": "return saved;",
+      "what": "a saved rewrite choice naming Codex or Antigravity is kept"
+    },
+    {
+      "id": "CO07",
+      "file": "config-core.js",
+      "find": "export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;",
+      "replace": "export const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;",
+      "what": "an unsent draft is kept for 30 days"
+    },
+    {
+      "id": "CO08",
+      "file": "config-core.js",
+      "find": "|| !isFresh(stored.at, now, DRAFT_TTL_MS)) return null;",
+      "replace": ") return null;",
+      "what": "an unsent draft never expires"
+    },
+    {
+      "id": "CO09",
+      "file": "config-core.js",
+      "find": "return { text, attachments, at: now };",
+      "replace": "return { text, attachments };",
+      "what": "drafts are stored without their time (and so always dropped)"
+    },
+    {
+      "id": "CO11",
+      "file": "config.js",
+      "find": "      await saveDraft(null);\n",
+      "replace": "",
+      "what": "an expired draft is not shown but stays on disk"
+    },
+    {
+      "id": "CO12",
+      "file": "config.js",
+      "find": "    {\n      place: historyPath(),\n      holds:\n        \"The last 500 launches: when, which router and how long it took, its scores, and the agent, model, effort and mode chosen. Never what you typed, a folder or a file name.\",\n    },\n",
+      "replace": "",
+      "what": "the uninstall list leaves out the history file"
+    },
+    {
+      "id": "CO13",
+      "file": "config.js",
+      "find": "    {\n      place: draftPath(),\n      holds:\n        \"The draft you have not sent yet. Emptied on launch and when the box is closed blank; dropped after 24 hours.\",\n    },\n",
+      "replace": "",
+      "what": "the uninstall list leaves out the draft file"
+    },
+    {
+      "id": "CO14",
+      "file": "config.js",
+      "find": "? `%LOCALAPPDATA%\\\\${REWRITE_BASE_NAME}\\\\`",
+      "replace": "? `%APPDATA%\\\\${REWRITE_BASE_NAME}\\\\`",
+      "what": "Windows: the uninstall list names the wrong folder for the rewrite step"
+    },
+    {
+      "id": "CO15",
+      "file": "config.js",
+      "find": "      place: rewriteFolderPlace(),",
+      "replace": "      place: `${pastedDir()}/`,",
+      "what": "the uninstall list leaves out the rewrite step's folder"
+    },
+    {
+      "id": "CO16",
+      "file": "config.js",
+      "find": "await exec(\"chmod\", [\"700\", dataDir()]",
+      "replace": "await exec(\"chmod\", [\"755\", dataDir()]",
+      "what": "the data folder is left open to other accounts"
+    },
+    {
+      "id": "CO17",
+      "file": "config.js",
+      "find": "await exec(\"chmod\", [\"600\", configPath(), draftPath(), historyPath()]",
+      "replace": "await exec(\"chmod\", [\"644\", configPath(), draftPath(), historyPath()]",
+      "what": "settings, draft and history are left readable by other accounts"
+    },
+    {
+      "id": "CO18",
+      "file": "config.js",
+      "find": "[\"600\", configPath(), draftPath(), historyPath()]",
+      "replace": "[\"600\", configPath(), draftPath()]",
+      "what": "the history file is not closed to other accounts"
+    },
+    {
+      "id": "CO23",
+      "file": "config-core.js",
+      "find": "  \"request.v1\",\n",
+      "replace": "",
+      "what": "the uninstall list leaves out one of the mod's shared entries"
+    }
+  ]
+}
