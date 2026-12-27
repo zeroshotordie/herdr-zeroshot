@@ -1,6 +1,6 @@
 # ZeroShot
 
-Type half an idea. ZeroShot rewrites it into a real prompt and starts an agent on it. It picks the agent, the model and the effort, or you do.
+Type half an idea. ZeroShot rewrites it into a real prompt and starts an agent on it. It picks the agent, the model and the effort, or you do: Claude Code, Codex, Gemini (Antigravity), Pi or OpenCode. Big jobs go to a team lead that brings helpers. Use Jev? Switch it on and TypeSafe's router picks the route from your draft as you type. A prompt router and launcher: rough notes and dictated text are fine.
 
 ![ZeroShot](preview.png)
 

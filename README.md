@@ -4,6 +4,8 @@
 
 A mod for [Herdr](https://herdr.dev). Stop thinking about which model, which effort, which window.
 
+It launches Claude Code, Codex, Gemini (Antigravity), Pi or OpenCode. Use Jev, TypeSafe's router? Switch it on in Settings.
+
 ![ZeroShot](preview.png)
 
 ![What you type, next to what your agent gets](docs/before-after.png)
