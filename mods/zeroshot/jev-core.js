@@ -5,6 +5,7 @@
 
 import {
   clampEffortForModel,
+  cleanLabel,
   EFFORT_ORDER,
   formatEffortBadge,
   harnessById,
@@ -13,7 +14,7 @@ import {
   normalizeHarnessId,
   resolveAvailableHarnesses,
 } from "./catalog.js";
-import { filterRoutableHarnesses, resolveSlotModelForHarness } from "./discovery-core.js";
+import { filterRoutableHarnesses, parseSlotPin, resolveSlotModelForHarness } from "./discovery-core.js";
 import { sanitizeForNetwork } from "./rewrite-core.js";
 
 /**
@@ -103,6 +104,52 @@ import { sanitizeForNetwork } from "./rewrite-core.js";
  * @property {boolean} [degradedFromJev]
  * @property {string | null} [degradedReason]
  * @property {boolean} [postTranslation]
+ * @property {Learned | null} [learned] what was learned on this machine; left out, routing is as
+ *   it was before there was anything to learn
+ * @property {TypedSettings | null} [typed] the setting words read from the typed text on this
+ *   machine. The local router reads them itself; a caller routing from Jev's answers passes them.
+ */
+
+/**
+ * What routing is told of what was learned on this machine. It never leaves the machine: nothing
+ * sent to the rewrite or to Jev is worked out from it.
+ * @typedef {object} Learned
+ * @property {string | null} [mainAgent] the agent Auto starts from, or null for the built-in rules
+ * @property {{ harness?: string, models?: Record<string, string>, effort?: string }} [habit] the
+ *   person's usual picks for this kind of job: an agent, a model for each agent (agent id to
+ *   model id) and an effort. Once frozen: only the values a habit chose before Enter.
+ * @property {boolean} [frozen] true after Enter: nothing the rewrite or Jev says moves these picks
+ * @property {string} [agent] frozen only: the agent that was shown beside the habit's picks
+ * @property {string} [agentSource] frozen only: where that agent came from, one of PICK_SOURCES
+ */
+
+/**
+ * The setting words a person typed at the start or the end of the text, read on this machine.
+ * @typedef {{ harness?: string | null, model?: string | null, effort?: string | null }} TypedSettings
+ */
+
+/**
+ * Where each part of a route came from, one of PICK_SOURCES for each.
+ * @typedef {{ harness: string, model: string, effort: string }} PickSources
+ */
+
+/**
+ * What routing adds to a plan when it was told what was learned, an empty value included.
+ * @typedef {object} LearnedReport
+ * @property {PickSources} pickSources
+ * @property {{ harness?: string, model?: string, effort?: string }} habitPicks the values a habit
+ *   chose, by their ids
+ * @property {SkippedPick[]} habitSkipped
+ * @property {string} habitNote what a habit chose, for the footer and the toast; "" when nothing
+ * @property {string} unavailableNote what could not be used; "" when nothing
+ */
+
+/**
+ * A habit, or the agent Auto starts from, that could not be used for this launch.
+ * @typedef {object} SkippedPick
+ * @property {"harness" | "model" | "effort" | "start"} part
+ * @property {string} value the agent's or the model's id
+ * @property {"missing" | "signed_out" | "not_offered"} reason
  */
 
 export const JEV_API_URL = "https://api.typesafe.ai/v1/systemone";
@@ -584,11 +631,160 @@ export function extractSignalsFromJevAnswers(ans) {
   };
 }
 
+// ---- What was learned on this machine ----
+//
+// Order for each part of a route: the person's hand pick, the setting words they typed, for the
+// model their own pins in Settings, their habit for this kind of job, the agent they chose to
+// start from, and last the built-in rules. A hand pick is never overridden, and nothing learned
+// outranks what the person typed or pinned.
+
+/** Where a part of a route can come from, strongest first. */
+export const PICK_SOURCES = ["hand", "typed", "pin", "habit", "start", "builtin"];
+
+// An agent id is a name that starts with a letter or digit, as in History: text shaped like a
+// command flag or a path is never taken for an agent or a model.
+const SAFE_AGENT_ID_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9._:+@/-]{0,95}$/;
+const MODEL_HABITS_MAX = 32;
+const NOTE_LABEL_MAX = 40;
+
+/**
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function safeAgentId(raw) {
+  const id = normalizeHarnessId(raw);
+  return id !== "auto" && SAFE_AGENT_ID_RE.test(id) ? id : null;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function safeModelId(raw) {
+  const id = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return id !== "auto" && !id.includes("..") && SAFE_MODEL_ID_RE.test(id) ? id : null;
+}
+
+/**
+ * What was learned, checked: every id is name-shaped, and the model habits are in a Map because
+ * their keys come from a file.
+ * @typedef {object} CheckedLearned
+ * @property {string | null} mainAgent
+ * @property {string | null} harness the usual agent
+ * @property {Map<string, string>} models the usual model of each agent
+ * @property {string | null} effort the usual effort
+ * @property {boolean} frozen
+ * @property {string | null} agent
+ * @property {string | null} agentSource
+ */
+
+/**
+ * @param {unknown} raw free-form: it comes from a file on disk by way of the dialog and the job
+ * @returns {CheckedLearned | null} null when nothing was passed, which leaves routing as it was
+ */
+function checkLearned(raw) {
+  if (!isPlainObject(raw)) return null;
+  const given = /** @type {Record<string, unknown>} */ (raw);
+  const habit = /** @type {Record<string, unknown>} */ (isPlainObject(given.habit) ? given.habit : {});
+  /** @type {Map<string, string>} */
+  const models = new Map();
+  if (isPlainObject(habit.models)) {
+    for (const [agent, model] of Object.entries(/** @type {Record<string, unknown>} */ (habit.models))) {
+      const agentId = safeAgentId(agent);
+      const modelId = safeModelId(model);
+      if (agentId && modelId && models.size < MODEL_HABITS_MAX) models.set(agentId, modelId);
+    }
+  }
+  const effort = typeof habit.effort === "string" ? habit.effort.trim().toLowerCase() : "";
+  const harness = safeAgentId(habit.harness);
+  const usualEffort = EFFORT_ORDER.includes(effort) ? effort : null;
+  const frozen = given.frozen === true;
+  // The agent shown at Enter is held only beside something a habit chose.
+  const agent = frozen && (harness || models.size > 0 || usualEffort) ? safeAgentId(given.agent) : null;
+  return {
+    mainAgent: safeAgentId(given.mainAgent),
+    harness,
+    models,
+    effort: usualEffort,
+    frozen,
+    agent,
+    agentSource: agent && PICK_SOURCES.includes(String(given.agentSource)) ? String(given.agentSource) : null,
+  };
+}
+
+/**
+ * The `learned` value in the shape routing takes it, with everything unsafe dropped.
+ * @param {unknown} raw
+ * @returns {Learned | null} null when nothing was passed
+ */
+export function normalizeLearned(raw) {
+  const checked = checkLearned(raw);
+  if (!checked) return null;
+  /** @type {{ harness?: string, models?: Record<string, string>, effort?: string }} */
+  const habit = {};
+  if (checked.harness) habit.harness = checked.harness;
+  if (checked.models.size > 0) habit.models = Object.fromEntries(checked.models);
+  if (checked.effort) habit.effort = checked.effort;
+  /** @type {Learned} */
+  const learned = { mainAgent: checked.mainAgent, habit, frozen: checked.frozen };
+  if (checked.agent) learned.agent = checked.agent;
+  if (checked.agentSource) learned.agentSource = checked.agentSource;
+  return learned;
+}
+
+/**
+ * What the job carries from Enter on (W2): the values a habit chose in the plan that was on
+ * screen, and the agent shown beside them. Routed with this, no later step moves them: not the
+ * rewrite, not Jev, not the routing that follows either.
+ * @param {{ harness?: string, model?: { id?: string } | null, effort?: string | null, pickSources?: PickSources } | null} plan
+ *   the plan that was shown, routed with `learned`
+ * @param {unknown} learned what that plan was routed with
+ * @returns {Learned | null} null when nothing was learned
+ */
+export function freezeLearned(plan, learned) {
+  const checked = checkLearned(learned);
+  if (!checked) return null;
+  const sources = plan?.pickSources;
+  const agent = safeAgentId(plan?.harness);
+  /** @type {{ harness?: string, models?: Record<string, string>, effort?: string }} */
+  const habit = {};
+  if (agent && sources?.harness === "habit") habit.harness = agent;
+  const modelId = safeModelId(plan?.model?.id);
+  if (agent && modelId && sources?.model === "habit") habit.models = Object.fromEntries([[agent, modelId]]);
+  if (sources?.effort === "habit" && EFFORT_ORDER.includes(String(plan?.effort))) habit.effort = String(plan?.effort);
+  /** @type {Learned} */
+  const frozen = { mainAgent: checked.mainAgent, habit, frozen: true };
+  if (agent && (habit.harness || habit.models || habit.effort)) {
+    frozen.agent = agent;
+    frozen.agentSource = PICK_SOURCES.includes(String(sources?.harness)) ? String(sources?.harness) : "habit";
+  }
+  return frozen;
+}
+
+/**
+ * The setting words typed on this machine. The local router's signals are those words; Jev's
+ * are a model's reading, so a caller routing from Jev's answers passes what the local router read.
+ * @param {TypedSettings | null | undefined} typed
+ * @param {string} tier
+ * @param {RouteSignals} signals
+ * @returns {{ harness: string | null, model: string | null, effort: string | null }}
+ */
+function typedOnThisMachine(typed, tier, signals) {
+  if (isPlainObject(typed)) {
+    return { harness: typed?.harness || null, model: typed?.model || null, effort: typed?.effort || null };
+  }
+  if (tier !== "local") return { harness: null, model: null, effort: null };
+  return { harness: signals.requestedAgent, model: signals.requestedModel, effort: signals.requestedEffort };
+}
+
 /**
  * @param {string} harnessId
  * @param {string} effectiveMode
  * @param {RouteSignals} signals
  * @param {Pick<RouteOptions, "extraModels" | "discoveredModels" | "slots">} [options]
+ * @returns {{ model: Model, pinned: boolean }} `pinned` when the model is one the person fixed in
+ *   Settings for this size of work
  */
 function pickModelForHarness(
   harnessId,
@@ -603,7 +799,7 @@ function pickModelForHarness(
       const preferNeon = signals.depth >= 1.8 || signals.scope >= 2.0;
       const neonOrch = orchModels.find((m) => m.id.includes("neon"));
       const carbonOrch = orchModels.find((m) => !m.id.includes("neon"));
-      return preferNeon ? neonOrch || orchModels[0] : carbonOrch || orchModels[0];
+      return { model: preferNeon ? neonOrch || orchModels[0] : carbonOrch || orchModels[0], pinned: false };
     }
   }
 
@@ -626,15 +822,19 @@ function pickModelForHarness(
     const hasBalancedPin = slots?.balanced && slots.balanced !== "auto";
     if (!hasBalancedPin) {
       const frontier = agyNative.find((m) => m.tier === "frontier");
-      if (frontier) return frontier;
+      if (frontier) return { model: frontier, pinned: false };
     }
   }
 
-  return resolveSlotModelForHarness(slotKey, harnessId, {
-    slots,
-    extraModels,
-    discoveredModels,
-  });
+  const pin = parseSlotPin(slots?.[slotKey], extraModels, discoveredModels);
+  return {
+    model: resolveSlotModelForHarness(slotKey, harnessId, {
+      slots,
+      extraModels,
+      discoveredModels,
+    }),
+    pinned: Boolean(pin && pin.harness === normalizeHarnessId(harnessId)),
+  };
 }
 
 /**
@@ -661,6 +861,8 @@ export function decideRouteFromSignals(
     degradedFromJev = false,
     degradedReason = null,
     postTranslation = false,
+    learned = null,
+    typed = null,
   } = {},
 ) {
   const installed =
@@ -674,6 +876,22 @@ export function decideRouteFromSignals(
   const installedIds = installed.map((h) => h.id);
   /** @param {string} id */
   const hasRoutable = (id) => routableIds.includes(id);
+
+  // What was learned. `usual` stays null when nothing was passed, and every step below then runs
+  // as it did before there was anything to learn.
+  const usual = checkLearned(learned);
+  const typedHere = usual ? typedOnThisMachine(typed, tier, signals) : null;
+  const signedOutIds = authPool.signedOut.map((h) => h.id);
+  /**
+   * @param {string} id
+   * @returns {"missing" | "signed_out" | null} why a habit or the start may not use this agent now
+   */
+  const whyUnusable = (id) =>
+    !installedIds.includes(id) ? "missing" : signedOutIds.includes(id) ? "signed_out" : null;
+  /** @type {PickSources} */
+  const pickSources = { harness: "builtin", model: "builtin", effort: "builtin" };
+  /** @type {SkippedPick[]} */
+  const skipped = [];
 
   // Uncertain middle-band / bimodal flags (meaningful especially for Jev's calibrated probabilities).
   const uncertainSignals = [];
@@ -813,15 +1031,62 @@ export function decideRouteFromSignals(
       ? signals.requestedAgent
       : null;
 
+  // The agent held from Enter on (W2), the usual agent, and the agent Auto starts from. One that
+  // is not installed or is signed out is never chosen: it is skipped and said.
+  /** @type {string | null} */
+  let heldAgent = null;
+  /** @type {string | null} */
+  let usualAgent = null;
+  /** @type {string | null} */
+  let startAgent = null;
+  if (usual && !manualHarness) {
+    const held = usual.frozen ? (usual.agent ?? usual.harness ?? [...usual.models.keys()][0] ?? null) : null;
+    if (held) {
+      const why = whyUnusable(held);
+      if (why) skipped.push({ part: "harness", value: held, reason: why });
+      else heldAgent = held;
+    }
+    // A typed agent word leaves this part to the rules that were there before anything was learned.
+    if (!heldAgent && !promptExplicitAgent && !typedHere.harness) {
+      if (usual.harness && !usual.frozen) {
+        const why = whyUnusable(usual.harness);
+        if (why) skipped.push({ part: "harness", value: usual.harness, reason: why });
+        else usualAgent = usual.harness;
+      }
+      if (!usualAgent && usual.mainAgent) {
+        const why = whyUnusable(usual.mainAgent);
+        if (why) skipped.push({ part: "start", value: usual.mainAgent, reason: why });
+        else startAgent = usual.mainAgent;
+      }
+    }
+  }
+
   let chosenHarness;
   let harnessReason;
 
   if (manualHarness) {
     chosenHarness = manualHarness;
     harnessReason = `you picked ${harnessById(manualHarness, installed).label}`;
+    pickSources.harness = "hand";
+  } else if (heldAgent) {
+    chosenHarness = heldAgent;
+    pickSources.harness = usual.harness === heldAgent ? "habit" : (usual.agentSource ?? "habit");
+    harnessReason =
+      pickSources.harness === "habit"
+        ? `your usual ${harnessById(heldAgent, installed).label}`
+        : `${harnessById(heldAgent, installed).label}, as shown when you pressed Enter`;
   } else if (promptExplicitAgent) {
     chosenHarness = promptExplicitAgent;
     harnessReason = `you named ${harnessById(promptExplicitAgent, installed).label} in your text`;
+    pickSources.harness = "typed";
+  } else if (usualAgent) {
+    chosenHarness = usualAgent;
+    harnessReason = `your usual ${harnessById(usualAgent, installed).label}`;
+    pickSources.harness = "habit";
+  } else if (startAgent) {
+    chosenHarness = startAgent;
+    harnessReason = `the agent you start from (${harnessById(startAgent, installed).label})`;
+    pickSources.harness = "start";
   } else if (routableIds.length === 1) {
     chosenHarness = routableIds[0];
     const skippedNote =
@@ -870,12 +1135,49 @@ export function decideRouteFromSignals(
 
   // If Orchestrator mode landed on a harness without a native Orchestrator model, keep sequential
   // planner->executor framing (or elevate to team_lead on very large scope).
-  const effectiveLaunchMode =
-    executionMode === "orchestrator" && chosenHarness !== "antigravity"
+  /** @param {string} mode */
+  const asLaunched = (mode) =>
+    mode === "orchestrator" && chosenHarness !== "antigravity"
       ? signals.scope >= 2.25
         ? "team_lead"
         : "orchestrator"
-      : executionMode;
+      : mode;
+
+  // The usual model of the chosen agent, and the usual effort. A habit never touches an agent that
+  // is signed out or gone, a typed word for a part switches that part's habit off, and the
+  // person's own pin for this size of work outranks the usual model. Held from Enter on, a habit's
+  // pick was already weighed against all of that, so nothing here moves it.
+  /** @type {Model | null} */
+  let usualModel = null;
+  /** @type {string | null} */
+  let usualEffort = null;
+  if (usual && !whyUnusable(chosenHarness)) {
+    const usualModelId = manualModel ? null : (usual.models.get(chosenHarness) ?? null);
+    if (usualModelId && (usual.frozen || !typedHere.model)) {
+      const offered = modelById(usualModelId, extraModels, discoveredModels);
+      if (!offered || offered.harness !== chosenHarness) {
+        skipped.push({ part: "model", value: usualModelId, reason: "not_offered" });
+      } else if (
+        usual.frozen ||
+        !pickModelForHarness(chosenHarness, asLaunched(executionMode), signals, {
+          extraModels,
+          discoveredModels,
+          slots,
+        }).pinned
+      ) {
+        usualModel = offered;
+      }
+    }
+    if (usual.effort && (usual.frozen || !typedHere.effort)) usualEffort = usual.effort;
+  }
+  // A picked model that plans and then builds turns one task into plan-then-build; the usual model
+  // does the same, so a habit launches exactly what the same pick by hand would.
+  if (usualModel && usualModel.tier === "orchestrator" && executionMode === "single") {
+    executionMode = "orchestrator";
+    modeReason = `your usual ${usualModel.label} (it plans, then builds)`;
+  }
+
+  const effectiveLaunchMode = asLaunched(executionMode);
 
   if (effectiveLaunchMode === "team_lead" && subAgentCount === 0) {
     subAgentCount = 2;
@@ -884,18 +1186,30 @@ export function decideRouteFromSignals(
 
   // 5. Model & Effort Selection (strictly respecting model capabilities, live models, and slot pins).
   let chosenModel = manualModel;
+  if (chosenModel) pickSources.model = "hand";
+  if (!chosenModel && usualModel && usual.frozen) {
+    chosenModel = usualModel;
+    pickSources.model = "habit";
+  }
   if (!chosenModel && signals.requestedModel) {
     const mentioned = modelById(signals.requestedModel, extraModels, discoveredModels);
     if (mentioned && mentioned.harness === chosenHarness) {
       chosenModel = mentioned;
+      pickSources.model = "typed";
     }
   }
+  if (!chosenModel && usualModel) {
+    chosenModel = usualModel;
+    pickSources.model = "habit";
+  }
   if (!chosenModel) {
-    chosenModel = pickModelForHarness(chosenHarness, effectiveLaunchMode, signals, {
+    const picked = pickModelForHarness(chosenHarness, effectiveLaunchMode, signals, {
       extraModels,
       discoveredModels,
       slots,
     });
+    chosenModel = picked.model;
+    pickSources.model = picked.pinned ? "pin" : "builtin";
   }
 
   const manualEffort =
@@ -910,8 +1224,17 @@ export function decideRouteFromSignals(
     chosenEffort = null;
   } else if (manualEffort) {
     chosenEffort = clampEffortForModel(chosenModel, manualEffort);
+    pickSources.effort = "hand";
+  } else if (usualEffort && usual.frozen) {
+    chosenEffort = clampEffortForModel(chosenModel, usualEffort);
+    pickSources.effort = "habit";
   } else if (promptExplicitEffort) {
     chosenEffort = clampEffortForModel(chosenModel, promptExplicitEffort);
+    pickSources.effort = "typed";
+  } else if (usualEffort) {
+    // The usual effort, lowered to the nearest one the model takes.
+    chosenEffort = clampEffortForModel(chosenModel, usualEffort);
+    pickSources.effort = "habit";
   } else {
     const composite =
       signals.depth * 0.55 +
@@ -964,7 +1287,7 @@ export function decideRouteFromSignals(
   const summaryLine = `${engineTag} · ${modeLabel} · ${chosenModel.short} · ${effortLabel}`;
   const rationale = `${modeReason}; ${harnessReason} -> ${chosenModel.label} (${effortLabel})`;
 
-  return {
+  const basePlan = {
     tier,
     postTranslation: Boolean(postTranslation),
     degradedFromJev: Boolean(degradedFromJev),
@@ -988,6 +1311,43 @@ export function decideRouteFromSignals(
       questionCount: tier === "jev" ? JEV_SIGNAL_KEYS.length : 0,
     },
   };
+  // With nothing passed as learned, the plan is the one this function always gave (W7).
+  /** @type {typeof basePlan & Partial<LearnedReport>} */
+  const plan = basePlan;
+  if (!usual) return plan;
+
+  /** @param {string} id */
+  const agentName = (id) => cleanLabel(harnessById(id, installed).short, NOTE_LABEL_MAX);
+  /** @type {{ harness?: string, model?: string, effort?: string }} */
+  const habitPicks = {};
+  const usualNames = [];
+  if (pickSources.harness === "habit") {
+    habitPicks.harness = chosenModel.harness;
+    usualNames.push(agentName(chosenModel.harness));
+  }
+  if (pickSources.model === "habit") {
+    habitPicks.model = chosenModel.id;
+    usualNames.push(cleanLabel(chosenModel.short, NOTE_LABEL_MAX));
+  }
+  if (pickSources.effort === "habit" && chosenEffort) {
+    habitPicks.effort = chosenEffort;
+    usualNames.push(`${formatEffortBadge(chosenEffort)} effort`);
+  }
+  const unavailable = skipped.map((skip) =>
+    skip.part === "start"
+      ? `${agentName(skip.value)}, the agent you start from, is not available`
+      : `your usual ${skip.part === "model" ? cleanLabel(skip.value, NOTE_LABEL_MAX) : agentName(skip.value)} is not available`,
+  );
+  /** @type {typeof basePlan & Partial<LearnedReport>} */
+  const reported = {
+    ...basePlan,
+    pickSources,
+    habitPicks,
+    habitSkipped: skipped,
+    habitNote: usualNames.length > 0 ? `your usual ${usualNames.join(", ")}` : "",
+    unavailableNote: unavailable.join(" · "),
+  };
+  return reported;
 }
 
 /**
@@ -1013,6 +1373,8 @@ export function decideRouteFromJev(jevResult, options = {}) {
     discoveredModels: options.discoveredModels,
     slots: options.slots,
     postTranslation: Boolean(options.postTranslation),
+    learned: options.learned,
+    typed: options.typed,
     latencyMs: jevResult?.latencyMs ?? 0,
     jevMeta: {
       model: jevResult?.model ?? JEV_MODEL,

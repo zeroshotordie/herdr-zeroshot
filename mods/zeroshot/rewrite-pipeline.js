@@ -25,7 +25,13 @@ import {
   resolveSlotModelForHarness,
   resolveTranslatorSpec,
 } from "./discovery-core.js";
-import { decideRouteFromJev, extractSignalsFromJevAnswers, TRANSLATION_GATE_THRESHOLD } from "./jev-core.js";
+import {
+  decideRouteFromJev,
+  extractSignalsFromJevAnswers,
+  freezeLearned,
+  normalizeLearned,
+  TRANSLATION_GATE_THRESHOLD,
+} from "./jev-core.js";
 import {
   assembleFinalPrompt,
   buildInterrogationPayload,
@@ -33,16 +39,16 @@ import {
   buildTranslatorUserPayload,
   compileInterrogationFindings,
   deriveFallbackTitle,
-  formatTabTitle,
   REVISION_SYSTEM_PROMPT,
   SCRUB_MAX_CHARS,
   sanitizeForNetwork,
   scrubString,
   TRANSLATOR_SYSTEM_PROMPT,
   TRIVIAL_SCOPE_THRESHOLD,
+  uniqueTabTitle,
   validateInterrogationAnswers,
 } from "./rewrite-core.js";
-import { detectNeedsTranslationLocally, extractLocalSignals, routeLocally } from "./router-local.js";
+import { detectNeedsTranslationLocally, extractLocalSignals, readTypedSettings, routeLocally } from "./router-local.js";
 
 // The one sentence the launched prompt carries when the rewrite step failed. Whatever the
 // translator program printed stays out of the prompt: a program's error output is not the mod's
@@ -202,7 +208,7 @@ function formatInteractiveCliPrefix(harnessId, model, effort, { availableHarness
 export function buildOrchestrationContext(
   plan,
   job,
-  { availableHarnesses, authMap, authBypass, slots, extraModels, discoveredModels } = {},
+  { availableHarnesses, authMap, authBypass, slots, extraModels, discoveredModels, learned = null } = {},
 ) {
   const harnesses =
     Array.isArray(availableHarnesses) && availableHarnesses.length > 0
@@ -211,6 +217,45 @@ export function buildOrchestrationContext(
   const pool = filterRoutableHarnesses(harnesses, authMap, { authBypass });
   const routable = pool.routable.length > 0 ? pool.routable : harnesses;
   const yolo = Boolean(job?.yolo);
+
+  // The person chose the agent Auto starts from: the line-up then holds no preference of the
+  // mod's own. Every helper is that agent, with its own model for each size of work, and the
+  // review goes to the first other agent that is installed and signed in, in the order they are
+  // listed, none passed over. With no other agent there is no review line.
+  const mainAgent = normalizeLearned(learned)?.mainAgent ?? null;
+  if (mainAgent && pool.hasUsableRoutable && pool.routable.some((h) => h.id === mainAgent)) {
+    /**
+     * @param {string} slotId
+     * @param {string} effort
+     */
+    const helper = (slotId, effort) =>
+      formatInteractiveCliPrefix(
+        mainAgent,
+        resolveSlotModelForHarness(slotId, mainAgent, { slots, extraModels, discoveredModels }),
+        effort,
+        { availableHarnesses: harnesses, yolo },
+      );
+    const other = pool.routable.find((h) => h.id !== mainAgent);
+    return {
+      fleet: {
+        deep: helper("deep", "high"),
+        balanced: helper("balanced", "medium"),
+        fast: helper("fast", "low"),
+        ui: null,
+        extras: [],
+      },
+      crossModelReviewer: other
+        ? formatInteractiveCliPrefix(
+            other.id,
+            resolveSlotModelForHarness("deep", other.id, { slots, extraModels, discoveredModels }),
+            "high",
+            { availableHarnesses: harnesses, yolo },
+          )
+        : null,
+      jevActive: Boolean(job?.jevEnabled === true && (job?.jevAvailable === true || plan?.tier === "jev")),
+      machine: job?.machine || null,
+    };
+  }
 
   const resolvedSlots = resolveAllCapabilitySlots({
     availableHarnesses: harnesses,
@@ -272,6 +317,7 @@ export function buildOrchestrationContext(
   };
 }
 
+/** @param {import("./jev-core.js").RouteOverrides} overrides */
 function allOverridesLocked(overrides) {
   return Boolean(
     overrides?.overrideHarness &&
@@ -311,7 +357,11 @@ export async function runLaunchPipeline(job, deps = {}) {
   };
   const requestedLaunchMode = normalizeLaunchMode(job?.launchMode ?? "translate");
 
-  const routeOpts = {
+  // What goes out is worked out from this (W1): the hand picks and the machine's own state.
+  // Nothing learned is in it, so the mode guess sent with the rewrite and with the review, who
+  // rewrites, and the rewrite's model, effort and command line are the same whatever was learned.
+  /** @type {import("./jev-core.js").RouteOptions} */
+  const sentOpts = {
     overrides,
     availableHarnesses,
     authMap,
@@ -320,18 +370,45 @@ export async function runLaunchPipeline(job, deps = {}) {
     discoveredModels,
     slots,
   };
+  // What launches is routed with what was learned too. The typed setting words are read here, on
+  // this machine, so that they outrank a habit when the route comes from Jev's answers as well (W3).
+  const learnedAtEnter = normalizeLearned(job?.learned);
+  /** @type {import("./jev-core.js").RouteOptions} */
+  const routeOpts = learnedAtEnter
+    ? { ...sentOpts, learned: learnedAtEnter, typed: readTypedSettings(rawPrompt) }
+    : sentOpts;
 
   const stages = [];
   const notices = [];
   let jevResult = job?.cachedJev?.answers ? job.cachedJev : null;
   let prePlan = null;
+  // The same first route with nothing learned: the only plan a payload is built from.
+  let sentPrePlan = null;
   let jevOffline = false;
   let jevOfflineReason = null;
+
+  // From Enter on, nothing moves what a habit chose (W2). The dialog freezes those picks in the
+  // job. A job that arrives unfrozen is frozen here, before any step runs, on the route the dialog
+  // had on screen: Jev's when its answers came with the job, this machine's own otherwise. No later
+  // step, the rewrite and Jev included, can then change them.
+  if (routeOpts.learned && !routeOpts.learned.frozen) {
+    const shown = jevResult
+      ? decideRouteFromJev(jevResult, routeOpts)
+      : routeLocally(rawPrompt, { hasImages, attachmentCount: attachments.length, ...routeOpts });
+    routeOpts.learned = freezeLearned(shown, routeOpts.learned);
+  }
+
+  // How the last route was made, as a function of the options: the same answers or the same text
+  // routed again with nothing learned give the plan whose mode may be sent.
+  /** @type {(opts: import("./jev-core.js").RouteOptions) => ReturnType<typeof routeLocally>} */
+  let routeAgain = (opts) => routeLocally(rawPrompt, opts);
 
   // ---- Helper: Route via Jev or the local router ----
   async function runRouting(rewrittenBrief, stageName, label) {
     if (rewrittenBrief === "" && jevResult) {
-      const p = decideRouteFromJev(jevResult, routeOpts);
+      const cached = jevResult;
+      routeAgain = (opts) => decideRouteFromJev(cached, opts);
+      const p = routeAgain(routeOpts);
       stages.push({ stage: stageName, tier: "jev", status: "cached", latency_ms: 0 });
       return p;
     }
@@ -348,7 +425,8 @@ export async function runLaunchPipeline(job, deps = {}) {
         });
         if (resp?.answers) {
           jevResult = resp;
-          const p = decideRouteFromJev(resp, { ...routeOpts, postTranslation: Boolean(rewrittenBrief) });
+          routeAgain = (opts) => decideRouteFromJev(resp, { ...opts, postTranslation: Boolean(rewrittenBrief) });
+          const p = routeAgain(routeOpts);
           stages.push({
             stage: stageName,
             tier: "jev",
@@ -371,15 +449,18 @@ export async function runLaunchPipeline(job, deps = {}) {
     }
 
     const t0 = nowFn();
-    const p = routeLocally(rawPrompt, {
-      rewrittenBrief,
-      hasImages,
-      attachmentCount: attachments.length,
-      ...routeOpts,
-      degradedFromJev: jevOffline,
-      degradedReason: jevOfflineReason,
-      postTranslation: Boolean(rewrittenBrief),
-    });
+    const [offline, offlineReason] = [jevOffline, jevOfflineReason];
+    routeAgain = (opts) =>
+      routeLocally(rawPrompt, {
+        rewrittenBrief,
+        hasImages,
+        attachmentCount: attachments.length,
+        ...opts,
+        degradedFromJev: offline,
+        degradedReason: offlineReason,
+        postTranslation: Boolean(rewrittenBrief),
+      });
+    const p = routeAgain(routeOpts);
     stages.push({ stage: stageName, tier: "local", status: "ok", latency_ms: nowFn() - t0 });
     return p;
   }
@@ -388,7 +469,7 @@ export async function runLaunchPipeline(job, deps = {}) {
   if (requestedLaunchMode === "raw") {
     const plan = await runRouting("", "routing", "Routing with Jev…");
     const cleanTitle = deriveFallbackTitle(rawPrompt);
-    const tabTitle = formatTabTitle(cleanTitle, plan.mode);
+    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);
     const orchestration = buildOrchestrationContext(plan, job, routeOpts);
     const finalPrompt = assembleFinalPrompt(plan, null, rawPrompt, {
       usedRewrite: false,
@@ -415,6 +496,7 @@ export async function runLaunchPipeline(job, deps = {}) {
   // so clear prompts, stack traces and tiny fixes are never sent to the rewrite.
   if (!jevResult && typeof deps.queryRoutingJev === "function" && job?.jevAvailable !== false) {
     prePlan = await runRouting("", "pre_gate_routing", "Checking prompt clarity…");
+    sentPrePlan = routeOpts === sentOpts ? prePlan : routeAgain(sentOpts);
   }
 
   const gate = shouldTranslatePrompt(rawPrompt, {
@@ -435,7 +517,7 @@ export async function runLaunchPipeline(job, deps = {}) {
     });
     const plan = prePlan || (await runRouting("", "routing", "Routing…"));
     const cleanTitle = deriveFallbackTitle(rawPrompt);
-    const tabTitle = formatTabTitle(cleanTitle, plan.mode);
+    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);
     const orchestration = buildOrchestrationContext(plan, job, routeOpts);
     const finalPrompt = assembleFinalPrompt(plan, null, rawPrompt, {
       usedRewrite: false,
@@ -517,7 +599,7 @@ export async function runLaunchPipeline(job, deps = {}) {
       const userPayload = cutToBytes(
         buildTranslatorUserPayload(rawPrompt, {
           attachments,
-          prePlan,
+          prePlan: sentPrePlan,
           jevActive: jevActiveForTranslator,
           fleetHarnesses,
         }),
@@ -563,7 +645,7 @@ export async function runLaunchPipeline(job, deps = {}) {
           onStage("Jev QA check…");
           const tJev = nowFn();
           try {
-            const req = buildInterrogationPayload(rawPrompt, normDraft, prePlan || { mode: "single" });
+            const req = buildInterrogationPayload(rawPrompt, normDraft, sentPrePlan || { mode: "single" });
             const jevResp = await deps.queryInterrogationJev(req.payload, {
               folder: job?.folder,
               useLongContext: req.useLongContext,
@@ -585,7 +667,7 @@ export async function runLaunchPipeline(job, deps = {}) {
               // The scrubber on the way out reads a bounded stretch of each part, and a revision of
               // the start of a longer draft would take the place of all of it.
               const revPayload = findings.needsRevision
-                ? buildRevisionUserPayload(rawPrompt, normDraft, findings, prePlan || { mode: "single" })
+                ? buildRevisionUserPayload(rawPrompt, normDraft, findings, sentPrePlan || { mode: "single" })
                 : "";
               const draftReadInPart = [normDraft.rewritten_prompt, ...normDraft.workstreams].some(
                 (part) => part.length > SCRUB_MAX_CHARS,
@@ -682,7 +764,7 @@ export async function runLaunchPipeline(job, deps = {}) {
 
   // ---- Stage 3: Final Deterministic Assembly ----
   const cleanTitle = usedRewrite ? activeRewrite.title : deriveFallbackTitle(rawPrompt);
-  const tabTitle = formatTabTitle(cleanTitle, finalPlan.mode);
+  const tabTitle = uniqueTabTitle(cleanTitle, finalPlan.mode, job?.existingTabNames);
   const orchestration = buildOrchestrationContext(finalPlan, job, routeOpts);
   const finalPrompt = assembleFinalPrompt(finalPlan, activeRewrite, rawPrompt, {
     usedRewrite,

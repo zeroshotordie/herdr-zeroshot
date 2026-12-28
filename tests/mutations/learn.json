@@ -1,0 +1,718 @@
+{
+  "mutations": [
+    {
+      "id": "LN01",
+      "file": "learn-core.js",
+      "find": "habitDaysToForm: 3,",
+      "replace": "habitDaysToForm: 2,",
+      "what": "two days form a habit"
+    },
+    {
+      "id": "LN02",
+      "file": "learn-core.js",
+      "find": "placeMaxAgeMonths: 13,",
+      "replace": "placeMaxAgeMonths: 12,",
+      "what": "a place is old after twelve months"
+    },
+    {
+      "id": "LN03",
+      "file": "learn-core.js",
+      "find": "habitMaxAgeDays: 180,",
+      "replace": "habitMaxAgeDays: 181,",
+      "what": "a habit holds a day longer"
+    },
+    {
+      "id": "LN04",
+      "file": "learn-core.js",
+      "find": "if (launch.pairedMachine === true) return",
+      "replace": "if (launch.pairedMachine === 1) return",
+      "what": "a launch on a paired machine teaches a place"
+    },
+    {
+      "id": "LN05",
+      "file": "learn-core.js",
+      "find": "if (launch.handPicked !== true && root !== path) return",
+      "replace": "if (launch.handPicked !== true && root === null) return",
+      "what": "a launch that inherited a deeper pane folder teaches a place"
+    },
+    {
+      "id": "LN06",
+      "file": "learn-core.js",
+      "find": "if (next.blocked.includes(path)) return nothing(\"blocked\", \"never-use\");",
+      "replace": "if (next.blocked.includes(\"\")) return nothing(\"blocked\", \"never-use\");",
+      "what": "a launch learns a place the person said never to use"
+    },
+    {
+      "id": "LN07",
+      "file": "learn-core.js",
+      "find": "if (next.blocked.includes(path)) return nothing(\"blocked\");",
+      "replace": "if (next.blocked.includes(\"\")) return nothing(\"blocked\");",
+      "what": "a tick adds a place the person said never to use"
+    },
+    {
+      "id": "LN08",
+      "file": "learn-core.js",
+      "find": "    needsTick: why !== null,\n",
+      "replace": "    needsTick: false,\n",
+      "what": "a launch into a temporary folder is trusted at once"
+    },
+    {
+      "id": "LN09",
+      "file": "learn-core.js",
+      "find": "const needsTick = !had.approved && why !== null;",
+      "replace": "const needsTick = false;",
+      "what": "a second launch into a folder that needs a tick trusts it"
+    },
+    {
+      "id": "LN10",
+      "file": "learn-core.js",
+      "find": "if (isAtOrUnder(home, path)) return \"home\";",
+      "replace": "if (home === path) return \"home\";",
+      "what": "a folder that holds the home folder needs no tick"
+    },
+    {
+      "id": "LN11",
+      "file": "learn-core.js",
+      "find": "if (temps.some((temp) => isAtOrUnder(path, temp))) return \"temp\";",
+      "replace": "if (temps.some((temp) => path === temp)) return \"temp\";",
+      "what": "a folder inside a temporary folder needs no tick"
+    },
+    {
+      "id": "LN12",
+      "file": "learn-core.js",
+      "find": "if (downloads && isAtOrUnder(path, downloads)) return \"downloads\";",
+      "replace": "if (downloads && path === downloads) return \"downloads\";",
+      "what": "a folder inside downloads needs no tick"
+    },
+    {
+      "id": "LN13",
+      "file": "learn-core.js",
+      "find": "return below.split(\"/\").some((part) => part.startsWith(\".\"))",
+      "replace": "return below.split(\"/\").slice(0, 2).some((part) => part.startsWith(\".\"))",
+      "what": "a hidden folder deeper down needs no tick"
+    },
+    {
+      "id": "LN14",
+      "file": "learn-core.js",
+      "find": "path.startsWith(base === \"/\" ? \"/\" : `${base}/`)",
+      "replace": "path.startsWith(base)",
+      "what": "a folder whose name only starts like the temporary folder counts as inside it"
+    },
+    {
+      "id": "LN15",
+      "file": "learn-core.js",
+      "find": "if (CONTROL_CHARACTER.test(raw) || raw.includes(\"..\")) return null;",
+      "replace": "if (CONTROL_CHARACTER.test(raw)) return null;",
+      "what": "a path with .. is kept"
+    },
+    {
+      "id": "LN16",
+      "file": "learn-core.js",
+      "find": "if (CONTROL_CHARACTER.test(raw) || raw.includes(\"..\")) return null;",
+      "replace": "if (raw.includes(\"..\")) return null;",
+      "what": "a path with a control character is kept"
+    },
+    {
+      "id": "LN17",
+      "file": "learn-core.js",
+      "find": "typeof raw !== \"string\" || !raw.startsWith(\"/\") || raw.length",
+      "replace": "typeof raw !== \"string\" || raw.length",
+      "what": "a path that is not absolute is kept"
+    },
+    {
+      "id": "LN18",
+      "file": "learn-core.js",
+      "find": "if (path.includes(\"//\") || path.includes(\"/./\")",
+      "replace": "if (path.includes(\"/./\")",
+      "what": "a path with a doubled slash is kept"
+    },
+    {
+      "id": "LN19",
+      "file": "learn-core.js",
+      "find": "return utf8Bytes(path) <= LEARN_LIMITS.pathMaxBytes ? path : null;",
+      "replace": "return path;",
+      "what": "a path over 1024 bytes is kept"
+    },
+    {
+      "id": "LN20",
+      "file": "learn-core.js",
+      "find": "if (Number(version) > LEARNED_VERSION) return refused(\"newer\");",
+      "replace": "if (Number(version) > LEARNED_VERSION + 1) return refused(\"newer\");",
+      "what": "a file from a newer version is read and would be written over"
+    },
+    {
+      "id": "LN21",
+      "file": "learn-core.js",
+      "find": "if (text.length > LEARN_LIMITS.fileMaxBytes) return refused(\"too-large\");",
+      "replace": "if (text.length > LEARN_LIMITS.fileMaxBytes * 2) return refused(\"too-large\");",
+      "what": "a file over the size one read takes is read"
+    },
+    {
+      "id": "LN22",
+      "file": "learn-core.js",
+      "find": "if (!place || blocked.has(place.path) || rawNicknames.has(place.path)) {",
+      "replace": "if (!place || rawNicknames.has(place.path)) {",
+      "what": "a place that is also blocked is kept as a place"
+    },
+    {
+      "id": "LN23",
+      "file": "learn-core.js",
+      "find": "if (!place || blocked.has(place.path) || rawNicknames.has(place.path)) {",
+      "replace": "if (!place || blocked.has(place.path)) {",
+      "what": "a place listed twice is kept twice"
+    },
+    {
+      "id": "LN24",
+      "file": "learn-core.js",
+      "find": "const name = path ? lastPart(path) : \"\";",
+      "replace": "const name = path ? String(own(raw, \"name\") ?? lastPart(path)) : \"\";",
+      "what": "the name a file gives a place is taken on trust"
+    },
+    {
+      "id": "LN25",
+      "file": "learn-core.js",
+      "find": "const approved = own(raw, \"approved\") === true;",
+      "replace": "const approved = Boolean(own(raw, \"approved\"));",
+      "what": "anything in the approved field approves a place"
+    },
+    {
+      "id": "LN26",
+      "file": "learn-core.js",
+      "find": "needsTick: !approved && own(raw, \"needsTick\") === true,",
+      "replace": "needsTick: own(raw, \"needsTick\") === true,",
+      "what": "an approved place read from the file still needs a tick"
+    },
+    {
+      "id": "LN27",
+      "file": "learn-core.js",
+      "find": "const key = nicknameShapeProblem(nickname) ? \"\" : nameKey(nickname);",
+      "replace": "const key = typeof nickname === \"string\" ? nameKey(nickname) : \"\";",
+      "what": "the reader keeps a nickname Settings would refuse"
+    },
+    {
+      "id": "LN28",
+      "file": "learn-core.js",
+      "find": "if (!key || nicknamed.has(key)) dropped += 1;",
+      "replace": "if (!key || nicknamed.has(key) || store.places.some((other) => other !== place && nameKey(other.name) === key)) dropped += 1;",
+      "what": "a nickname is lost when a folder of that name comes later"
+    },
+    {
+      "id": "LN29",
+      "file": "learn-core.js",
+      "find": "if (!key || nicknamed.has(key)) dropped += 1;",
+      "replace": "if (!key) dropped += 1;",
+      "what": "the reader keeps one nickname for two places"
+    },
+    {
+      "id": "LN30",
+      "file": "learn-core.js",
+      "find": "if (part === \"agent\") return normalizeOverrides({ harness: raw }).harness;",
+      "replace": "if (part === \"agent\") return raw;",
+      "what": "an agent name shaped like a command flag is kept"
+    },
+    {
+      "id": "LN31",
+      "file": "learn-core.js",
+      "find": "if (part === \"model\") return normalizeOverrides({ model: raw }).model;",
+      "replace": "if (part === \"model\") return raw;",
+      "what": "a model name History would refuse is kept"
+    },
+    {
+      "id": "LN32",
+      "file": "learn-core.js",
+      "find": "  if (part === \"model\" && !agent) return null;\n  const run",
+      "replace": "  const run",
+      "what": "a model state without its agent is read"
+    },
+    {
+      "id": "LN33",
+      "file": "learn-core.js",
+      "find": "KIND_AREAS.filter((area) => area !== GENERAL_AREA).flatMap(",
+      "replace": "KIND_AREAS.flatMap(",
+      "what": "a habit forms for the general area"
+    },
+    {
+      "id": "LN34",
+      "file": "learn-core.js",
+      "find": "written: isDay(today) ? today : clean.written,",
+      "replace": "written: clean.written,",
+      "what": "the file is not stamped with the day of the write"
+    },
+    {
+      "id": "LN35",
+      "file": "learn-core.js",
+      "find": "return utf8Bytes(text) <= LEARN_LIMITS.fileMaxBytes ? text : null;",
+      "replace": "return text;",
+      "what": "a file larger than one read takes is written"
+    },
+    {
+      "id": "LN36",
+      "file": "learn-core.js",
+      "find": "      if (had.approved) return;\n",
+      "replace": "      if (!had) return;\n",
+      "what": "an approved place is dropped to make room"
+    },
+    {
+      "id": "LN37",
+      "file": "learn-core.js",
+      "find": "monthNumber(had.used) < monthNumber(next.places[oldest].used)",
+      "replace": "monthNumber(had.used) > monthNumber(next.places[oldest].used)",
+      "what": "the place used last is the one dropped to make room"
+    },
+    {
+      "id": "LN38",
+      "file": "learn-core.js",
+      "find": "if (next.places.length >= LEARN_LIMITS.maxPlaces) {",
+      "replace": "if (next.places.length > LEARN_LIMITS.maxPlaces) {",
+      "what": "a 301st place is kept"
+    },
+    {
+      "id": "LN39",
+      "file": "learn-core.js",
+      "find": "next.places = next.places.filter((place) => place.path !== path);\n  return { store: next, blocked: true",
+      "replace": "return { store: next, blocked: true",
+      "what": "Never use leaves the place in the list"
+    },
+    {
+      "id": "LN40",
+      "file": "learn-core.js",
+      "find": "if (next.blocked.length >= LEARN_LIMITS.maxBlocked) return",
+      "replace": "if (next.blocked.length > LEARN_LIMITS.maxBlocked) return",
+      "what": "a 301st blocked path is kept"
+    },
+    {
+      "id": "LN41",
+      "file": "learn-core.js",
+      "find": "return monthsSince(place.used, today) > LEARN_LIMITS.placeMaxAgeMonths;",
+      "replace": "return monthsSince(place.used, today) >= LEARN_LIMITS.placeMaxAgeMonths;",
+      "what": "a place is old in its thirteenth month"
+    },
+    {
+      "id": "LN42",
+      "file": "learn-core.js",
+      "find": "return Math.max(0, monthNumber(today.slice(0, 7)) - monthNumber(month));",
+      "replace": "return Math.abs(monthNumber(today.slice(0, 7)) - monthNumber(month));",
+      "what": "a month in the future makes a place old"
+    },
+    {
+      "id": "LN43",
+      "file": "learn-core.js",
+      "find": "return Math.max(0, dayNumber(today) - dayNumber(day));",
+      "replace": "return Math.abs(dayNumber(today) - dayNumber(day));",
+      "what": "a day in the future makes a habit old"
+    },
+    {
+      "id": "LN44",
+      "file": "learn-core.js",
+      "find": "placeStatus(place, today) === \"usable\" && !blocked.has(place.path)",
+      "replace": "placeStatus(place, today) === \"usable\"",
+      "what": "Auto may use a blocked place"
+    },
+    {
+      "id": "LN45",
+      "file": "learn-core.js",
+      "find": "if (place.needsTick && !place.approved) return \"needs-tick\";",
+      "replace": "if (place.needsTick && place.approved) return \"needs-tick\";",
+      "what": "Auto may use a place that waits for a tick"
+    },
+    {
+      "id": "LN46",
+      "file": "learn-core.js",
+      "find": "if (length < LEARN_LIMITS.nicknameMinChars) return \"too-short\";",
+      "replace": "if (length <= LEARN_LIMITS.nicknameMinChars) return \"too-short\";",
+      "what": "a nickname of three characters is refused"
+    },
+    {
+      "id": "LN47",
+      "file": "learn-core.js",
+      "find": "if (length > LEARN_LIMITS.nicknameMaxChars) return \"too-long\";",
+      "replace": "if (length >= LEARN_LIMITS.nicknameMaxChars) return \"too-long\";",
+      "what": "a nickname of forty characters is refused"
+    },
+    {
+      "id": "LN48",
+      "file": "learn-core.js",
+      "find": "return isCommonName(nickname) || allCommon(nameWords(nickname)) ? \"common-word\" : null;",
+      "replace": "return null;",
+      "what": "a common word is taken as a nickname"
+    },
+    {
+      "id": "LN49",
+      "file": "learn-core.js",
+      "find": "if (/[\\r\\n\\u2028\\u2029]/.test(nickname)) return \"not-one-line\";",
+      "replace": "",
+      "what": "a nickname of two lines is taken"
+    },
+    {
+      "id": "LN50",
+      "file": "learn-core.js",
+      "find": "if (cleanLabel(nickname) !== nickname) return \"odd-characters\";",
+      "replace": "",
+      "what": "a nickname with a control or direction character is taken"
+    },
+    {
+      "id": "LN51",
+      "file": "learn-core.js",
+      "find": "    if (other.path === path) continue;\n",
+      "replace": "    if (other.path !== path) continue;\n",
+      "what": "a nickname is checked against its own place and not the others"
+    },
+    {
+      "id": "LN52",
+      "file": "learn-core.js",
+      "find": "if (place.nicknames.length >= LEARN_LIMITS.nicknamesPerPlace) return",
+      "replace": "if (place.nicknames.length > LEARN_LIMITS.nicknamesPerPlace) return",
+      "what": "a place takes a sixth nickname"
+    },
+    {
+      "id": "LN53",
+      "file": "learn-core.js",
+      "find": "if (entry.value >= LEARN_LIMITS.areaScore && entry.value > best.value) best = entry;",
+      "replace": "if (entry.value > LEARN_LIMITS.areaScore && entry.value > best.value) best = entry;",
+      "what": "a score of exactly 0.7 names no area"
+    },
+    {
+      "id": "LN54",
+      "file": "learn-core.js",
+      "find": "if (entry.value >= LEARN_LIMITS.areaScore && entry.value > best.value) best = entry;",
+      "replace": "if (entry.value >= LEARN_LIMITS.areaScore && entry.value >= best.value) best = entry;",
+      "what": "a tie between areas goes to the last"
+    },
+    {
+      "id": "LN55",
+      "file": "learn-core.js",
+      "find": "value: reads ? 1 - technical : 0",
+      "replace": "value: reads ? technical : 0",
+      "what": "technical text is read as writing"
+    },
+    {
+      "id": "LN56",
+      "file": "learn-core.js",
+      "find": "scope < LEARN_LIMITS.sizeSmallBelow",
+      "replace": "scope <= LEARN_LIMITS.sizeSmallBelow",
+      "what": "a scope of exactly 0.85 is small"
+    },
+    {
+      "id": "LN57",
+      "file": "learn-core.js",
+      "find": "scope >= LEARN_LIMITS.sizeLargeFrom",
+      "replace": "scope > LEARN_LIMITS.sizeLargeFrom",
+      "what": "a scope of exactly 1.85 is medium"
+    },
+    {
+      "id": "LN58",
+      "file": "learn-core.js",
+      "find": "return daysSince(last, today) > LEARN_LIMITS.habitMaxAgeDays;",
+      "replace": "return daysSince(last, today) >= LEARN_LIMITS.habitMaxAgeDays;",
+      "what": "a habit is old on day 180"
+    },
+    {
+      "id": "LN59",
+      "file": "learn-core.js",
+      "find": "return state?.active && !habitIsOld(state, today) ? state.active : null;",
+      "replace": "return state?.active ? state.active : null;",
+      "what": "a habit not confirmed for 180 days still applies"
+    },
+    {
+      "id": "LN60",
+      "file": "learn-core.js",
+      "find": "const state = store.habits.find((had) => had.kind === id && had.part === part && had.agent === of);",
+      "replace": "const state = store.habits.find((had) => had.kind === id && had.part === part);",
+      "what": "a model habit applies to another agent"
+    },
+    {
+      "id": "LN61",
+      "file": "learn-core.js",
+      "find": "  else if (state.counted !== today) {",
+      "replace": "  else {",
+      "what": "retries on one day count as different days"
+    },
+    {
+      "id": "LN62",
+      "file": "learn-core.js",
+      "find": "if (state.against >= LEARN_LIMITS.habitPicksToEnd)",
+      "replace": "if (state.against > LEARN_LIMITS.habitPicksToEnd)",
+      "what": "two picks against a habit do not end it"
+    },
+    {
+      "id": "LN63",
+      "file": "learn-core.js",
+      "find": "    state.against = 0;\n    state.confirmed = today;",
+      "replace": "    state.confirmed = today;",
+      "what": "picks against a habit count when they are not running"
+    },
+    {
+      "id": "LN64",
+      "file": "learn-core.js",
+      "find": "Object.assign(state, { trying: null, run: 0, counted: null });",
+      "replace": "Object.assign(state, { counted: null });",
+      "what": "a value left alone does not clear the count"
+    },
+    {
+      "id": "LN65",
+      "file": "learn-core.js",
+      "find": "if (source === HABIT_SOURCE && state.active) Object.assign",
+      "replace": "if (state.active) Object.assign",
+      "what": "a value the rules chose confirms the habit"
+    },
+    {
+      "id": "LN66",
+      "file": "learn-core.js",
+      "find": "if (byHand && launch.forced === true) continue;",
+      "replace": "if (byHand && launch.forced === 1) continue;",
+      "what": "a forced hand pick counts"
+    },
+    {
+      "id": "LN67",
+      "file": "learn-core.js",
+      "find": "(part === \"agent\" && launch.singleAgent === true)",
+      "replace": "(part === \"agent\" && launch.singleAgent === 1)",
+      "what": "an agent habit forms with one agent installed"
+    },
+    {
+      "id": "LN68",
+      "file": "learn-core.js",
+      "find": "const HAND_SOURCES = [\"hand\", \"typed\"];",
+      "replace": "const HAND_SOURCES = [\"hand\"];",
+      "what": "a typed setting word is no hand pick"
+    },
+    {
+      "id": "LN69",
+      "file": "learn-core.js",
+      "find": "if (state.run >= LEARN_LIMITS.habitDaysToForm && state.active !== value) {",
+      "replace": "if (state.run > LEARN_LIMITS.habitDaysToForm && state.active !== value) {",
+      "what": "three days form no habit"
+    },
+    {
+      "id": "LN70",
+      "file": "learn-core.js",
+      "find": "    if (part === \"model\" && !agent) continue;\n",
+      "replace": "",
+      "what": "a model pick is counted with no agent to keep it for"
+    },
+    {
+      "id": "LN71",
+      "file": "learn-core.js",
+      "find": "return old && entry.agedOn !== today;",
+      "replace": "return old;",
+      "what": "what is too old is removed the first day it is found so"
+    },
+    {
+      "id": "LN72",
+      "file": "learn-core.js",
+      "find": "if (!old) entry.agedOn = null;",
+      "replace": "if (!old && !entry) entry.agedOn = null;",
+      "what": "one day with a wrong clock is held against a place for good"
+    },
+    {
+      "id": "LN73",
+      "file": "learn-core.js",
+      "find": "const gone = twiceOld(place, placeIsOld(place, today)) && !place.approved;",
+      "replace": "const gone = twiceOld(place, placeIsOld(place, today));",
+      "what": "an approved place is dropped for age"
+    },
+    {
+      "id": "LN74",
+      "file": "learn-core.js",
+      "find": "if (stamped !== home) return no(\"other-home\");",
+      "replace": "if (stamped === \"\") return no(\"other-home\");",
+      "what": "a yes given under another account counts"
+    },
+    {
+      "id": "LN75",
+      "file": "learn-core.js",
+      "find": "return own(stamp, \"wording\") === CONSENT_WORDING_VERSION ? {",
+      "replace": "return own(stamp, \"wording\") !== undefined ? {",
+      "what": "a yes to an older wording counts"
+    },
+    {
+      "id": "LN76",
+      "file": "learn-core.js",
+      "find": "Object.assign(had, { approved: true, needsTick: false, used: month, agedOn: null });",
+      "replace": "Object.assign(had, { approved: true, used: month, agedOn: null });",
+      "what": "a ticked place still says it needs a tick"
+    },
+    {
+      "id": "LN77",
+      "file": "learn-core.js",
+      "find": "return LOOK_ALIKES.get(char) ?? char;",
+      "replace": "return char;",
+      "what": "a look-alike letter makes a second name"
+    },
+    {
+      "id": "LN78",
+      "file": "learn-core.js",
+      "find": "const lower = withoutInvisible(source).normalize(\"NFC\").toLowerCase();",
+      "replace": "const lower = source.normalize(\"NFC\").toLowerCase();",
+      "what": "an invisible character makes a second name"
+    },
+    {
+      "id": "LN79",
+      "file": "learn-core.js",
+      "find": "const lower = withoutInvisible(source).normalize(\"NFC\").toLowerCase();",
+      "replace": "const lower = withoutInvisible(source).toLowerCase();",
+      "what": "a name typed with a separate accent is another name"
+    },
+    {
+      "id": "LN80",
+      "file": "learn-core.js",
+      "find": "words.some((word) => never.has(word))",
+      "replace": "words.some(() => never.has(nameKey(name)))",
+      "what": "a name with a never-word in it is no common name"
+    },
+    {
+      "id": "LN81",
+      "file": "learn-core.js",
+      "find": "`${year}-${two(at.getMonth() + 1)}-${two(at.getDate())}`",
+      "replace": "`${year}-${two(at.getMonth())}-${two(at.getDate())}`",
+      "what": "the day is a month behind"
+    },
+    {
+      "id": "LN82",
+      "file": "learn-core.js",
+      "find": "  if (at.getUTCFullYear() !== y || at.getUTCMonth() !== mo - 1 || at.getUTCDate() !== d) return Number.NaN;\n",
+      "replace": "",
+      "what": "30 February is a day"
+    },
+    {
+      "id": "LN83",
+      "file": "learn-core.js",
+      "find": "state.run = Math.min(Math.max(Number(run), 1), LEARN_LIMITS.habitDaysToForm);",
+      "replace": "state.run = Number(run);",
+      "what": "a count from the file is taken as it stands"
+    },
+    {
+      "id": "LN84",
+      "file": "learn-core.js",
+      "find": "if (!Number.isInteger(run) || !isDay(own(raw, \"counted\"))) return null;",
+      "replace": "if (!isDay(own(raw, \"counted\"))) return null;",
+      "what": "a count that is no whole number is read"
+    },
+    {
+      "id": "LN85",
+      "file": "learn-core.js",
+      "find": "if (!isDay(own(raw, \"confirmed\"))) return null;",
+      "replace": "if (own(raw, \"confirmed\") === undefined) return null;",
+      "what": "a habit with no real day of confirmation is read"
+    },
+    {
+      "id": "LN86",
+      "file": "learn-core.js",
+      "find": "return { store: same ? store : next,",
+      "replace": "return { store: next,",
+      "what": "every launch into a known place makes a new file to write"
+    },
+    {
+      "id": "LN87",
+      "file": "learn-core.js",
+      "find": "Object.assign(had, { used: month, agedOn: null, needsTick });",
+      "replace": "Object.assign(had, { used: month, needsTick });",
+      "what": "a launch into an old place does not take back the age note"
+    },
+    {
+      "id": "LN88",
+      "file": "learn-core.js",
+      "find": "return Object.hasOwn(obj, key) ? obj[key] : undefined;",
+      "replace": "return obj[key];",
+      "what": "inherited values are read as the file's own"
+    },
+    {
+      "id": "LN89",
+      "file": "learn-core.js",
+      "find": "      if (had.active) return;\n",
+      "replace": "      if (!had) return;\n",
+      "what": "a habit is dropped to make room for a value being tried"
+    },
+    {
+      "id": "LN90",
+      "file": "learn-core.js",
+      "find": "return { ...copyStore(store), places: [] };",
+      "replace": "return { ...copyStore(store), places: [], blocked: [] };",
+      "what": "forgetting the places forgets what never to use"
+    },
+    {
+      "id": "LN91",
+      "file": "learn-core.js",
+      "find": "  if (!id || !removed) return { store, removed: 0 };\n",
+      "replace": "",
+      "what": "Remove for no kind at all removes nothing but reports a change"
+    },
+    {
+      "id": "LN92",
+      "file": "learn-core.js",
+      "find": "isCommonName(nickname) || allCommon(nameWords(nickname)) ?",
+      "replace": "isCommonName(nickname) ?",
+      "what": "\"the app\" is taken as a nickname"
+    },
+    {
+      "id": "LN93",
+      "file": "learn-core.js",
+      "find": " || (allCommon(words) && !words.some((word) => ARTICLE_KEYS.has(word)));",
+      "replace": ";",
+      "what": "a name made of common words moves on one cue"
+    },
+    {
+      "id": "LN94",
+      "file": "learn-core.js",
+      "find": "(allCommon(words) && !words.some((word) => ARTICLE_KEYS.has(word)))",
+      "replace": "allCommon(words)",
+      "what": "\"my-app\" is no longer a name of its own"
+    },
+    {
+      "id": "LN95",
+      "file": "learn-core.js",
+      "find": "words.filter((word) => !ONLY_DIGITS.test(word))",
+      "replace": "words",
+      "what": "a number makes a common name one of its own"
+    },
+    {
+      "id": "LN96",
+      "file": "learn-core.js",
+      "find": "|(?<=[a-z])(?=[A-Z0-9])|",
+      "replace": "|(?<=[a-z])(?=[0-9])|",
+      "what": "the words of \"webApp\" are not told apart"
+    },
+    {
+      "id": "LN97",
+      "file": "learn-core.js",
+      "find": "next.blocked = kept;",
+      "replace": "next.blocked = [];",
+      "what": "Allow again allows every folder"
+    },
+    {
+      "id": "LN98",
+      "file": "learn-core.js",
+      "find": "if (kept.length === next.blocked.length) return { store, allowed: false };\n",
+      "replace": "",
+      "what": "allowing a folder that was never blocked says it was"
+    },
+    {
+      "id": "LN99",
+      "file": "learn-core.js",
+      "find": "!isDay(today) || habitIsOld(state, today) ? \"lapsed\" : \"active\"",
+      "replace": "\"active\"",
+      "what": "a habit too old to follow is given as followed"
+    },
+    {
+      "id": "LN100",
+      "file": "learn-core.js",
+      "find": "if (byHand || (source === HABIT_SOURCE && state.active)) state.agedOn = null;",
+      "replace": "state.agedOn = null;",
+      "what": "any launch of the kind keeps a habit that is too old from being cleared"
+    },
+    {
+      "id": "LN101",
+      "file": "learn-core.js",
+      "find": "own(stamp, \"wording\") === CONSENT_WORDING_VERSION ? \"no-home\" : \"other-wording\"",
+      "replace": "\"no-home\"",
+      "what": "a yes to another wording waits for the home folder"
+    },
+    {
+      "id": "LN102",
+      "file": "config-core.js",
+      "find": "return config.learnStamp?.wording === CONSENT_WORDING_VERSION;",
+      "replace": "return Boolean(config.learnStamp);",
+      "what": "a yes to another wording may count"
+    }
+  ]
+}

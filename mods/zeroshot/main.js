@@ -14,7 +14,7 @@
 //     confirmed signed-out CLIs from Auto-routing, offers 1-click native OAuth sign-in, and never falsely
 //     locks out API-key, Bedrock, Vertex, Pi, or OpenCode setups.
 
-import { h_flex, Popover, Textarea, TextareaState, v_flex } from "gpui-base";
+import { h_flex, Input, InputState, Popover, ScrollHandle, Textarea, TextareaState, v_flex } from "gpui-base";
 import { div, image, svg, View } from "gpui-kit";
 import {
   checking,
@@ -42,6 +42,7 @@ import {
 } from "herdr";
 import { BRAND, CONFIG_FILENAME, DISPLAY_NAME, MOD_SLUG, modIcon, OPEN_ACTION, sharedKey } from "./brand.js";
 import {
+  cleanLabel,
   EFFORT_LEVELS,
   harnessById,
   LAUNCH_MODES,
@@ -66,8 +67,29 @@ import {
   workerAlive,
 } from "./channel.js";
 import { grabClipboardImage, pruneStalePastedImages } from "./clipboard.js";
-import { DEFAULT_CONFIG, loadConfig, loadDraft, restrictToOwner, saveConfig, saveDraft } from "./config.js";
-import { draftRecord, readDraftRecord } from "./config-core.js";
+import {
+  changeLearned,
+  DEFAULT_CONFIG,
+  forgetLearned,
+  loadConfig,
+  loadDraft,
+  loadLearned,
+  markForgotten,
+  restrictToOwner,
+  saveConfig,
+  saveDraft,
+} from "./config.js";
+import {
+  draftRecord,
+  forgetPatch,
+  LEARN_KEYS,
+  LEARN_START_BUILTIN,
+  learningState,
+  learnOffPatch,
+  learnOnPatch,
+  readDraftRecord,
+  yesMayCount,
+} from "./config-core.js";
 import {
   FRONTIER_HARNESSES,
   FRONTIER_LOGIN_COMMANDS,
@@ -80,20 +102,71 @@ import {
 } from "./discovery.js";
 import { readRoutingHistory } from "./history.js";
 import { decideRouteFromJev, detectJevKey, formatRouteDiagnostics, queryJevRouting, testJevConnection } from "./jev.js";
+import { freezeLearned } from "./jev-core.js";
+import {
+  addNickname,
+  ageLearned,
+  allowPlaceAgain,
+  checkConsent,
+  dayStamp,
+  emptyLearned,
+  forgetHabits,
+  forgetPlaces,
+  jobKind,
+  LEARN_LIMITS,
+  learnPlaceFromLaunch,
+  learnPlaceFromTick,
+  neverUsePlace,
+  recordLaunchPicks,
+  removeHabit,
+  removeNickname,
+  removePlace,
+  usablePlaces,
+} from "./learn-core.js";
+import { confirmPlace, plainFileState, removePlainFile, resolveRealPaths } from "./learn-shell.js";
+import { decidePlace, indexPlaces } from "./place-core.js";
 import { sanitizeForNetwork } from "./rewrite-core.js";
 import { shouldTranslatePrompt } from "./rewrite-pipeline.js";
-import { routeLocally } from "./router-local.js";
+import { extractLocalSignals, readTypedSettings, routeLocally } from "./router-local.js";
 import { permissionSwitchText, REWRITE_CHOICE_LABEL, rewriteChoices, rewriteChoiceText } from "./settings-core.js";
 import {
+  autoTargetText,
   CLOUD_ROUTING_NOTICE,
   cloudRoutingAllowed,
   cloudRoutingLapsed,
   cloudRoutingOn,
   cloudRoutingPatch,
+  countOf,
   decideLaunch,
+  forgetFailure,
+  forgetQuestion,
+  forgottenText,
+  habitCountText,
+  habitLaunch,
+  habitRows,
   hasLaunchableText,
+  LEARN_CARD,
+  LEARN_ROWS,
+  LEARN_STRIP,
+  launchButtonText,
   launchStillCurrent,
+  learnCardNotes,
+  learnedForRouting,
+  learnFooterLine,
+  learnFooterTip,
+  learnSaveFailure,
+  learnSwitchQuestion,
   longTextNotice,
+  neverRows,
+  nicknameHelp,
+  offersLearning,
+  PLACE_CHECK_TEXT,
+  parentLabel,
+  placeCheckFailure,
+  placeRow,
+  startChoices,
+  targetAtEnter,
+  targetForPlace,
 } from "./submit-core.js";
 import { isFresh, settledWithin } from "./time-core.js";
 import { executeDispatch } from "./triage.js";
@@ -105,6 +178,8 @@ const JEV_MIN_CHARS = 10;
 const DRAFT_SAVE_MS = 250;
 // How long a window that has launched waits for its saved draft to be cleared before it closes.
 const DRAFT_CLEAR_WAIT_MS = 1500;
+// How long it waits, at the same time, for what the launch taught to be saved.
+const LEARN_SAVE_WAIT_MS = 2000;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|svg|bmp|tiff?)$/i;
 let runnerSlotSeq = 0;
 
@@ -194,6 +269,106 @@ function defaultSpaceTarget() {
   };
 }
 
+/** @typedef {import("./learn-core.js").LearnedPlace} LearnedPlace */
+/** @typedef {import("./learn-core.js").LearnedStore} LearnedStore */
+/** @type {import("./config-core.js").LearningState} */
+const LEARNING_OFF = Object.freeze({ places: false, habits: false, start: null, why: "off" });
+
+/**
+ * The names of the tabs open in a space: a new tab gets a name that is not among them.
+ * @param {string | null} spaceId
+ * @returns {string[]}
+ */
+function tabNamesIn(spaceId) {
+  const space = spaceId ? spaces().find(/** @param {any} s */ (s) => s.id === spaceId) : null;
+  return (space?.tabs ?? []).map(/** @param {any} tab */ (tab) => tab?.name).filter(Boolean);
+}
+
+/**
+ * The folders the dialog compares places with: where it opened, and those of the open spaces on
+ * this computer.
+ * @param {any} start the target the dialog opened with
+ * @returns {string[]}
+ */
+function localFolders(start) {
+  const open = spaces().filter(/** @param {any} s */ (s) => !s.machine);
+  const folders = [start.machine ? "" : start.folder, ...open.map(/** @param {any} s */ (s) => s.folder)];
+  return [...new Set(folders.filter(Boolean))];
+}
+
+/**
+ * Saves what a launch taught, once it went ahead: the folder as a place, the hand picks towards
+ * habits. The job says what was switched on at Enter; the settings are read again before the
+ * write. Never throws and never holds the launch: it runs after it, and only the wait for the
+ * window to close is bounded by it.
+ * @param {any} job
+ * @param {any} result what the launch step returned
+ * @param {any} cx Herdr's context
+ */
+function saveLearning(job, result, cx) {
+  if (!result?.launch || typeof job.startedAt !== "number") return Promise.resolve();
+  /** @param {number} ms */
+  const sleep = (ms) => cx.sleep(ms);
+  const work = async () => {
+    const space = job.createNewSpace ? null : spaces().find(/** @param {any} s */ (s) => s.id === job.spaceId);
+    const root = job.createNewSpace || !job.spaceId ? job.folder : space?.folder;
+    const real = await resolveRealPaths([job.folder, root], sleep);
+    if (!real) return { ok: false, reason: "failed", error: "its folder could not be checked" };
+    const today = dayStamp(Date.now()) ?? "";
+    const agents = Array.isArray(job.availableHarnesses) ? job.availableHarnesses : [];
+    const picks = {
+      kind: job.kind,
+      sources: result.plan?.pickSources ?? job.pickSources,
+      launch: result.launch,
+      handEffort: job.overrideEffort,
+      typedEffort: readTypedSettings(job.rawPrompt).effort,
+      usable: filterRoutableHarnesses(agents, job.authMap, { authBypass: job.authBypass }).routable.map((h) => h.id),
+      installed: agents.length,
+    };
+    return changeLearned(
+      (store, may) => {
+        let next = store;
+        if (may.places && job.targetOrigin) {
+          next = learnPlaceFromLaunch(
+            next,
+            {
+              folder: real.paths[0] ?? "",
+              spaceRoot: real.paths[1],
+              handPicked: job.targetOrigin === "hand",
+              pairedMachine: Boolean(job.machine),
+              home: real.home ?? "",
+              tempDirs: real.tempDirs,
+              downloads: real.downloads,
+            },
+            today,
+          ).store;
+        }
+        next = ageLearned(next, today).store;
+        if (may.habits && job.kind) next = recordLaunchPicks(next, habitLaunch(picks, next, today), today).store;
+        return next;
+      },
+      {
+        plainFile: /** @param {string} path */ (path) => plainFileState(path, sleep),
+        today,
+        launch: { startedAt: job.startedAt, realHome: real.home },
+      },
+    );
+  };
+  const told = work()
+    .catch((err) => ({ ok: false, reason: "failed", error: err?.message ?? err }))
+    .then((outcome) => {
+      // A file that is left alone pauses learning, and the card in Settings says so.
+      if (outcome.ok || (outcome.reason !== "failed" && outcome.reason !== "too-large")) return;
+      notify({
+        title: `${DISPLAY_NAME} · Learning`,
+        body: `Launched, but nothing was learned from it: ${sanitizeForNetwork(outcome.error || "the file is full")}`,
+        level: "warning",
+        timeout: 5500,
+      });
+    });
+  return settledWithin(told, LEARN_SAVE_WAIT_MS, sleep);
+}
+
 function wasSingleNewlineInsert(prev, next) {
   if (next.length !== prev.length + 1) return false;
   let i = 0;
@@ -235,6 +410,119 @@ function harnessMark(harnessId, size, t, availableHarnesses, muted = false) {
     .size(size)
     .flex_none()
     .text_color(muted ? t.muted : t.accent);
+}
+
+/**
+ * What is open and asked in the Learning card. Nothing of it is kept when Settings closes.
+ * @typedef {object} CardState
+ * @property {{ kind: "switch", which: "places" | "habits", on: boolean } | { kind: "forget" } | null} ask
+ * @property {string | null} message how the last press ended, when that needs saying
+ * @property {boolean} failed that message is about something that did not work
+ * @property {boolean} busy a press is being carried out
+ * @property {number} places how many place rows are drawn; 0 while the list is folded
+ * @property {number} habits the same for the habit list
+ * @property {number} nevers and for the folders never to use
+ * @property {string | null} openPlace the path of the row that is open
+ * @property {string | null} nicknameProblem
+ * @property {{ name: string, folder: string }[] | null} spaces the checklist of open spaces
+ * @property {Set<string>} ticked the folders ticked in it
+ * @property {Set<string>} missing the places whose folder is gone
+ */
+/** @returns {CardState} */
+const freshCard = () => ({
+  ask: null,
+  message: null,
+  failed: false,
+  busy: false,
+  places: 0,
+  habits: 0,
+  nevers: 0,
+  openPlace: null,
+  nicknameProblem: null,
+  spaces: null,
+  ticked: new Set(),
+  missing: new Set(),
+});
+
+/**
+ * A line of small text that wraps.
+ * @param {any} t the theme
+ * @param {string} line
+ * @param {any} [color]
+ */
+const smallText = (t, line, color = t.dim) => div().w_full().text_size(11).text_color(color).child(line);
+
+/**
+ * @param {any} t the theme
+ * @param {string} id
+ * @param {string} label
+ * @param {(cx: any) => void} onClick
+ */
+function smallButton(t, id, label, onClick) {
+  return h_flex()
+    .id(id)
+    .h(28)
+    .px(10)
+    .flex_none()
+    .items_center()
+    .rounded(6)
+    .border_1()
+    .border_color(t.input)
+    .bg(t.raised)
+    .text_size(12)
+    .font_medium()
+    .text_color(t.foreground)
+    .cursor_pointer()
+    .tab_index(0)
+    .hover(/** @param {any} s */ (s) => s.bg(t.hover))
+    .on_mouse_down("left", stop)
+    .on_click(/** @type {(event: any, cx: any) => void} */ ((_e, cx) => onClick(cx)))
+    .child(label);
+}
+
+/**
+ * One row of a list in the card, clickable as a whole.
+ * @param {any} t the theme
+ * @param {string} id
+ * @param {(cx: any) => void} onClick
+ */
+function listRow(t, id, onClick) {
+  return h_flex()
+    .id(id)
+    .w_full()
+    .h(28)
+    .px(10)
+    .gap(8)
+    .items_center()
+    .rounded(6)
+    .cursor_pointer()
+    .tab_index(0)
+    .hover(/** @param {any} s */ (s) => s.bg(t.hover))
+    .on_mouse_down("left", stop)
+    .on_click(/** @type {(event: any, cx: any) => void} */ ((_e, cx) => onClick(cx)));
+}
+
+/**
+ * The footer's second line.
+ * @param {any} t the theme
+ * @param {string} line
+ * @param {string} tip
+ * @param {(cx: any) => void} onClick
+ */
+function learnNote(t, line, tip, onClick) {
+  return div()
+    .id("zs-learn-note")
+    .w_full()
+    .min_w(0)
+    .truncate()
+    .text_size(11)
+    .text_color(t.accent)
+    .cursor_pointer()
+    .hover(/** @param {any} s */ (s) => s.text_color(t.foreground))
+    .tooltip(tip)
+    .on_mouse_down("left", stop)
+    .on_click(/** @type {(event: any, cx: any) => void} */ ((_e, cx) => onClick(cx)))
+    .child(line);
 }
 
 export default class RouterModalView extends View {
@@ -285,6 +573,30 @@ export default class RouterModalView extends View {
     this.viewMode = "compose"; // "compose" | "settings" | "history"
     this.config = { ...DEFAULT_CONFIG, slots: { ...DEFAULT_CONFIG.slots } };
     this.target = defaultSpaceTarget();
+    // Where the dialog opened; who chose the target since ("start", "auto" or "hand"); and the
+    // target as last drawn, which is the one Enter launches into.
+    this.startTarget = this.target;
+    this.targetOrigin = "start";
+    this.shownTarget = null;
+    this.placeCheck = null;
+    this.placeFailure = null;
+    this.nicknameInput = null;
+
+    // Learning: off until the settings say otherwise and the account's real home is known.
+    this.learning = LEARNING_OFF;
+    this.learned = { ok: true, reason: "absent", store: emptyLearned(), dropped: 0 };
+    this.placeIndex = null;
+    this.realHome = null;
+    this.realFolders = new Map();
+    this.kindCache = null;
+    this.planWithoutHabit = null;
+    this.learnedLoaded = false;
+    // Whether the file itself was looked at, and not only whose account this is.
+    this.learnedSeen = false;
+    // The strip that offers learning: null, "offer", or "declined" once No thanks was pressed.
+    this.learnStrip = null;
+    this.card = freshCard();
+    this.settingsScroll = ScrollHandle.new();
 
     // Cached knownAgents + discovery for instant zero-shift render on open.
     const cacheMap = shared(AGENTS_CACHE_KEY);
@@ -352,7 +664,6 @@ export default class RouterModalView extends View {
     this.jevLoading = false;
     this.jevRaw = null;
     this.jevRawPrompt = "";
-    this.jevRawSpace = "";
     this.jevFallbackReason = null;
     this.routePlan = this.text.trim() ? this.computeLocalPlan() : null;
 
@@ -376,8 +687,10 @@ export default class RouterModalView extends View {
       this.dirty = true;
       this.error = null;
       this.jevFallbackReason = null;
+      if (this.learnStrip === "declined") this.learnStrip = null;
       if (!this.isCheck) {
         this.syncDraft(cx);
+        this.followDraft();
         this.updateRoutePreview(cx);
       }
       cx.notify();
@@ -416,6 +729,7 @@ export default class RouterModalView extends View {
           this.editor.replace("\n");
           this.text = this.editor.value();
           if (!this.isCheck) this.syncDraft(cx);
+          this.followDraft();
           cx.notify();
         }
         return;
@@ -464,6 +778,12 @@ export default class RouterModalView extends View {
         this.refreshInstalledAgents(cx);
         this.updateRoutePreview(cx);
         cx.notify();
+        const otherNotice = Boolean(this.error) || this.signedOutEverywhere() || longTextNotice(this.text) !== null;
+        const inUse =
+          this.dirty || this.attachments.length > 0 || this.viewMode !== "compose" || this.noAgentsInstalled;
+        if (offersLearning(cfg, { platform: win()?.platform, otherNotice, inUse })) this.learnStrip = "offer";
+        cx.notify();
+        await this.loadLearning(cx);
       });
     }
   }
@@ -534,11 +854,12 @@ export default class RouterModalView extends View {
             },
           },
         );
+        const saved = saveLearning(job, res, cx);
         // Raw / Cancel set `cancelled` together with `launched`, so `cancelled` alone tells a
         // takeover apart from our own launch.
         if (this.closed || this.cancelled || res?.cancelled) return;
         this.launched = true;
-        await this.clearMatchingDraftAfterLaunch(job.rawPrompt, cx);
+        await Promise.all([this.clearMatchingDraftAfterLaunch(job.rawPrompt, cx), saved]);
         clearRunnerJob(setShared, shared, this.jobId);
         this.closeSelfOverlay();
       } catch (err) {
@@ -566,8 +887,9 @@ export default class RouterModalView extends View {
     const rawJob = { ...this.job, launchMode: "raw" };
     cx.spawn(async (cx) => {
       try {
-        await executeDispatch(rawJob, () => {}, { sleep: (ms) => cx.sleep(ms) });
-        await this.clearMatchingDraftAfterLaunch(rawJob.rawPrompt, cx);
+        const res = await executeDispatch(rawJob, () => {}, { sleep: (ms) => cx.sleep(ms) });
+        const saved = saveLearning(rawJob, res, cx);
+        await Promise.all([this.clearMatchingDraftAfterLaunch(rawJob.rawPrompt, cx), saved]);
       } catch (err) {
         notify({
           title: `${DISPLAY_NAME} raw launch failed`,
@@ -724,6 +1046,399 @@ export default class RouterModalView extends View {
     });
   }
 
+  // ---- Learning ----
+
+  /**
+   * Reads what was learned. Does nothing, and starts no program, while both switches are off or
+   * the settings hold no yes that could count.
+   * @param {any} cx Herdr's context
+   */
+  async loadLearning(cx) {
+    if (this.isCheck || !yesMayCount(this.config) || (!this.config.learnPlaces && !this.config.learnHabits)) return;
+    await this.readLearning(cx, this.config.learnPlaces ? localFolders(this.startTarget) : []);
+  }
+
+  /**
+   * Finds out whose account this is and, when the yes in the settings is its own, reads the file.
+   * @param {any} cx Herdr's context
+   * @param {string[]} folders their real paths are looked up with the home folder's
+   * @param {boolean} [saidYes] the person is saying yes now, by turning a switch on
+   */
+  async readLearning(cx, folders, saidYes = false) {
+    if (win()?.platform === "windows") return this.applyLearning();
+    /** @param {number} ms */
+    const sleep = (ms) => cx.sleep(ms);
+    const real = await resolveRealPaths(folders, sleep);
+    if (this.closed) return;
+    this.realHome = real?.home ?? null;
+    if (saidYes || checkConsent(this.config.learnStamp, this.realHome).agreed) {
+      this.learned = await loadLearned(/** @param {string} path */ (path) => plainFileState(path, sleep));
+      if (this.closed) return;
+      this.learnedSeen = true;
+    }
+    this.realFolders = new Map(folders.map((folder, at) => [folder, real?.paths[at] ?? folder]));
+    this.learnedLoaded = true;
+    this.applyLearning();
+    this.recomputePlan();
+    cx.notify();
+  }
+
+  /** Works out what counts now from the settings and the store, then follows the draft again. */
+  applyLearning() {
+    this.learning = learningState(this.config, this.realHome, win()?.platform);
+    this.kindCache = null;
+    this.placeIndex = this.learning.places
+      ? indexPlaces(usablePlaces(this.learned.store, dayStamp(Date.now()) ?? ""))
+      : null;
+    this.followDraft();
+  }
+
+  /** Moves the target to the place the draft starts with, or back to where the dialog opened. */
+  followDraft() {
+    if (this.submitting || this.targetOrigin === "hand") return;
+    if (!this.learning.places) {
+      if (this.targetOrigin === "auto") this.setTarget(this.startTarget, "start");
+      return;
+    }
+    const start = this.startTarget;
+    /** @param {string} folder */
+    const real = (folder) => this.realFolders.get(folder) ?? folder ?? null;
+    const { action, place } = decidePlace(this.text, this.placeIndex, { pairedMachine: Boolean(start.machine) });
+    const open = spaces();
+    const moved = targetForPlace(action === "move" ? /** @type {LearnedPlace} */ (place) : null, {
+      already: [start.folder, open.find(/** @param {any} s */ (s) => s.id === start.spaceId)?.folder]
+        .map(real)
+        .filter(Boolean),
+      spaces: open.map(/** @param {any} s */ (s) => ({ ...s, realFolder: real(s.folder) })),
+      places: this.learned.store.places,
+      home: this.realHome,
+    });
+    this.setTarget(moved ?? start, moved ? "auto" : "start");
+  }
+
+  /**
+   * @param {any} target
+   * @param {"start" | "auto" | "hand"} origin who chose it
+   */
+  setTarget(target, origin) {
+    this.target = target;
+    this.targetOrigin = origin;
+  }
+
+  /** The kind of job the draft reads as, from the local reading alone. */
+  currentKind() {
+    const text = this.text.trim();
+    const context = { hasImages: this.hasImages(), attachmentCount: this.attachments.length };
+    const had = this.kindCache;
+    if (had?.text === text && had.hasImages === context.hasImages && had.attachmentCount === context.attachmentCount) {
+      return had.kind;
+    }
+    const kind = jobKind(extractLocalSignals(text, context)).id;
+    this.kindCache = { text, ...context, kind };
+    return kind;
+  }
+
+  /** What routing is told of what was learned; null with Habits off. */
+  learnedNow() {
+    if (!this.learning.habits) return null;
+    return learnedForRouting(this.learning, this.learned.store, this.currentKind(), dayStamp(Date.now()) ?? "");
+  }
+
+  /** What the job carries of learning, frozen at Enter. Nothing at all with both switches off. */
+  learningFields() {
+    const { places, habits } = this.learning;
+    if (!places && !habits) return {};
+    const auto = this.targetOrigin === "auto" ? this.target.auto : null;
+    return {
+      startedAt: Date.now(),
+      ...(places ? { targetOrigin: this.targetOrigin } : {}),
+      ...(auto ? { placeRealPath: auto.path } : {}),
+      ...(auto?.newSpace ? { newSpaceName: auto.label } : {}),
+      ...(habits
+        ? {
+            kind: this.currentKind(),
+            learned: freezeLearned(this.routePlan, this.learnedNow()),
+            pickSources: this.routePlan?.pickSources,
+            habitPicks: this.routePlan?.habitPicks,
+            habitNote: this.routePlan?.habitNote,
+          }
+        : {}),
+    };
+  }
+
+  // ---- Learning: the strip and the card ----
+
+  signedOutEverywhere() {
+    return filterRoutableHarnesses(this.availableHarnesses, this.authMap, { authBypass: this.config.authBypass })
+      .allConfirmedSignedOut;
+  }
+
+  /**
+   * Either button of the strip. It turns nothing on.
+   * @param {boolean} choose "Choose what to learn", not "No thanks"
+   * @param {any} cx Herdr's context
+   */
+  answerStrip(choose, cx) {
+    this.learnStrip = choose ? null : "declined";
+    this.saveLearnSettings({ learnAsked: true }, cx);
+    if (choose) this.openLearningCard(cx);
+    else this.editor.focus();
+  }
+
+  /** @param {any} cx Herdr's context */
+  openLearningCard(cx) {
+    this.openDrawer("settings", cx);
+    // The card is the last but one in Settings; the note about sign-in checks comes and goes.
+    this.settingsScroll.scroll_to_item(this.config.authBypass ? 4 : 3);
+  }
+
+  /**
+   * Opening Settings reads the file again while there is a yes that may count, so that the card
+   * shows it. Before the first yes, and after Forget everything, no program is started and no
+   * file is read.
+   * @param {any} cx Herdr's context
+   */
+  refreshCard(cx) {
+    this.card = freshCard();
+    if (this.isCheck || !yesMayCount(this.config)) return;
+    cx.spawn(async (/** @type {any} */ cx) => this.readLearning(cx, localFolders(this.startTarget)));
+  }
+
+  /**
+   * Shows how a press in the card ended.
+   * @param {string | null} message
+   * @param {any} cx Herdr's context
+   * @param {boolean} [failed]
+   */
+  tellCard(message, cx, failed = message !== null) {
+    this.card.message = message;
+    this.card.failed = failed;
+    cx.notify();
+  }
+
+  /**
+   * Carries out one press in the card at a time; another one meanwhile is dropped.
+   * @param {any} cx Herdr's context
+   * @param {(cx: any) => Promise<void>} work
+   */
+  inCard(cx, work) {
+    if (this.card.busy || this.isCheck) return;
+    const card = this.card;
+    card.busy = true;
+    card.message = null;
+    cx.notify();
+    cx.spawn(async (/** @type {any} */ cx) => {
+      try {
+        await work(cx);
+      } finally {
+        card.busy = false;
+        if (!this.closed) cx.notify();
+      }
+    });
+  }
+
+  /**
+   * Changes the learning settings: here at once, then in the file. A yes that could not be saved
+   * is taken back here too, because nothing is learned without it.
+   * @param {Partial<import("./config-core.js").LearnSettings>} patch
+   * @param {any} cx Herdr's context
+   * @returns {Promise<boolean>}
+   */
+  async saveLearnSettings(patch, cx) {
+    /** @type {import("./config-core.js").Config} */
+    const before = this.config;
+    this.config = { ...before, ...patch };
+    this.applyLearning();
+    this.recomputePlan();
+    cx.notify();
+    if (this.isCheck) return false;
+    const saved = await saveConfig(this.config, { learnPatch: patch });
+    if (this.closed) return saved.ok;
+    if (saved.ok) this.adoptLearnSettings(saved.config);
+    else if (patch.learnPlaces || patch.learnHabits) this.adoptLearnSettings(before);
+    if (!saved.ok) this.tellCard(`Could not save settings: ${saved.error}`, cx);
+    return saved.ok;
+  }
+
+  /** @param {any} from settings as they are in the file: another window may have changed them */
+  adoptLearnSettings(from) {
+    const theirs = Object.entries(from).filter(([key]) => LEARN_KEYS.includes(key));
+    this.config = { ...this.config, ...Object.fromEntries(theirs) };
+    this.applyLearning();
+    this.recomputePlan();
+  }
+
+  /**
+   * One change to what was learned, made in the card.
+   * @param {(store: LearnedStore) => LearnedStore} change
+   * @param {any} cx Herdr's context
+   * @returns {Promise<boolean>}
+   */
+  async changeInCard(change, cx) {
+    const plainFile = /** @param {string} path */ (path) =>
+      plainFileState(path, /** @param {number} ms */ (ms) => cx.sleep(ms));
+    const outcome = await changeLearned(change, { plainFile, today: dayStamp(Date.now()) ?? "" });
+    if (this.closed) return outcome.ok;
+    if (outcome.store) this.learned = { ok: true, reason: "read", store: outcome.store, dropped: 0 };
+    if (!outcome.ok) this.tellCard(learnSaveFailure(outcome), cx);
+    this.applyLearning();
+    this.recomputePlan();
+    return outcome.ok;
+  }
+
+  /**
+   * @param {"places" | "habits"} which
+   * @param {any} cx Herdr's context
+   */
+  toggleLearning(which, cx) {
+    this.inCard(cx, async (cx) => {
+      const on = !this.learning[which];
+      this.card.ask = null;
+      if (on) {
+        await this.readLearning(cx, localFolders(this.startTarget), true);
+        const patch = learnOnPatch(this.config, which, this.realHome);
+        if (!patch) return this.tellCard(LEARN_CARD.noHome, cx);
+        if (!(await this.saveLearnSettings(patch, cx))) return;
+      } else {
+        const now = Date.now();
+        markForgotten(now);
+        if (!(await this.saveLearnSettings(learnOffPatch(which, now), cx))) return;
+      }
+      if (learnSwitchQuestion(which, on, this.learned.store, dayStamp(Date.now()) ?? ""))
+        this.card.ask = { kind: "switch", which, on };
+    });
+  }
+
+  /**
+   * "Forget it" and "Start fresh".
+   * @param {"places" | "habits"} which
+   * @param {any} cx Herdr's context
+   */
+  dropLearned(which, cx) {
+    this.inCard(cx, async (cx) => {
+      if (await this.changeInCard(which === "places" ? forgetPlaces : forgetHabits, cx)) this.card.ask = null;
+    });
+  }
+
+  /** @param {any} cx Herdr's context */
+  forgetEverything(cx) {
+    /** @type {(cx: any) => Promise<void>} */
+    const work = async (cx) => {
+      const now = Date.now();
+      const { learnStamp } = this.config;
+      markForgotten(now);
+      const saved = await this.saveLearnSettings(forgetPatch(now), cx);
+      const removed = await forgetLearned(
+        /** @param {string} path */ (path) => removePlainFile(path, /** @param {number} ms */ (ms) => cx.sleep(ms)),
+      );
+      if (this.closed) return;
+      this.card = { ...freshCard(), busy: true, message: this.card.message, failed: this.card.failed };
+      if (removed.ok) this.learned = { ok: true, reason: "absent", store: emptyLearned(), dropped: 0 };
+      this.applyLearning();
+      this.recomputePlan();
+      if (!removed.ok) {
+        // The file is still there. The stamp says whose it is, so that Settings goes on showing it.
+        if (learnStamp) await this.saveLearnSettings({ learnStamp }, cx);
+        this.tellCard(forgetFailure(removed.reason), cx);
+      } else if (saved) this.tellCard(forgottenText(this.config.learnStart), cx, false);
+      this.card.busy = false;
+    };
+    this.inCard(cx, work);
+  }
+
+  /** The open spaces on this computer that are no ticked place yet. */
+  listOpenSpaces() {
+    const { places, blocked } = this.learned.store;
+    const known = new Set([...places.filter((place) => place.approved).map((place) => place.path), ...blocked]);
+    const rows = new Map();
+    for (const space of spaces()) {
+      const real = this.realFolders.get(space.folder) ?? space.folder;
+      if (!space.machine && real && !known.has(real)) rows.set(real, { name: space.name, folder: space.folder });
+    }
+    this.card.spaces = [...rows.values()];
+    this.card.ticked = new Set();
+  }
+
+  /** @param {any} cx Herdr's context */
+  addTickedSpaces(cx) {
+    this.inCard(cx, async (cx) => {
+      const real = await resolveRealPaths([...this.card.ticked], /** @param {number} ms */ (ms) => cx.sleep(ms));
+      if (this.closed) return;
+      if (!real) return this.tellCard("The folders could not be checked, so none was added. Try again.", cx);
+      const today = dayStamp(Date.now()) ?? "";
+      const added = await this.changeInCard(
+        (store) => real.paths.reduce((had, path) => learnPlaceFromTick(had, path, today).store, store),
+        cx,
+      );
+      if (added) this.card.spaces = null;
+    });
+  }
+
+  /**
+   * Draws `rows` rows of the place list and marks those whose folder is gone.
+   * @param {number} rows
+   * @param {any} cx Herdr's context
+   */
+  unfoldPlaces(rows, cx) {
+    this.card.places = rows;
+    cx.notify();
+    const shown = this.learned.store.places.slice(0, rows).map((place) => place.path);
+    if (shown.length === 0 || this.isCheck) return;
+    const card = this.card;
+    cx.spawn(async (/** @type {any} */ cx) => {
+      const real = await resolveRealPaths(shown, /** @param {number} ms */ (ms) => cx.sleep(ms));
+      if (this.closed || !real) return;
+      card.missing = new Set(shown.filter((path, at) => real.paths[at] !== path));
+      cx.notify();
+    });
+  }
+
+  /**
+   * @param {string} path
+   * @param {any} cx Herdr's context
+   */
+  openPlaceRow(path, cx) {
+    this.card.openPlace = this.card.openPlace === path ? null : path;
+    this.card.nicknameProblem = null;
+    this.nicknameInput?.release?.();
+    this.nicknameInput = InputState.new({ placeholder: "Nickname" });
+    this.nicknameInput.on(
+      "submit",
+      /** @type {(event: any, cx: any) => void} */ ((_e, cx) => this.saveNickname(path, cx)),
+    );
+    cx.notify();
+  }
+
+  /**
+   * @param {string} path
+   * @param {any} cx Herdr's context
+   */
+  saveNickname(path, cx) {
+    const typed = this.nicknameInput.value();
+    this.inCard(cx, async (cx) => {
+      /** @type {string | null} */
+      let why = null;
+      const saved = await this.changeInCard((store) => {
+        const added = addNickname(store, path, typed);
+        why = added.why;
+        return added.store;
+      }, cx);
+      this.card.nicknameProblem = why ? nicknameHelp(why) : null;
+      if (saved && !why) this.nicknameInput.set_value("");
+    });
+  }
+
+  /**
+   * One change to the store from a button in a row.
+   * @param {(store: LearnedStore) => { store: LearnedStore }} rule
+   * @param {any} cx Herdr's context
+   */
+  changeRow(rule, cx) {
+    this.inCard(cx, async (cx) => {
+      await this.changeInCard((store) => rule(store).store, cx);
+    });
+  }
+
   // ---- Draft Sync ----
 
   shareDraft() {
@@ -771,18 +1486,17 @@ export default class RouterModalView extends View {
 
   matchingCachedJev() {
     const trimmed = this.text.trim();
-    if (
-      cloudRoutingOn(this.config, this.jevKeyStatus) &&
-      this.jevRaw &&
-      this.jevRawPrompt === trimmed &&
-      this.jevRawSpace === this.target.spaceName
-    ) {
+    if (cloudRoutingOn(this.config, this.jevKeyStatus) && this.jevRaw && this.jevRawPrompt === trimmed) {
       return this.jevRaw;
     }
     return null;
   }
 
-  computeLocalPlan(degradedReason = null) {
+  /**
+   * @param {string | null} degradedReason
+   * @param {import("./jev-core.js").Learned | null} learned
+   */
+  computeLocalPlan(degradedReason = null, learned = this.learnedNow()) {
     return routeLocally(this.text.trim(), {
       hasImages: this.hasImages(),
       attachmentCount: this.attachments.length,
@@ -793,31 +1507,43 @@ export default class RouterModalView extends View {
       extraModels: this.config.extraModels,
       discoveredModels: this.discoveredModels,
       slots: this.config.slots,
+      learned,
       degradedFromJev: Boolean(degradedReason),
       degradedReason,
     });
   }
 
+  /**
+   * The route for the draft as it is, from Jev's answer when there is one.
+   * @param {import("./jev-core.js").Learned | null} learned
+   */
+  routeWith(learned) {
+    const cached = this.matchingCachedJev();
+    if (!cached) return this.computeLocalPlan(this.jevFallbackReason, learned);
+    return decideRouteFromJev(cached, {
+      overrides: this.currentOverrides(),
+      availableHarnesses: this.availableHarnesses,
+      authMap: this.authMap,
+      authBypass: this.config.authBypass,
+      extraModels: this.config.extraModels,
+      discoveredModels: this.discoveredModels,
+      slots: this.config.slots,
+      ...(learned ? { learned, typed: readTypedSettings(this.text.trim()) } : {}),
+    });
+  }
+
   recomputePlan() {
-    const trimmed = this.text.trim();
-    if (!trimmed) {
+    this.planWithoutHabit = null;
+    if (!this.text.trim()) {
       this.routePlan = null;
       return;
     }
-    const cached = this.matchingCachedJev();
-    if (cached) {
-      this.routePlan = decideRouteFromJev(cached, {
-        overrides: this.currentOverrides(),
-        availableHarnesses: this.availableHarnesses,
-        authMap: this.authMap,
-        authBypass: this.config.authBypass,
-        extraModels: this.config.extraModels,
-        discoveredModels: this.discoveredModels,
-        slots: this.config.slots,
-      });
-      return;
+    const learned = this.learnedNow();
+    this.routePlan = this.routeWith(learned);
+    // For the footer's tooltip: worked out here, once, and not each time the window is drawn.
+    if (Object.keys(this.routePlan.habitPicks ?? {}).length > 0) {
+      this.planWithoutHabit = this.routeWith({ mainAgent: learned?.mainAgent ?? null, habit: {} });
     }
-    this.routePlan = this.computeLocalPlan(this.jevFallbackReason);
   }
 
   updateRoutePreview(cx) {
@@ -873,7 +1599,6 @@ export default class RouterModalView extends View {
         if (seq !== this.jevSeq || this.closed) return;
         this.jevRaw = res;
         this.jevRawPrompt = promptText;
-        this.jevRawSpace = targetSnapshot.spaceName;
         this.jevLoading = false;
         this.jevFallbackReason = null;
         this.recomputePlan();
@@ -903,13 +1628,14 @@ export default class RouterModalView extends View {
 
   selectTarget(nextTarget, cx) {
     const machineChanged = nextTarget.machine !== this.target.machine;
-    this.target = { ...nextTarget };
+    this.setTarget({ ...nextTarget }, "hand");
     this.targetMenuOpen = false;
     this.error = null;
     if (machineChanged) {
       this.refreshInstalledAgents(cx);
     }
-    this.updateRoutePreview(cx);
+    // Where the work opens says nothing about the draft, so Jev is not asked again.
+    this.recomputePlan();
     if (!this.noAgentsInstalled) this.editor.focus();
     cx.notify();
   }
@@ -1014,6 +1740,12 @@ export default class RouterModalView extends View {
     this.launchMode = this.config.defaultLaunchMode;
     this.modelMenuOpen = false;
     this.error = null;
+    if (this.learning.places && this.targetOrigin === "hand") {
+      const machineChanged = this.target.machine !== this.startTarget.machine;
+      this.setTarget(this.startTarget, "start");
+      this.followDraft();
+      if (machineChanged) this.refreshInstalledAgents(cx);
+    }
     this.recomputePlan();
     this.editor.focus();
     cx.notify();
@@ -1068,6 +1800,7 @@ export default class RouterModalView extends View {
     this.modelMenuOpen = false;
     this.expandedSlot = null;
     this.viewMode = tab;
+    if (tab === "settings") this.refreshCard(cx);
     if (tab === "history" && !this.isCheck) {
       this.loadHistoryDrawer(cx);
     }
@@ -1107,8 +1840,10 @@ export default class RouterModalView extends View {
     cx.notify();
     if (!this.isCheck) {
       cx.spawn(async (cx) => {
-        const res = await saveConfig(next);
-        if (!res.ok && !this.closed) {
+        const res = await saveConfig(next, { learnPatch: {} });
+        if (this.closed) return;
+        if (res.ok) this.adoptLearnSettings(res.config);
+        else {
           this.error = `Could not save settings: ${res.error}`;
           cx.notify();
         }
@@ -1191,10 +1926,16 @@ export default class RouterModalView extends View {
       attachments: this.attachments.map((a) => a.path),
       hasImages: this.hasImages(),
       cachedJev,
+      existingTabNames: this.target.createNewSpace ? [] : tabNamesIn(this.target.spaceId),
+      ...this.learningFields(),
     };
   }
 
   submit(cx, { forceRaw = false } = {}) {
+    if (this.learning.places && !this.submitting) {
+      const shown = targetAtEnter(this);
+      if (shown !== this.target) this.setTarget(shown, shown.auto ? "auto" : "start");
+    }
     const decision = decideLaunch(
       {
         text: this.text,
@@ -1219,16 +1960,59 @@ export default class RouterModalView extends View {
       return;
     }
     this.launchJobId = decision.jobId;
-    const trimmed = this.text.trim();
 
     this.jevTimer?.cancel();
     this.draftTimer?.cancel();
     // The launch step decides whether a rewrite is possible and tells the person why not, so the
     // job carries the mode they chose.
     const job = { ...this.buildJob(forceRaw), id: decision.jobId };
+    if (this.targetOrigin === "auto" && !this.submitting) this.checkPlaceThenLaunch(job, cx);
+    else this.launchJob(job, cx);
+  }
+
+  /**
+   * The last check before a launch into a place Auto picked: its folder is there and is still the
+   * folder that was stored. While it runs another press does nothing and Esc takes this one back.
+   * @param {any} job
+   * @param {any} cx Herdr's context
+   */
+  checkPlaceThenLaunch(job, cx) {
+    const { auto } = this.target;
+    const check = { auto };
+    this.placeCheck = check;
+    this.submitting = true;
+    this.rawInFlight = true;
+    this.error = null;
+    this.stageText = PLACE_CHECK_TEXT;
+    cx.notify();
+    cx.spawn(async (/** @type {any} */ cx) => {
+      const found = await confirmPlace(auto.path, /** @param {number} ms */ (ms) => cx.sleep(ms));
+      if (this.closed || this.placeCheck !== check) return;
+      this.stopPlaceCheck();
+      if (found === "there") this.launchJob(job, cx);
+      else {
+        this.placeFailure = placeCheckFailure(auto, found);
+        this.error = this.placeFailure.short;
+      }
+      cx.notify();
+    });
+  }
+
+  stopPlaceCheck() {
+    this.placeCheck = null;
+    this.submitting = false;
+    this.rawInFlight = false;
+    this.stageText = "";
+  }
+
+  /**
+   * @param {any} job
+   * @param {any} cx Herdr's context
+   */
+  launchJob(job, cx) {
     this.rawInFlight = job.launchMode === "raw";
 
-    const gate = shouldTranslatePrompt(trimmed, {
+    const gate = shouldTranslatePrompt(job.rawPrompt, {
       launchMode: job.launchMode,
       cachedJev: job.cachedJev,
       hasImages: job.hasImages,
@@ -1291,7 +2075,7 @@ export default class RouterModalView extends View {
 
     cx.spawn(async (cx) => {
       try {
-        await executeDispatch(
+        const res = await executeDispatch(
           job,
           (stage) => {
             if (!launchStillCurrent(seq, this)) return;
@@ -1301,10 +2085,11 @@ export default class RouterModalView extends View {
           // A launch overtaken by "Launch Raw Now" is told to stop, so it opens no tab of its own.
           { sleep: (ms) => cx.sleep(ms), isCancelled: () => !launchStillCurrent(seq, this) },
         );
+        const saved = saveLearning(job, res, cx);
         if (!launchStillCurrent(seq, this)) return;
         // Waited for, because closing cancels this window's pending file calls: a clear lost
         // that way brings the text just launched back the next time the dialog opens.
-        await this.clearDraft(cx);
+        await Promise.all([this.clearDraft(cx), saved]);
         this.submitting = false;
         this.closeModal();
       } catch (err) {
@@ -1353,7 +2138,7 @@ export default class RouterModalView extends View {
           slots: cfg.slots,
         };
 
-        await executeDispatch(
+        const res = await executeDispatch(
           hydratedJob,
           (stage) => {
             setJobStatus(setShared, {
@@ -1365,6 +2150,7 @@ export default class RouterModalView extends View {
           },
           { sleep: (ms) => cx.sleep(ms) },
         );
+        saveLearning(hydratedJob, res, cx);
         const cur = shared(DRAFT_SHARED_KEY);
         if (!cur || cur.text === req.rawPrompt) {
           setShared(DRAFT_SHARED_KEY, null);
@@ -1407,6 +2193,12 @@ export default class RouterModalView extends View {
       if (this.viewMode !== "compose") {
         this.closeDrawer(cx);
         cx.stop_propagation();
+        return;
+      }
+      if (this.placeCheck) {
+        this.stopPlaceCheck();
+        cx.stop_propagation();
+        cx.notify();
         return;
       }
       if (!this.submitting) {
@@ -2011,6 +2803,7 @@ export default class RouterModalView extends View {
 
     return v_flex()
       .id("zs-settings-scroll")
+      .track_scroll(this.settingsScroll)
       .flex_1()
       .min_h(0)
       .w_full()
@@ -2400,6 +3193,7 @@ export default class RouterModalView extends View {
             : []),
         ]),
       )
+      .child(card("zs-card-learning", LEARN_CARD.title, this.learningRows(t, togglePill)))
       .child(
         card("zs-card-defaults", "Launch Defaults & Safety", [
           h_flex()
@@ -2500,6 +3294,432 @@ export default class RouterModalView extends View {
             ),
         ]),
       );
+  }
+
+  /**
+   * The rows of the Learning card.
+   * @param {any} t the theme
+   * @param {(id: string, on: boolean, label: string, onClick: (event: any, cx: any) => void) => any} togglePill
+   * @returns {any[]}
+   */
+  learningRows(t, togglePill) {
+    const { store } = this.learned;
+    const { card } = this;
+    const { why } = learningState(this.config, this.realHome, win()?.platform);
+    // Until the file was read, a switch that is on is not yet known not to count.
+    const waiting = why === "no-home" && !this.learnedLoaded;
+    const rows = waiting
+      ? []
+      : learnCardNotes({ why, read: this.learned }).map((note) => smallText(t, note, t.foreground));
+    if (why === "windows") return rows;
+    const today = dayStamp(Date.now()) ?? "";
+
+    /**
+     * @param {"places" | "habits"} which
+     * @param {string} label
+     * @param {string} text
+     */
+    const switchRow = (which, label, text) => {
+      const on = this.learning[which];
+      const words = v_flex()
+        .flex_1()
+        .min_w(0)
+        .gap(1)
+        .child(div().text_size(12).font_medium().text_color(t.foreground).child(label))
+        .child(smallText(t, text));
+      if (which === "habits" && !on) words.child(smallText(t, LEARN_CARD.habitsOff, t.muted));
+      return h_flex()
+        .gap(10)
+        .items_center()
+        .justify_between()
+        .child(words)
+        .child(
+          togglePill(`zs-learn-${which}`, on, on ? "On" : "Off", (_e, cx) => this.toggleLearning(which, cx)).tab_index(
+            0,
+          ),
+        );
+    };
+    /**
+     * @param {string} id
+     * @param {string} text
+     * @param {any[]} buttons
+     */
+    const question = (id, text, buttons) =>
+      v_flex()
+        .id(id)
+        .w_full()
+        .p(8)
+        .gap(6)
+        .rounded(6)
+        .bg(t.background)
+        .border_1()
+        .border_color(t.accent)
+        .child(smallText(t, text, t.foreground))
+        .child(h_flex().gap(8).children(buttons));
+    /** @param {(cx: any) => void} [first] */
+    const closeQuestion = (first) => /** @param {any} cx */ (cx) => {
+      first?.(cx);
+      this.card.ask = null;
+      cx.notify();
+    };
+    /** @param {"places" | "habits"} which */
+    const switchQuestion = (which) => {
+      if (card.ask?.kind !== "switch" || card.ask.which !== which) return [];
+      const said = learnSwitchQuestion(which, card.ask.on, store, today);
+      if (!said) return [];
+      return [
+        question(`zs-learn-ask-${which}`, said.text, [
+          smallButton(t, "zs-learn-keep", said.keep, closeQuestion()),
+          smallButton(t, "zs-learn-drop", said.drop, (cx) => this.dropLearned(which, cx)),
+        ]),
+      ];
+    };
+
+    rows.push(switchRow("places", "Places", LEARN_CARD.places), ...switchQuestion("places"));
+    if (this.learning.places) rows.push(...this.spaceChecklist(t));
+    rows.push(switchRow("habits", "Habits", LEARN_CARD.habits), ...switchQuestion("habits"));
+    if (this.learning.habits) rows.push(...this.startQuestion(t));
+
+    if (card.message)
+      rows.push(smallText(t, card.message, card.failed ? t.blocked : t.foreground).id("zs-learn-message"));
+
+    const habits = habitRows(store, today, {
+      agent: (id) => cleanLabel(harnessById(id, this.availableHarnesses).short, 40),
+      model: (id) => cleanLabel(modelById(id, this.config.extraModels, this.discoveredModels)?.short ?? id, 60),
+    });
+    if (store.places.length > 0) rows.push(...this.placeList(t));
+    if (habits.length > 0) rows.push(...this.habitList(t, habits));
+    if (store.blocked.length > 0) rows.push(...this.neverList(t));
+
+    // There is something to remove when the file was found, whatever is in it, or when it was not
+    // looked at because the yes in the settings is another account's or to another wording.
+    const found = this.learnedSeen && this.learned.reason !== "absent";
+    const unseen = this.config.learnStamp && !this.learnedSeen && (this.learnedLoaded || !yesMayCount(this.config));
+    if (card.ask?.kind === "forget") {
+      rows.push(
+        question("zs-learn-ask-forget", forgetQuestion(store, today, this.config.learnStart), [
+          smallButton(t, "zs-learn-forget-yes", LEARN_CARD.forget, (cx) => this.forgetEverything(cx)),
+          smallButton(t, "zs-learn-forget-no", "Cancel", closeQuestion()),
+        ]),
+      );
+    } else if (found || unseen || this.learning.places || this.learning.habits) {
+      rows.push(
+        h_flex().child(
+          smallButton(t, "zs-learn-forget", LEARN_CARD.forget, (cx) => {
+            this.card.ask = { kind: "forget" };
+            cx.notify();
+          }),
+        ),
+      );
+    }
+    return rows;
+  }
+
+  /**
+   * "Add open spaces": a checklist with nothing ticked.
+   * @param {any} t the theme
+   * @returns {any[]}
+   */
+  spaceChecklist(t) {
+    const { card } = this;
+    if (!card.spaces) {
+      const open = smallButton(t, "zs-learn-spaces", LEARN_CARD.addSpaces, (cx) => {
+        this.listOpenSpaces();
+        cx.notify();
+      });
+      return [h_flex().child(open)];
+    }
+    const buttons = [
+      smallButton(t, "zs-learn-spaces-cancel", card.spaces.length > 0 ? "Cancel" : "Close", (cx) => {
+        this.card.spaces = null;
+        cx.notify();
+      }),
+    ];
+    if (card.ticked.size > 0) {
+      const label = `Add ${countOf(card.ticked.size, "place")}`;
+      buttons.unshift(smallButton(t, "zs-learn-spaces-add", label, (cx) => this.addTickedSpaces(cx)));
+    }
+    const lines = card.spaces.map(({ name, folder }, at) => {
+      const ticked = card.ticked.has(folder);
+      const box = h_flex()
+        .size(14)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(3)
+        .border_1()
+        .border_color(ticked ? t.accent : t.input);
+      if (ticked) box.child(svg(modIcon("check")).size(10).text_color(t.accent));
+      return listRow(t, `zs-learn-space-${at}`, (cx) => {
+        if (ticked) card.ticked.delete(folder);
+        else card.ticked.add(folder);
+        cx.notify();
+      })
+        .child(box)
+        .child(div().flex_none().max_w(260).truncate().text_size(12).text_color(t.foreground).child(cleanLabel(name)))
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(11)
+            .text_color(t.dim)
+            .child(`in ${parentLabel(folder, home())}`),
+        );
+    });
+    if (lines.length === 0) lines.push(smallText(t, LEARN_CARD.noSpaces));
+    return [v_flex().gap(2).children(lines), h_flex().gap(8).children(buttons)];
+  }
+
+  /**
+   * "Until it learns my picks, Auto starts from:"
+   * @param {any} t the theme
+   * @returns {any[]}
+   */
+  startQuestion(t) {
+    const pool = filterRoutableHarnesses(this.availableHarnesses, this.authMap, { authBypass: this.config.authBypass });
+    const chosen = this.config.learnStart;
+    const choices = startChoices(pool.hasUsableRoutable ? pool.routable.map((h) => h.id) : [], chosen);
+    if (choices.length === 0) return [];
+    /**
+     * @param {string} id
+     * @param {string} label
+     */
+    const pill = (id, label) => {
+      const button = smallButton(t, `zs-learn-start-${id}`, label, (cx) => {
+        this.saveLearnSettings({ learnStart: id }, cx);
+      });
+      return id === chosen ? button.border_color(t.accent).bg(t.selected) : button.text_color(t.muted);
+    };
+    return [
+      smallText(t, LEARN_CARD.start, t.foreground),
+      h_flex()
+        .flex_wrap()
+        .gap(6)
+        .children([
+          ...choices.map(({ id, usable }) => {
+            const name = cleanLabel(harnessById(id, this.availableHarnesses).label, 40);
+            return pill(id, usable ? name : `${name} (not available)`);
+          }),
+          pill(LEARN_START_BUILTIN, LEARN_CARD.startBuiltin),
+        ]),
+    ];
+  }
+
+  /**
+   * The button that folds a list, or that draws more of it.
+   * @param {any} t the theme
+   * @param {string} id
+   * @param {{ all: string, name: string }} says what is in it, with the number, and what it is called
+   * @param {number} total
+   * @param {number} shown
+   * @param {(rows: number, cx: any) => void} set
+   */
+  foldButtons(t, id, says, total, shown, set) {
+    const label = shown > 0 ? `Hide ${says.name}` : `Show ${says.all}`;
+    const buttons = [smallButton(t, id, label, (cx) => set(shown > 0 ? 0 : LEARN_ROWS, cx))];
+    if (shown > 0 && shown < total) {
+      const more = Math.min(LEARN_ROWS, total - shown);
+      buttons.push(smallButton(t, `${id}-more`, `Show ${more} more`, (cx) => set(shown + LEARN_ROWS, cx)));
+    }
+    return h_flex().gap(8).children(buttons);
+  }
+
+  /**
+   * @param {any} t the theme
+   * @returns {any[]}
+   */
+  placeList(t) {
+    const { store } = this.learned;
+    const { card } = this;
+    const today = dayStamp(Date.now()) ?? "";
+    const known = { places: store.places, home: this.realHome, today, missing: card.missing };
+    const lines = store.places.slice(0, card.places).flatMap((place, at) => {
+      const row = placeRow(place, known);
+      const open = card.openPlace === place.path;
+      const line = listRow(t, `zs-learn-place-${at}`, (cx) => this.openPlaceRow(place.path, cx))
+        .child(div().min_w(0).truncate().text_size(12).text_color(t.foreground).child(row.title))
+        .children(row.marks.map((mark) => div().flex_none().text_size(10.5).text_color(t.working).child(mark)))
+        .child(div().flex_1())
+        .child(svg(modIcon("chevron-down")).size(11).flex_none().text_color(t.dim));
+      return open ? [line, this.placeDetails(t, place, at, row.canTick)] : [line];
+    });
+    const says = { all: countOf(store.places.length, "place"), name: "places" };
+    const fold = this.foldButtons(t, "zs-learn-places-fold", says, store.places.length, card.places, (rows, cx) =>
+      this.unfoldPlaces(rows, cx),
+    );
+    return lines.length > 0 ? [fold, v_flex().gap(2).children(lines)] : [fold];
+  }
+
+  /**
+   * An opened place: its full path, its nicknames, and what can be done with it.
+   * @param {any} t the theme
+   * @param {LearnedPlace} place
+   * @param {number} at its row
+   * @param {boolean} canTick
+   */
+  placeDetails(t, place, at, canTick) {
+    const today = dayStamp(Date.now()) ?? "";
+    const buttons = [
+      smallButton(t, "zs-learn-place-remove", "Remove", (cx) =>
+        this.changeRow((had) => removePlace(had, place.path), cx),
+      ),
+      smallButton(t, "zs-learn-place-never", "Never use", (cx) =>
+        this.inCard(cx, async (cx) => {
+          let full = false;
+          await this.changeInCard((store) => {
+            const done = neverUsePlace(store, place.path);
+            full = done.why === "full";
+            return done.store;
+          }, cx);
+          if (full) this.tellCard(`It keeps at most ${LEARN_LIMITS.maxBlocked} folders you said never to use.`, cx);
+        }),
+      ),
+    ];
+    if (canTick) {
+      buttons.unshift(
+        smallButton(t, "zs-learn-place-tick", "Tick it, Auto may use it", (cx) =>
+          this.changeRow((had) => learnPlaceFromTick(had, place.path, today), cx),
+        ),
+      );
+    }
+    const names = place.nicknames.map((nickname, n) =>
+      smallButton(t, `zs-learn-nickname-${n}`, `${cleanLabel(nickname)} \u00d7`, (cx) =>
+        this.changeRow((had) => removeNickname(had, place.path, nickname), cx),
+      ).tooltip("Remove this nickname"),
+    );
+    const details = v_flex()
+      .id(`zs-learn-place-open-${at}`)
+      .w_full()
+      .px(10)
+      .pb(8)
+      .gap(6)
+      .child(smallText(t, cleanLabel(tilde(place.path))));
+    if (names.length > 0) details.child(h_flex().flex_wrap().gap(6).children(names));
+    if (this.nicknameInput) {
+      details.child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(
+            div()
+              .id("zs-learn-nickname-box")
+              .w(220)
+              .h(28)
+              .px(8)
+              .rounded(6)
+              .border_1()
+              .border_color(t.input)
+              .bg(t.background)
+              .child(Input.new(this.nicknameInput).w_full().h_full().text_size(12).text_color(t.foreground)),
+          )
+          .child(smallButton(t, "zs-learn-nickname-add", "Add nickname", (cx) => this.saveNickname(place.path, cx))),
+      );
+    }
+    if (this.card.nicknameProblem) details.child(smallText(t, this.card.nicknameProblem, t.blocked));
+    return details.child(h_flex().flex_wrap().gap(8).children(buttons));
+  }
+
+  /**
+   * @param {any} t the theme
+   * @param {{ kind: string, active: boolean, text: string }[]} habits
+   * @returns {any[]}
+   */
+  habitList(t, habits) {
+    const { card } = this;
+    const lines = habits.slice(0, card.habits).map((habit, at) =>
+      h_flex()
+        .id(`zs-learn-habit-${at}`)
+        .w_full()
+        .gap(8)
+        .px(10)
+        .py(3)
+        .items_center()
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .text_size(12)
+            .text_color(habit.active ? t.foreground : t.muted)
+            .child(habit.text),
+        )
+        .child(
+          smallButton(t, `zs-learn-habit-remove-${at}`, "Remove", (cx) =>
+            this.changeRow((had) => removeHabit(had, habit.kind), cx),
+          ),
+        ),
+    );
+    const says = { all: habitCountText(habits), name: "habits" };
+    const fold = this.foldButtons(t, "zs-learn-habits-fold", says, habits.length, card.habits, (rows, cx) => {
+      this.card.habits = rows;
+      cx.notify();
+    });
+    return lines.length > 0 ? [fold, v_flex().gap(2).children(lines)] : [fold];
+  }
+
+  /**
+   * The folders never to use, each with the way back.
+   * @param {any} t the theme
+   * @returns {any[]}
+   */
+  neverList(t) {
+    const { blocked } = this.learned.store;
+    const { card } = this;
+    const lines = neverRows(blocked.slice(0, card.nevers), this.realHome).map(({ path, title, parent }, at) =>
+      h_flex()
+        .id(`zs-learn-never-${at}`)
+        .w_full()
+        .gap(8)
+        .px(10)
+        .py(3)
+        .items_center()
+        .child(div().min_w(0).truncate().text_size(12).text_color(t.foreground).child(title))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(parent))
+        .child(
+          smallButton(t, `zs-learn-never-allow-${at}`, LEARN_CARD.allow, (cx) =>
+            this.changeRow((had) => allowPlaceAgain(had, path), cx),
+          ),
+        ),
+    );
+    const says = {
+      all: `${blocked.length} ${blocked.length === 1 ? LEARN_CARD.never : LEARN_CARD.nevers}`,
+      name: LEARN_CARD.nevers,
+    };
+    const fold = this.foldButtons(t, "zs-learn-nevers-fold", says, blocked.length, card.nevers, (rows, cx) => {
+      this.card.nevers = rows;
+      cx.notify();
+    });
+    return lines.length > 0 ? [fold, v_flex().gap(2).children(lines)] : [fold];
+  }
+
+  /**
+   * The strip that offers learning, above the text box. It never takes the keyboard by itself.
+   * @param {any} t the theme
+   */
+  renderLearnStrip(t) {
+    const declined = this.learnStrip === "declined";
+    const strip = h_flex()
+      .id("zs-learn-strip")
+      .flex_none()
+      .px(16)
+      .py(8)
+      .gap(12)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .bg(t.surface)
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .text_size(11.5)
+          .text_color(t.muted)
+          .child(declined ? LEARN_STRIP.declined : LEARN_STRIP.text),
+      );
+    if (declined) return strip;
+    return strip
+      .child(smallButton(t, "zs-learn-choose", LEARN_STRIP.choose, (cx) => this.answerStrip(true, cx)))
+      .child(smallButton(t, "zs-learn-decline", LEARN_STRIP.decline, (cx) => this.answerStrip(false, cx)));
   }
 
   renderHistoryTab(t) {
@@ -2655,14 +3875,21 @@ export default class RouterModalView extends View {
       this.discoveredModels,
     );
     const hasManualRouteLock = this.harness !== "auto" || this.model !== "auto" || this.effort !== "auto";
-    const hasManual = hasManualRouteLock || this.launchMode !== this.config.defaultLaunchMode;
+    const handPlace = this.learning.places && this.targetOrigin === "hand";
+    const hasManual = hasManualRouteLock || handPlace || this.launchMode !== this.config.defaultLaunchMode;
     const canLaunch = hasLaunchableText(this.text) && !this.submitting && !this.noAgentsInstalled;
 
-    const targetLabel = this.target.machine
-      ? `@${this.target.machine}${this.target.spaceName && this.target.spaceName !== `@${this.target.machine}` ? ` · ${this.target.spaceName}` : ""}`
-      : this.target.createNewSpace
-        ? `New: ${this.target.spaceName}`
-        : `${this.target.spaceName} · ${tilde(this.target.folder)}`;
+    const auto = this.targetOrigin === "auto" ? this.target.auto : null;
+    const autoText = auto ? autoTargetText(auto) : null;
+    if (this.viewMode === "compose") this.shownTarget = this.target;
+
+    const targetLabel = autoText
+      ? autoText.name
+      : this.target.machine
+        ? `@${this.target.machine}${this.target.spaceName && this.target.spaceName !== `@${this.target.machine}` ? ` · ${this.target.spaceName}` : ""}`
+        : this.target.createNewSpace
+          ? `New: ${this.target.spaceName}`
+          : `${this.target.spaceName} · ${tilde(this.target.folder)}`;
 
     // Band 1: Fixed 52px Header
     const targetTrigger = h_flex()
@@ -2686,6 +3913,19 @@ export default class RouterModalView extends View {
           .text_color(t.muted),
       )
       .child(div().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(targetLabel))
+      .children(
+        (autoText?.marks ?? []).map((mark, at) =>
+          div()
+            .id(`zs-target-mark-${at}`)
+            .flex_none()
+            .px(4)
+            .rounded(4)
+            .bg(t.selected)
+            .text_size(10)
+            .text_color(t.accent)
+            .child(mark),
+        ),
+      )
       .child(svg(modIcon("chevron-down")).size(11).flex_none().text_color(t.dim));
 
     const header = h_flex()
@@ -3223,9 +4463,14 @@ export default class RouterModalView extends View {
           : "\nNo rewrite needed: it launches as typed."
         : "";
 
-    const statusTooltip = this.routePlan
-      ? `${this.routePlan.rationale}\n${formatRouteDiagnostics(this.routePlan)}${gateNote}`
-      : "Routing runs on this computer unless Jev is on.";
+    const learnLine = this.submitting || this.error ? null : learnFooterLine(this.routePlan, this.kindCache?.kind);
+
+    const statusTooltip =
+      this.error && this.placeFailure?.short === this.error
+        ? this.placeFailure.full
+        : this.routePlan
+          ? `${this.routePlan.rationale}\n${formatRouteDiagnostics(this.routePlan)}${gateNote}`
+          : "Routing runs on this computer unless Jev is on.";
 
     const statusLine = h_flex()
       .id("zs-status")
@@ -3255,66 +4500,47 @@ export default class RouterModalView extends View {
           .child(statusText),
       );
 
-    const footerActions = this.submitting
-      ? h_flex()
-          .flex_none()
-          .gap(8)
-          .items_center()
-          .child(
-            h_flex()
-              .id("zs-launch-raw-now")
-              .h(32)
-              .px(12)
-              .items_center()
-              .rounded(6)
-              .border_1()
-              .border_color(t.input)
-              .bg(t.raised)
-              .text_size(12)
-              .font_medium()
-              .text_color(t.foreground)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .tooltip("Skip the rewrite and launch your text as typed")
-              .on_mouse_down("left", stop)
-              .on_click((_e, cx) => this.submit(cx, { forceRaw: true }))
-              .child("Launch Raw Now"),
-          )
-      : h_flex()
-          .flex_none()
-          .gap(8)
-          .items_center()
-          .child(
-            h_flex()
-              .id("zs-attach")
-              .h(32)
-              .px(9)
-              .gap(5)
-              .items_center()
-              .rounded(6)
-              .border_1()
-              .border_color(t.border)
-              .bg(t.raised)
-              .text_size(12)
-              .text_color(t.muted)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .tooltip("Attach files or screenshots (you can also drag-drop or press Cmd+V / Ctrl+V)")
-              .on_mouse_down("left", stop)
-              .on_click((_e, cx) => this.openFilePicker(cx))
-              .child(svg(modIcon("clip")).size(13).flex_none())
-              .when(this.attachments.length > 0, (el) =>
-                el.child(
-                  div().text_size(11).font_semibold().text_color(t.accent).child(String(this.attachments.length)),
-                ),
-              ),
-          )
-          .when(hasManual, (el) =>
-            el.child(
+    const launchLabel = launchButtonText(auto);
+    const footerActions = this.placeCheck
+      ? smallButton(t, "zs-check-cancel", "Cancel", (cx) => {
+          this.stopPlaceCheck();
+          cx.notify();
+        })
+      : this.submitting
+        ? h_flex()
+            .flex_none()
+            .gap(8)
+            .items_center()
+            .child(
               h_flex()
-                .id("zs-reset")
+                .id("zs-launch-raw-now")
                 .h(32)
-                .px(10)
+                .px(12)
+                .items_center()
+                .rounded(6)
+                .border_1()
+                .border_color(t.input)
+                .bg(t.raised)
+                .text_size(12)
+                .font_medium()
+                .text_color(t.foreground)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .tooltip("Skip the rewrite and launch your text as typed")
+                .on_mouse_down("left", stop)
+                .on_click((_e, cx) => this.submit(cx, { forceRaw: true }))
+                .child("Launch Raw Now"),
+            )
+        : h_flex()
+            .flex_none()
+            .gap(8)
+            .items_center()
+            .child(
+              h_flex()
+                .id("zs-attach")
+                .h(32)
+                .px(9)
+                .gap(5)
                 .items_center()
                 .rounded(6)
                 .border_1()
@@ -3324,58 +4550,87 @@ export default class RouterModalView extends View {
                 .text_color(t.muted)
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .tooltip("Reset agent, model, effort and mode to the defaults")
+                .tooltip("Attach files or screenshots (you can also drag-drop or press Cmd+V / Ctrl+V)")
                 .on_mouse_down("left", stop)
-                .on_click((_e, cx) => this.resetOverrides(cx))
-                .child("Reset"),
-            ),
-          )
-          .child(
-            h_flex()
-              .id("zs-cancel")
-              .w(68)
-              .h(32)
-              .items_center()
-              .justify_center()
-              .rounded(6)
-              .border_1()
-              .border_color(t.input)
-              .bg(t.raised)
-              .text_size(12)
-              .font_medium()
-              .text_color(t.foreground)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .on_mouse_down("left", stop)
-              .on_click(() => this.closeModal())
-              .child("Cancel"),
-          )
-          .child(
-            h_flex()
-              .id("zs-launch")
-              .w(112)
-              .h(32)
-              .gap(6)
-              .items_center()
-              .justify_center()
-              .rounded(6)
-              .border_1()
-              .border_color(t.solid)
-              .bg(t.solid)
-              .text_size(12)
-              .font_semibold()
-              .text_color(t.solid_foreground)
-              .when(!canLaunch, (el) => el.opacity(0.45))
-              .when(canLaunch, (el) =>
-                el
+                .on_click((_e, cx) => this.openFilePicker(cx))
+                .child(svg(modIcon("clip")).size(13).flex_none())
+                .when(this.attachments.length > 0, (el) =>
+                  el.child(
+                    div().text_size(11).font_semibold().text_color(t.accent).child(String(this.attachments.length)),
+                  ),
+                ),
+            )
+            .when(hasManual, (el) =>
+              el.child(
+                h_flex()
+                  .id("zs-reset")
+                  .h(32)
+                  .px(10)
+                  .items_center()
+                  .rounded(6)
+                  .border_1()
+                  .border_color(t.border)
+                  .bg(t.raised)
+                  .text_size(12)
+                  .text_color(t.muted)
                   .cursor_pointer()
-                  .hover((s) => s.opacity(0.88))
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .tooltip("Reset agent, model, effort and mode to the defaults")
                   .on_mouse_down("left", stop)
-                  .on_click((_e, cx) => this.submit(cx)),
-              )
-              .tooltip("Press Enter to launch · Shift+Enter for a new line")
-              .child("Launch  ↵"),
-          );
+                  .on_click((_e, cx) => this.resetOverrides(cx))
+                  .child("Reset"),
+              ),
+            )
+            .child(
+              h_flex()
+                .id("zs-cancel")
+                .w(68)
+                .h(32)
+                .items_center()
+                .justify_center()
+                .rounded(6)
+                .border_1()
+                .border_color(t.input)
+                .bg(t.raised)
+                .text_size(12)
+                .font_medium()
+                .text_color(t.foreground)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .on_mouse_down("left", stop)
+                .on_click(() => this.closeModal())
+                .child("Cancel"),
+            )
+            .child(
+              h_flex()
+                .id("zs-launch")
+                .when(launchLabel === null, /** @param {any} el */ (el) => el.w(112))
+                .when(
+                  launchLabel !== null,
+                  /** @param {any} el */ (el) => el.max_w(LEARN_LIMITS.launchButtonWidth).px(10),
+                )
+                .h(32)
+                .gap(6)
+                .items_center()
+                .justify_center()
+                .rounded(6)
+                .border_1()
+                .border_color(t.solid)
+                .bg(t.solid)
+                .text_size(12)
+                .font_semibold()
+                .text_color(t.solid_foreground)
+                .when(!canLaunch, (el) => el.opacity(0.45))
+                .when(canLaunch, (el) =>
+                  el
+                    .cursor_pointer()
+                    .hover((s) => s.opacity(0.88))
+                    .on_mouse_down("left", stop)
+                    .on_click((_e, cx) => this.submit(cx)),
+                )
+                .tooltip("Press Enter to launch · Shift+Enter for a new line")
+                .child(launchLabel ?? "Launch  ↵"),
+            );
 
     const footer = h_flex()
       .id("zs-footer")
@@ -3387,10 +4642,21 @@ export default class RouterModalView extends View {
       .border_t(1)
       .border_color(t.border)
       .bg(t.popover)
-      .child(statusLine)
+      .child(
+        learnLine === null
+          ? statusLine
+          : v_flex()
+              .id("zs-status-lines")
+              .flex_1()
+              .min_w(0)
+              .child(statusLine)
+              .child(learnNote(t, learnLine, learnFooterTip(this.planWithoutHabit), (cx) => this.openLearningCard(cx))),
+      )
       .child(footerActions);
 
     const longText = longTextNotice(this.text);
+    // Another notice takes the strip's place, for as long as this dialog is open.
+    if (this.learnStrip && (authBanner || longText || this.error)) this.learnStrip = null;
 
     return v_flex()
       .id("zs-root")
@@ -3405,6 +4671,7 @@ export default class RouterModalView extends View {
       })
       .child(header)
       .when(authBanner !== null, (el) => el.child(authBanner))
+      .children(this.learnStrip ? [this.renderLearnStrip(t)] : [])
       .child(editorPane)
       .when(attachmentStrip !== null, (el) => el.child(attachmentStrip))
       .child(controls)

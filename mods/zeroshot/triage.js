@@ -404,6 +404,7 @@ export async function executeDispatch(
         ? " · Sent as typed: no rewrite needed"
         : "";
   const bgNote = focus ? "" : " (background)";
+  const habitNote = plan.habitNote ? ` · ${plan.habitNote}` : "";
   const cutNote = launch.windowsArgvTruncated
     ? " · Cut to fit the Windows command line: the rest of the text was not sent"
     : launch.promptTruncated
@@ -412,7 +413,7 @@ export async function executeDispatch(
 
   notify({
     title: `${DISPLAY_NAME} · ${tabTitle}`,
-    body: `${harnessName} (${launch.model.short}, ${effortStr}) in ${where}${polishNote}${bgNote}${cutNote}`,
+    body: `${harnessName} (${launch.model.short}, ${effortStr}) in ${where}${habitNote}${polishNote}${bgNote}${cutNote}`,
     level: plan.degradedFromJev || cutNote || notRewritten ? "warning" : "success",
     timeout: 5500,
     ...(job.spaceId && !focus ? { action: { name: "space.select", args: { id: job.spaceId } } } : {}),

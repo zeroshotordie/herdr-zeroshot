@@ -3,6 +3,7 @@
 // Pure ES module (zero "herdr" or UI imports).
 
 import { DISPLAY_NAME } from "./brand.js";
+import { cleanLabel } from "./catalog.js";
 
 export const JEV_INTERROGATION_MODEL = "jev-1.16.0";
 export const JEV_INTERROGATION_MIN_VALID_KEYS = 9;
@@ -728,6 +729,44 @@ export function formatTabTitle(cleanTitle, mode) {
   if (mode === "team_lead") return `Lead: ${base}`;
   if (mode === "orchestrator") return `Orch: ${base}`;
   return base;
+}
+
+// Two tabs with one name in one space cannot be told apart. The title's own length limit, and how
+// many open tabs are compared: a space with more than that is not one a person reads by name.
+const TAB_TITLE_MAX = 48;
+const TAB_NAMES_COMPARED = 200;
+
+/**
+ * The tab title for a launch, told apart from the tabs already open where it will open: when it
+ * equals one of them, ignoring case, " (2)" is added, then " (3)" and so on. The title is
+ * shortened first, so title and number together stay inside the title's limit. With no open tab
+ * of that name this is formatTabTitle() and nothing more.
+ * @param {string | null | undefined} cleanTitle
+ * @param {string} [mode] "single", "orchestrator" or "team_lead"
+ * @param {unknown} [existingTabNames] the names of the tabs open in the target space; anything
+ *   that is not a list of texts counts as none
+ * @returns {string}
+ */
+export function uniqueTabTitle(cleanTitle, mode, existingTabNames) {
+  const title = formatTabTitle(cleanTitle, mode);
+  if (!Array.isArray(existingTabNames) || existingTabNames.length === 0) return title;
+  // Compared as the launch step will show them: it cleans a title before it names the tab.
+  const taken = new Set();
+  for (const name of existingTabNames.slice(0, TAB_NAMES_COMPARED)) {
+    if (typeof name === "string") taken.add(cleanLabel(name).toLowerCase());
+  }
+  /** @param {string} candidate */
+  const isFree = (candidate) => !taken.has(cleanLabel(candidate).toLowerCase());
+  if (isFree(title)) return title;
+
+  const base = cleanLabel(String(cleanTitle || DISPLAY_NAME), TAB_TITLE_MAX) || DISPLAY_NAME;
+  // One more number than there are names always leaves one free.
+  for (let n = 2; n <= taken.size + 2; n++) {
+    const suffix = ` (${n})`;
+    const numbered = formatTabTitle(`${cleanLabel(base, TAB_TITLE_MAX - suffix.length)}${suffix}`, mode);
+    if (isFree(numbered)) return numbered;
+  }
+  return title;
 }
 
 // ---- Secret Scrubber & Home-Path Collapser (outbound payloads, traces, notices, errors) ----

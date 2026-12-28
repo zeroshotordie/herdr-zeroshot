@@ -88,6 +88,9 @@
     "toLocaleUpperCase": "ignores the locale: use toUpperCase",
     "toLocaleLowerCase": "ignores the locale: use toLowerCase"
   },
+  "sameAsNode": {
+    "normalize": "text.normalize(\"NFC\") composes as in Node: the keys of place names (nameKey in learn-core.js) call it with no fallback"
+  },
   "unsupportedRegex": {
     "vFlag": "the v flag is a syntax error: use the u flag",
     "inlineModifiers": "groups like (?i:x) are a syntax error: put the flag on the whole pattern",

@@ -272,6 +272,111 @@
       "find": "pickedHarness:\n      modelById(overrides.overrideModel, extraModels, discoveredModels)?.harness ?? overrides.overrideHarness,",
       "replace": "pickedHarness: overrides.overrideHarness,",
       "what": "a picked model does not count as picking its agent for the rewrite"
+    },
+    {
+      "id": "LP01",
+      "file": "rewrite-pipeline.js",
+      "find": "prePlan: sentPrePlan,",
+      "replace": "prePlan,",
+      "what": "the mode guess sent with the rewrite follows a habit (W1)"
+    },
+    {
+      "id": "LP02",
+      "file": "rewrite-pipeline.js",
+      "find": "const req = buildInterrogationPayload(rawPrompt, normDraft, sentPrePlan || { mode: \"single\" });",
+      "replace": "const req = buildInterrogationPayload(rawPrompt, normDraft, prePlan || { mode: \"single\" });",
+      "what": "the mode sent to Jev's review follows a habit (W1)"
+    },
+    {
+      "id": "LP03",
+      "file": "rewrite-pipeline.js",
+      "find": "? buildRevisionUserPayload(rawPrompt, normDraft, findings, sentPrePlan || { mode: \"single\" })",
+      "replace": "? buildRevisionUserPayload(rawPrompt, normDraft, findings, prePlan || { mode: \"single\" })",
+      "what": "the mode sent with a revision follows a habit (W1)"
+    },
+    {
+      "id": "LP04",
+      "file": "rewrite-pipeline.js",
+      "find": "sentPrePlan = routeOpts === sentOpts ? prePlan : routeAgain(sentOpts);",
+      "replace": "sentPrePlan = prePlan;",
+      "what": "the first mode guess is worked out with what was learned (W1)"
+    },
+    {
+      "id": "LP05",
+      "file": "rewrite-pipeline.js",
+      "find": "? { ...sentOpts, learned: learnedAtEnter, typed: readTypedSettings(rawPrompt) }",
+      "replace": "? { ...sentOpts, learned: learnedAtEnter }",
+      "what": "with Jev on, the typed setting words are not read: a typed model word leaves the model habit on (W3)"
+    },
+    {
+      "id": "LP06",
+      "file": "rewrite-pipeline.js",
+      "find": "if (routeOpts.learned && !routeOpts.learned.frozen) {",
+      "replace": "if (routeOpts.learned && routeOpts.learned.frozen) {",
+      "what": "a job that arrives unfrozen is never frozen: Jev moves a habit's pick (W2)"
+    },
+    {
+      "id": "LP07",
+      "file": "rewrite-pipeline.js",
+      "find": "const shown = jevResult\n      ? decideRouteFromJev(jevResult, routeOpts)",
+      "replace": "const shown = !jevResult\n      ? decideRouteFromJev(jevResult, routeOpts)",
+      "what": "the freeze is made on the wrong route: not the one the dialog had on screen"
+    },
+    {
+      "id": "LP08",
+      "file": "rewrite-pipeline.js",
+      "find": "const other = pool.routable.find((h) => h.id !== mainAgent);",
+      "replace": "const other = pool.routable.find((h) => h.id !== mainAgent && h.id !== \"opencode\");",
+      "what": "one agent is passed over as reviewer in the start's line-up"
+    },
+    {
+      "id": "LP09",
+      "file": "rewrite-pipeline.js",
+      "find": "resolveSlotModelForHarness(slotId, mainAgent, { slots, extraModels, discoveredModels }),",
+      "replace": "resolveSlotModelForHarness(\"deep\", mainAgent, { slots, extraModels, discoveredModels }),",
+      "what": "every helper in the start's line-up gets the deep model"
+    },
+    {
+      "id": "LP10",
+      "file": "rewrite-pipeline.js",
+      "find": "if (mainAgent && pool.hasUsableRoutable && pool.routable.some((h) => h.id === mainAgent)) {",
+      "replace": "if (mainAgent && pool.hasUsableRoutable && harnesses.some((h) => h.id === mainAgent)) {",
+      "what": "a signed-out start still fills the line-up"
+    },
+    {
+      "id": "LP11",
+      "file": "rewrite-pipeline.js",
+      "find": "const plan = await runRouting(\"\", \"routing\", \"Routing with Jev…\");\n    const cleanTitle = deriveFallbackTitle(rawPrompt);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);",
+      "replace": "const plan = await runRouting(\"\", \"routing\", \"Routing with Jev…\");\n    const cleanTitle = deriveFallbackTitle(rawPrompt);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, null);",
+      "what": "a launch sent as typed repeats the name of an open tab"
+    },
+    {
+      "id": "LP12",
+      "file": "rewrite-pipeline.js",
+      "find": "const plan = prePlan || (await runRouting(\"\", \"routing\", \"Routing…\"));\n    const cleanTitle = deriveFallbackTitle(rawPrompt);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);",
+      "replace": "const plan = prePlan || (await runRouting(\"\", \"routing\", \"Routing…\"));\n    const cleanTitle = deriveFallbackTitle(rawPrompt);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, null);",
+      "what": "a launch that needed no rewrite repeats the name of an open tab"
+    },
+    {
+      "id": "LP13",
+      "file": "rewrite-pipeline.js",
+      "find": "const tabTitle = uniqueTabTitle(cleanTitle, finalPlan.mode, job?.existingTabNames);",
+      "replace": "const tabTitle = uniqueTabTitle(cleanTitle, finalPlan.mode, null);",
+      "what": "a rewritten launch repeats the name of an open tab"
+    },
+    {
+      "id": "LP14",
+      "file": "rewrite-pipeline.js",
+      "find": "const orchestration = buildOrchestrationContext(finalPlan, job, routeOpts);",
+      "replace": "const orchestration = buildOrchestrationContext(finalPlan, job, sentOpts);",
+      "what": "a rewritten team-lead launch ignores the agent Auto starts from in its line-up"
+    },
+    {
+      "id": "LP15",
+      "file": "rewrite-pipeline.js",
+      "find": "const mainAgent = normalizeLearned(learned)?.mainAgent ?? null;",
+      "replace": "const mainAgent = normalizeLearned(learned)?.habit?.harness ?? null;",
+      "what": "the line-up follows the usual agent, not the agent Auto starts from"
     }
   ]
 }

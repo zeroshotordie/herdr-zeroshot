@@ -39,6 +39,27 @@ const router = (name, spec) => ({
   ...spec,
 });
 
+// The place matcher reads a draft on every change to it, against as many places as the learned
+// file may hold.
+const places = (name, spec) => ({
+  name: `the place matcher on ${name}`,
+  by: "places",
+  length: 64 * KB,
+  within: BUDGET_MS,
+  ...spec,
+});
+const PLACE_COUNT = 300;
+const LONG_NAME = "very-long-folder-name-".repeat(10);
+
+/** As many made-up places as the file holds: plain names, nicknames, accents, one long name in ten. */
+export function manyPlaces() {
+  return Array.from({ length: PLACE_COUNT }, (_, k) => ({
+    path: `/made-up-home/work/${k % 10 === 9 ? LONG_NAME : "place"}-${k}`,
+    name: `${k % 10 === 9 ? LONG_NAME : k % 3 === 0 ? "caf\u00e9" : "place"}-${k}`,
+    nicknames: k % 4 === 0 ? [`the shop ${k}`, `nickname number ${k}`] : [],
+  })).concat([{ path: "/made-up-home/work/kestrel", name: "kestrel", nicknames: ["the nest"] }]);
+}
+
 export const TIMED = [
   // Ordinary prose: at the scrubber's own limit, and at the most the mod hands to anything.
   scrubber("16 KB of ordinary prose", PROSE, 16),
@@ -73,6 +94,46 @@ export const TIMED = [
   router("64 KB of Japanese prose", { unit: "決済サービス全体をマイクロサービスに分割し、" }),
   router("64 KB of keywords", { unit: "fix typo architecture in parallel team lead refactor api frontend tests " }),
   router("1 MB of blank lines between two words", { before: "go ", unit: "\n", length: KB * KB, after: " now" }),
+
+  // The place matcher steps through 8 KB of a draft at most to find a place. Prose with no boundary in it is read
+  // furthest; then the drafts built to make it work hardest, each with 300 places to match
+  // against; then far more text than it reads.
+  places("8 KB of ordinary prose", { unit: PROSE, length: 8 * KB }),
+  places("8 KB of one name with a cue, over and over", { unit: "in the kestrel repo ", length: 8 * KB }),
+  places("8 KB of nicknames of three words", { unit: "the shop 4 the shop 8 nickname number 12 ", length: 8 * KB }),
+  places("8 KB of names with accents", { unit: "in caf\u00e9-3 cafe\u0301-6 \u0130\u0131 ", length: 8 * KB }),
+  places("8 KB of words of forty characters", { unit: `${"a".repeat(40)} `, length: 8 * KB }),
+  places("8 KB of spaces between two words", {
+    before: "in ",
+    unit: " \t\u00a0\u3000",
+    length: 8 * KB - 16,
+    after: " kestrel",
+  }),
+  places("8 KB of dashes and colons that end nothing", { unit: "a:b\u2014c::d - ", length: 8 * KB }),
+  places("64 KB of one word", { unit: "a" }),
+  places("64 KB of ordinary prose", { unit: PROSE }),
+  places("1 MB of ordinary prose on one line", { unit: PROSE, length: KB * KB }),
+  // A draft that leads with a place is read whole for a second one, up to the 64 KB an agent can be
+  // sent: prose, then words that all start like a name and are none, each a different one, then a
+  // common word again and again.
+  places("64 KB of ordinary prose after a leading place", { before: "in kestrel, ", unit: PROSE }),
+  places("64 KB of different words that start like a name, after a leading place", {
+    before: "kestrel: ",
+    unit: Array.from({ length: 6000 }, (_, k) => `place${k}x`).join(" "),
+  }),
+  places("64 KB of words with accents after a leading place", {
+    before: "kestrel: ",
+    unit: Array.from({ length: 6000 }, (_, k) => `caf\u00e9${k}x`).join(" "),
+  }),
+  places("64 KB of short words after a leading place", { before: "kestrel - ", unit: "pl ca th ni " }),
+  places("64 KB of Japanese prose after a leading place", {
+    before: "kestrel: ",
+    unit: "決済サービス全体をマイクロサービスに分割し、",
+  }),
+  places("64 KB of names that are common words after a leading place", { before: "kestrel: ", unit: "docs web " }),
+  places("1 MB of ordinary prose after a leading place", { before: "in kestrel, ", unit: PROSE, length: KB * KB }),
+  // Working out the keys of 300 places, which happens once when the places load.
+  { name: "the keys of 300 places", by: "placeKeys", unit: "x", length: 1, within: BUDGET_MS },
 ];
 
 export const build = ({ before = "", unit, length, after = "" }) =>
@@ -85,7 +146,22 @@ function fingerprint(text) {
   return [text.length, hash];
 }
 
+/** @type {ReturnType<typeof manyPlaces> | null} */
+let placeList = null;
+function samePlaces() {
+  placeList ??= manyPlaces();
+  return placeList;
+}
 const WORK = {
+  // The same list every time: the matcher keeps the keys of a list it has seen.
+  places: {
+    run: (mods, text) => mods.decidePlace(text, samePlaces(), {}),
+    answer: ({ action, place, reason }) => [action, place ? place.name : null, reason],
+  },
+  placeKeys: {
+    run: (mods) => mods.indexPlaces(manyPlaces()),
+    answer: (index) => [index.places.length, index.byKey.size],
+  },
   scrubber: { run: (mods, text) => mods.sanitizeForNetwork(text), answer: fingerprint },
   router: {
     run: (mods, text) => mods.routeLocally(text),

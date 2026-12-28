@@ -314,6 +314,230 @@
       "find": "cached.checkedAt > 0 && isFresh(cached.checkedAt, now, AUTH_TTL_MS);",
       "replace": "cached.checkedAt > 0 && Math.abs(now - cached.checkedAt) < AUTH_TTL_MS;",
       "what": "a sign-in answer dated a little in the future is trusted"
+    },
+    {
+      "id": "LR01",
+      "file": "jev-core.js",
+      "find": "  if (!isPlainObject(raw)) return null;\n  const given =",
+      "replace": "  if (raw == null) return null;\n  const given =",
+      "what": "anything passed as learned counts as learned: a text or a number changes the plan's keys (W7)"
+    },
+    {
+      "id": "LR02",
+      "file": "jev-core.js",
+      "find": "return id !== \"auto\" && SAFE_AGENT_ID_RE.test(id) ? id : null;",
+      "replace": "return id !== \"auto\" ? id : null;",
+      "what": "an agent id shaped like a flag or a path is taken from the learned value"
+    },
+    {
+      "id": "LR03",
+      "file": "jev-core.js",
+      "find": "return id !== \"auto\" && !id.includes(\"..\") && SAFE_MODEL_ID_RE.test(id) ? id : null;",
+      "replace": "return id !== \"auto\" ? id : null;",
+      "what": "a model id shaped like a flag or a path is taken from the learned value"
+    },
+    {
+      "id": "LR04",
+      "file": "jev-core.js",
+      "find": "if (agentId && modelId && models.size < MODEL_HABITS_MAX) models.set(agentId, modelId);",
+      "replace": "if (agentId && modelId) models.set(agentId, modelId);",
+      "what": "any number of model habits is read from the learned value"
+    },
+    {
+      "id": "LR05",
+      "file": "jev-core.js",
+      "find": "const frozen = given.frozen === true;",
+      "replace": "const frozen = false;",
+      "what": "frozen at Enter is ignored: Jev and the rewrite move a habit's pick (W2)"
+    },
+    {
+      "id": "LR06",
+      "file": "jev-core.js",
+      "find": "!heldAgent && !promptExplicitAgent && !typedHere.harness",
+      "replace": "!heldAgent && !promptExplicitAgent",
+      "what": "a typed agent word that cannot be honoured no longer switches the habit and the start off (W3)"
+    },
+    {
+      "id": "LR07",
+      "file": "jev-core.js",
+      "find": "} else if (heldAgent) {",
+      "replace": "} else if (heldAgent && !promptExplicitAgent) {",
+      "what": "after Enter, an agent Jev reads in the text moves the agent a habit chose (W2)"
+    },
+    {
+      "id": "LR08",
+      "file": "jev-core.js",
+      "find": "pickSources.harness = usual.harness === heldAgent ? \"habit\" : (usual.agentSource ?? \"habit\");",
+      "replace": "pickSources.harness = \"habit\";",
+      "what": "an agent held beside a model habit is reported as a habit's pick"
+    },
+    {
+      "id": "LR09",
+      "file": "jev-core.js",
+      "find": "else startAgent = usual.mainAgent;",
+      "replace": "else startAgent = null;",
+      "what": "the agent Auto starts from is never used"
+    },
+    {
+      "id": "LR10",
+      "file": "jev-core.js",
+      "find": "!installedIds.includes(id) ? \"missing\" : signedOutIds.includes(id) ? \"signed_out\" : null;",
+      "replace": "!installedIds.includes(id) ? \"missing\" : null;",
+      "what": "a signed-out agent is chosen by a habit or as the start"
+    },
+    {
+      "id": "LR11",
+      "file": "jev-core.js",
+      "find": "if (usual && !whyUnusable(chosenHarness)) {",
+      "replace": "if (usual) {",
+      "what": "a signed-out agent picked by hand gets the habit's model and effort"
+    },
+    {
+      "id": "LR12",
+      "file": "jev-core.js",
+      "find": "if (!offered || offered.harness !== chosenHarness) {",
+      "replace": "if (!offered) {",
+      "what": "a usual model filed under the wrong agent launches that other agent"
+    },
+    {
+      "id": "LR13",
+      "file": "jev-core.js",
+      "find": "if (usualModelId && (usual.frozen || !typedHere.model)) {",
+      "replace": "if (usualModelId) {",
+      "what": "with Jev on, a typed model word no longer switches the model habit off (W3)"
+    },
+    {
+      "id": "LR14",
+      "file": "jev-core.js",
+      "find": "usual.frozen ||\n        !pickModelForHarness(chosenHarness, asLaunched(executionMode), signals, {",
+      "replace": "true ||\n        !pickModelForHarness(chosenHarness, asLaunched(executionMode), signals, {",
+      "what": "a model habit outranks the person's own model pin"
+    },
+    {
+      "id": "LR15",
+      "file": "jev-core.js",
+      "find": "if (usual.effort && (usual.frozen || !typedHere.effort)) usualEffort = usual.effort;",
+      "replace": "if (usual.effort) usualEffort = usual.effort;",
+      "what": "with Jev on, a typed effort word no longer switches the effort habit off (W3)"
+    },
+    {
+      "id": "LR16",
+      "file": "jev-core.js",
+      "find": "if (usualModel && usualModel.tier === \"orchestrator\" && executionMode === \"single\") {",
+      "replace": "if (usualModel && usualModel.tier === \"orchestrator\" && executionMode === \"team_lead\") {",
+      "what": "a usual planning model launches one task without plan-then-build, unlike the same pick by hand"
+    },
+    {
+      "id": "LR17",
+      "file": "jev-core.js",
+      "find": "} else if (usualEffort && usual.frozen) {",
+      "replace": "} else if (usualEffort && !usual) {",
+      "what": "after Enter, an effort Jev reads in the text moves the usual effort (W2)"
+    },
+    {
+      "id": "LR18",
+      "file": "jev-core.js",
+      "find": "// The usual effort, lowered to the nearest one the model takes.\n    chosenEffort = clampEffortForModel(chosenModel, usualEffort);",
+      "replace": "// The usual effort, lowered to the nearest one the model takes.\n    chosenEffort = usualEffort;",
+      "what": "an effort habit is not lowered to what the model takes"
+    },
+    {
+      "id": "LR19",
+      "file": "jev-core.js",
+      "find": "if (!usual) return plan;",
+      "replace": "if (!pickSources) return plan;",
+      "what": "a plan with nothing learned gains the report keys (W7)"
+    },
+    {
+      "id": "LR20",
+      "file": "jev-core.js",
+      "find": "if (agent && sources?.harness === \"habit\") habit.harness = agent;",
+      "replace": "if (agent) habit.harness = agent;",
+      "what": "at Enter every agent is frozen as if a habit had chosen it"
+    },
+    {
+      "id": "LR21",
+      "file": "jev-core.js",
+      "find": "if (agent && (habit.harness || habit.models || habit.effort)) {",
+      "replace": "if (agent) {",
+      "what": "an agent is held from Enter on with nothing a habit chose beside it"
+    },
+    {
+      "id": "LR22",
+      "file": "jev-core.js",
+      "find": "if (tier !== \"local\") return { harness: null, model: null, effort: null };",
+      "replace": "if (tier === \"never\") return { harness: null, model: null, effort: null };",
+      "what": "Jev's best guess at an agent is taken for a typed word, and switches the habit off"
+    },
+    {
+      "id": "LR23",
+      "file": "jev-core.js",
+      "find": "habitNote: usualNames.length > 0 ? `your usual ${usualNames.join(\", \")}` : \"\",",
+      "replace": "habitNote: \"\",",
+      "what": "footer and toast no longer say that a habit chose"
+    },
+    {
+      "id": "LR24",
+      "file": "jev-core.js",
+      "find": "unavailableNote: unavailable.join(\" · \"),",
+      "replace": "unavailableNote: \"\",",
+      "what": "a habit that cannot be used is skipped without a word"
+    },
+    {
+      "id": "LR25",
+      "file": "jev-core.js",
+      "find": "if (sources?.effort === \"habit\" && EFFORT_ORDER.includes(String(plan?.effort))) habit.effort = String(plan?.effort);",
+      "replace": "if (EFFORT_ORDER.includes(String(plan?.effort))) habit.effort = String(plan?.effort);",
+      "what": "at Enter every effort is frozen as if a habit had chosen it"
+    },
+    {
+      "id": "LR26",
+      "file": "router-local.js",
+      "find": "    learned,\n  });",
+      "replace": "  });",
+      "what": "the local router drops what was learned"
+    },
+    {
+      "id": "LR27",
+      "file": "router-local.js",
+      "find": "return { harness: typed.requestedAgent, model: typed.requestedModel, effort: typed.requestedEffort };",
+      "replace": "return { harness: typed.requestedAgent, model: null, effort: typed.requestedEffort };",
+      "what": "the typed model word is not handed to the routing table"
+    },
+    {
+      "id": "LT01",
+      "file": "rewrite-core.js",
+      "find": "if (typeof name === \"string\") taken.add(cleanLabel(name).toLowerCase());",
+      "replace": "if (typeof name === \"string\") taken.add(cleanLabel(name));",
+      "what": "an open tab whose name differs only in case is not seen"
+    },
+    {
+      "id": "LT02",
+      "file": "rewrite-core.js",
+      "find": "const numbered = formatTabTitle(`${cleanLabel(base, TAB_TITLE_MAX - suffix.length)}${suffix}`, mode);",
+      "replace": "const numbered = formatTabTitle(`${cleanLabel(base, TAB_TITLE_MAX)}${suffix}`, mode);",
+      "what": "a long title is not shortened before its number, which is then cut off"
+    },
+    {
+      "id": "LT03",
+      "file": "rewrite-core.js",
+      "find": "for (let n = 2; n <= taken.size + 2; n++) {",
+      "replace": "for (let n = 1; n <= taken.size + 2; n++) {",
+      "what": "the second tab of a name is numbered (1)"
+    },
+    {
+      "id": "LT04",
+      "file": "rewrite-core.js",
+      "find": "if (isFree(title)) return title;",
+      "replace": "if (taken.size === 0) return title;",
+      "what": "a title is numbered whenever any tab is open, taken or not"
+    },
+    {
+      "id": "LT05",
+      "file": "rewrite-core.js",
+      "find": "const TAB_NAMES_COMPARED = 200;",
+      "replace": "const TAB_NAMES_COMPARED = 2000;",
+      "what": "more than 200 open tab names are compared"
     }
   ],
   "equivalent": [

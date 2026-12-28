@@ -11,9 +11,12 @@ export const RULE_MODULES = [
   "submit-core.js",
   "time-core.js",
   "settings-core.js",
+  "learn-core.js",
+  "place-core.js",
 ];
 
 const MODES = ["single", "orchestrator", "team_lead"];
+const PICK_SOURCES = ["hand", "typed", "pin", "habit", "start", "builtin"];
 const TITLE_LIMIT = 48;
 
 function expect(ok, message) {
@@ -52,6 +55,55 @@ function press(mods, text) {
   return mods.decideLaunch({ text }, {}, () => "job-1");
 }
 
+// Made-up places for the place matcher: plain names, one with a nickname, two that differ by a
+// tail, an everyday word, a name with an accent, and names Herdr's engine refuses as keys of {}.
+const WORK = "/made-up-home/work";
+const PLACES = [
+  { path: `${WORK}/harbor`, name: "harbor", nicknames: [] },
+  { path: `${WORK}/kestrel`, name: "kestrel", nicknames: [] },
+  { path: `${WORK}/marigold`, name: "marigold", nicknames: ["the shop"] },
+  { path: `${WORK}/pebble`, name: "pebble", nicknames: [] },
+  { path: `${WORK}/pebble-v2`, name: "pebble-v2", nicknames: [] },
+  { path: `${WORK}/docs`, name: "docs", nicknames: [] },
+  { path: `${WORK}/caf\u00e9`, name: "caf\u00e9", nicknames: [] },
+  { path: `${WORK}/constructor`, name: "constructor", nicknames: [] },
+  { path: `${WORK}/toString`, name: "toString", nicknames: ["valueOf"] },
+];
+const DAY = "2026-12-27";
+
+function placeAnswer(mods, text) {
+  const { action, place, reason } = mods.decidePlace(text, PLACES, { current: PLACES[0].path });
+  return { action, place: place ? place.name : null, reason };
+}
+
+// A learned file with the text in every place a file can carry text, as a key too.
+function learnedFile(text) {
+  return JSON.stringify({
+    version: 1,
+    written: text,
+    [text]: text,
+    places: [
+      { path: text, name: text, nicknames: [text], approved: true, needsTick: false, used: text },
+      {
+        path: `${WORK}/${text}`,
+        name: text,
+        nicknames: [text, "the shop"],
+        approved: text,
+        used: "2026-12",
+        agedOn: text,
+      },
+      { path: `${WORK}/kestrel`, name: text, nicknames: [text.slice(0, 40)], used: "2026-11", [text]: text },
+    ],
+    blocked: [text, `${WORK}/${text}/never`],
+    habits: [
+      { kind: text, part: text, agent: text, trying: text, run: text, counted: text, active: text, confirmed: text },
+      { kind: "fixing/large", part: "agent", trying: text, run: 2, counted: DAY, active: text, confirmed: DAY },
+      { kind: "tests/small", part: "model", agent: text, trying: "opus", run: 1, counted: DAY },
+      { kind: "tests/small", part: "effort", trying: "high", run: 1, counted: DAY, against: text, [text]: text },
+    ],
+  });
+}
+
 function leaves(value) {
   if (typeof value === "string") return [value];
   return value && typeof value === "object" ? Object.values(value).flatMap(leaves) : [];
@@ -73,6 +125,24 @@ export const RULES = {
     const { needsTranslation, p } = gate(mods, text);
     expect(typeof needsTranslation === "boolean", `needsTranslation is ${typeof needsTranslation}`);
     expect(p >= 0 && p <= 1, `p out of range: ${p}`);
+  },
+
+  "any text gets a usable decision with habits and a starting agent too": (mods, text) => {
+    const learned = { mainAgent: "codex", habit: { harness: "claude", models: { claude: "haiku" }, effort: "max" } };
+    const { mode, pickSources } = mods.routeLocally(text, { learned });
+    expect(MODES.includes(mode), `unknown mode ${mode}`);
+    for (const part of ["harness", "model", "effort"]) {
+      expect(PICK_SOURCES.includes(pickSources[part]), `unknown source ${pickSources[part]} for ${part}`);
+    }
+  },
+
+  "a tab title already taken gets a number, on one line": (mods, text) => {
+    for (const mode of MODES) {
+      const taken = mods.formatTabTitle(text, mode);
+      const title = mods.uniqueTabTitle(text, mode, [taken]);
+      expect(!/[\r\n]/.test(title), "a numbered tab title has a line break");
+      expect(title !== taken, `the title ${JSON.stringify(taken)} was given twice`);
+    }
   },
 
   "a tab title is one short line": (mods, text) => {
@@ -112,6 +182,73 @@ export const RULES = {
       expect(/^[A-Za-z0-9._:-]{1,64}$/.test(value), `free text in a history line: ${JSON.stringify(value)}`);
     }
   },
+
+  "the place matcher answers move, offer or stay, the same twice, and only with a place it was given": (mods, text) => {
+    const first = placeAnswer(mods, text);
+    expect(["move", "offer", "stay"].includes(first.action), `unknown action ${first.action}`);
+    expect(Object.values(mods.PLACE_REASONS).includes(first.reason), `unknown reason ${first.reason}`);
+    const known = PLACES.some((place) => place.name === first.place);
+    expect(first.action === "stay" ? first.place === null : known, `${first.action} with the place ${first.place}`);
+    expect(first.place !== PLACES[0].name, "a move or an offer to the place the target is in already");
+    expect(JSON.stringify(placeAnswer(mods, text)) === JSON.stringify(first), "the same draft was read two ways");
+    for (const context of [{ pairedMachine: true }, { handPicked: true }]) {
+      expect(mods.decidePlace(text, PLACES, context).action === "stay", `a move with ${Object.keys(context)[0]}`);
+    }
+    // Text after a line break never moves the target. All it can do is keep it where it is: when
+    // it names another place, or when it is the first thing said after the place.
+    const body = text.replace(/^\s+/, "");
+    if (!body) return;
+    const [named, plain] = ["in kestrel, in the marigold repo", "and then some more"].map((tail) =>
+      placeAnswer(mods, `${body}\n${tail}`),
+    );
+    if (plain.action === "move") expect(named.action === "stay", "a second place on a later line was not seen");
+    else expect(JSON.stringify(named) === JSON.stringify(plain), "text after a line break changed the answer");
+    // Whatever stands before the place, it does not move the target.
+    const later = placeAnswer(mods, `- ${body}`);
+    expect(later.action !== "move", "a draft that starts with a bullet moved the target");
+  },
+
+  "a name key holds letters and digits only, and a name of one character has no match": (mods, text) => {
+    const key = mods.nameKey(text);
+    expect(/^[\p{L}\p{N}]*$/u.test(key), `a key with ${JSON.stringify(key)}`);
+    expect(key === mods.nameKey(text), "one name, two keys");
+    const alone = mods.decidePlace(`in ${text.slice(0, 1)} fix it`, [{ path: `${WORK}/one`, name: text.slice(0, 1) }]);
+    expect(alone.action === "stay", "a name of one character matched");
+  },
+
+  "the learned file is read without throwing, keeps only safe names and paths, and writes back the same": (
+    mods,
+    text,
+  ) => {
+    for (const file of [text, learnedFile(text)]) {
+      const read = mods.readLearned(file);
+      expect(typeof read.ok === "boolean" && typeof read.reason === "string", "the reader gave no verdict");
+      const { places, blocked, habits } = read.store;
+      for (const path of [...places.map((place) => place.path), ...blocked]) {
+        const plain = [...path].every((char) => char >= " " && char !== "\u007f");
+        expect(path.startsWith("/") && !path.includes("..") && plain, `kept path ${JSON.stringify(path)}`);
+      }
+      for (const place of places) {
+        expect(place.path.endsWith(`/${place.name}`), `the name ${JSON.stringify(place.name)} is not the folder's`);
+        expect(!blocked.includes(place.path), "a blocked path is a place");
+        for (const nickname of place.nicknames) {
+          expect(
+            mods.nicknameProblem(nickname, place.path, places) === null,
+            `kept nickname ${JSON.stringify(nickname)}`,
+          );
+        }
+      }
+      for (const state of habits) {
+        for (const value of [state.agent, state.trying, state.active].filter((name) => name !== null)) {
+          expect(/^[a-z0-9][a-z0-9._/-]{0,72}$/.test(value), `free text in a habit: ${JSON.stringify(value)}`);
+        }
+      }
+      const written = mods.serializeLearned(read.store, DAY);
+      const again = mods.readLearned(written);
+      expect(again.ok && again.dropped === 0, "what was written does not read back whole");
+      expect(mods.serializeLearned(again.store, DAY) === written, "writing twice gives two files");
+    }
+  },
 };
 
 /**
@@ -133,6 +270,84 @@ export function answers(mods, text) {
     history: { ...JSON.parse(historyLine(mods, text)), timestamp: undefined },
     press: press(mods, text),
     longText: mods.longTextNotice(text),
+    place: placeAnswer(mods, text),
+    nameKey: mods.nameKey(text),
+    commonName: mods.isCommonName(text),
+    nickname: mods.nicknameProblem(text.slice(0, 48), PLACES[1].path, PLACES),
+    learned: [text, learnedFile(text)].map((file) => {
+      const { ok, reason, store, dropped } = mods.readLearned(file);
+      return { ok, reason, dropped, written: mods.serializeLearned(store, DAY) };
+    }),
+    tick: mods.tickNeeded(`${WORK}/${text}`, { home: "/made-up-home", tempDirs: ["/tmp"], downloads: null }),
+  };
+}
+
+// Three days of hand picks, a day of them left alone, then two picks against: what the habit is
+// after each launch, and what the file holds at the end.
+function habitStory(mods) {
+  const launch = (value, source) => ({
+    kind: "fixing/large",
+    picks: { agent: { value, source }, model: { value: "gpt-5.4", source }, effort: { value: "high", source } },
+  });
+  const days = [
+    ["2026-12-01", "codex", "hand"],
+    ["2026-12-01", "codex", "hand"],
+    ["2026-12-02", "codex", "hand"],
+    ["2026-12-03", "codex", "typed"],
+    ["2026-12-04", "codex", "habit"],
+    ["2026-12-05", "claude", "hand"],
+    ["2026-12-05", "claude", "hand"],
+    ["2026-12-06", "claude", "builtin"],
+  ];
+  let store = mods.emptyLearned();
+  const after = days.map(([day, value, source]) => {
+    store = mods.recordLaunchPicks(store, launch(value, source), day).store;
+    return [
+      mods.activeHabit(store, "fixing/large", "agent", day),
+      mods.activeHabit(store, "fixing/large", "model", day, "codex"),
+      mods.activeHabit(store, "fixing/large", "effort", day),
+    ];
+  });
+  return { after, file: mods.serializeLearned(store, "2026-12-06") };
+}
+
+// A place from a launch, a tick, a nickname, a year and a half going by on two different days.
+function placeStory(mods) {
+  const real = { home: "/made-up-home", tempDirs: ["/tmp", "/private/tmp"], downloads: "/made-up-home/Downloads" };
+  const launch = (folder, more = {}) => ({ folder, spaceRoot: folder, ...real, ...more });
+  let store = mods.emptyLearned();
+  const outcomes = [
+    launch(`${WORK}/harbor`),
+    launch(`${WORK}/harbor/src`, { spaceRoot: `${WORK}/harbor` }),
+    launch(`${WORK}/harbor/src`, { spaceRoot: `${WORK}/harbor`, handPicked: true }),
+    launch("/made-up-home"),
+    launch("/tmp/scratch"),
+    launch("/made-up-home/Downloads/unpacked"),
+    launch(`${WORK}/.hidden/kestrel`),
+    launch(`${WORK}/remote`, { pairedMachine: true }),
+    launch(`${WORK}/constructor`),
+  ].map((one) => {
+    const result = mods.learnPlaceFromLaunch(store, one, "2025-05-10");
+    store = result.store;
+    return [result.outcome, result.why];
+  });
+  store = mods.learnPlaceFromTick(store, `${WORK}/marigold`, "2025-05-10").store;
+  const nicknames = ["the shop", "docs", "ab", "harbor", "x".repeat(41), "two\nlines"].map(
+    (name) => mods.addNickname(store, `${WORK}/marigold`, name).why,
+  );
+  store = mods.addNickname(store, `${WORK}/marigold`, "the shop").store;
+  store = mods.neverUsePlace(store, `${WORK}/constructor`).store;
+  const usableThen = mods.usablePlaces(store, "2025-05-10").map((place) => place.name);
+  const firstDay = mods.ageLearned(store, "2026-12-27");
+  const secondDay = mods.ageLearned(firstDay.store, "2026-12-28");
+  return {
+    outcomes,
+    nicknames,
+    usableThen,
+    usableLater: mods.usablePlaces(firstDay.store, "2026-12-27").map((place) => place.name),
+    droppedFirstDay: firstDay.droppedPlaces.map((place) => place.name),
+    droppedSecondDay: secondDay.droppedPlaces.map((place) => place.name),
+    file: mods.serializeLearned(secondDay.store, "2026-12-28"),
   };
 }
 
@@ -173,6 +388,53 @@ export function fixedAnswers(mods) {
       mods.cloudRoutingPatch(false),
       mods.cloudRoutingLapsed({ jevEnabled: true, jevConsent: true }, { checked: true, available: false }),
       mods.cloudRoutingLapsed({ jevEnabled: true, jevConsent: true }, { checked: false, available: false }),
+    ],
+    limits: mods.LEARN_LIMITS,
+    // Composed and decomposed, look-alike letters, invisible characters, other scripts.
+    nameKeys: [
+      "my-app",
+      "my_app",
+      "myApp",
+      "HTMLParser",
+      "html parser",
+      "caf\u00e9",
+      "cafe\u0301",
+      "l\u0430ntern",
+      "\u0130stanbul",
+      "d\u0131\u015f",
+      "kes\u200btrel",
+      "re\u00adport\u202egnp.exe",
+      "\uff4b\uff45\uff53\uff54\uff52\uff45\uff4c\uff12",
+      "\u685c\u30d7\u30ed\u30b8\u30a7\u30af\u30c8",
+      "\ud83c\udf89",
+      "---",
+      "x",
+      "\u1100\u1161",
+      "\ud83d",
+    ].map((name) => mods.nameKey(name)),
+    jobKinds: [
+      {},
+      { debugging: 0.84, backendSystems: 0.78, scope: 2.1, isTechnical: 0.9 },
+      { uiFrontend: 0.88, backendSystems: 0.88, scope: 0.84, isTechnical: 0.9 },
+      { testing: 0.84, scope: 0.85, isTechnical: 0.9 },
+      { research: 0.69, scope: 1.84, isTechnical: 0.9 },
+      { multimodal: 0.92, scope: 1.85, isTechnical: 0.9 },
+      { isTechnical: 0.15, scope: 1 },
+      { isTechnical: 0.5, scope: 0 / 0 },
+    ].map((signals) => mods.jobKind(signals).id),
+    habits: habitStory(mods),
+    places: placeStory(mods),
+    consent: [
+      mods.consentStamp("/made-up-home"),
+      mods.checkConsent(mods.consentStamp("/made-up-home"), "/made-up-home"),
+      mods.checkConsent(mods.consentStamp("/made-up-home"), "/another-home"),
+      mods.checkConsent({ home: "/made-up-home", wording: 0 }, "/made-up-home"),
+      mods.checkConsent(null, "/made-up-home"),
+    ],
+    day: [
+      mods.dayStamp(new Date(2026, 11, 27, 12)),
+      mods.dayStamp(new Date(2027, 0, 1, 0, 0, 1)),
+      mods.dayStamp(0 / 0),
     ],
   };
 }

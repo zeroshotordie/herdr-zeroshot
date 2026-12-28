@@ -442,18 +442,11 @@ export function extractLocalSignals(rawPrompt, options) {
 }
 
 /**
- * @param {string} text
- * @param {TextContext} context
+ * The agent, model and effort a person asked for in words, read from the edges of the text.
  * @param {TypedEdges} edges
- * @returns {RouteSignals}
+ * @param {(re: RegExp) => boolean} atAnEdge
  */
-function readSignals(text, { hasImages = false, attachmentCount = 0 } = {}, edges) {
-  /** @param {RegExp} re */
-  const atAnEdge = (re) => re.test(edges.start) || re.test(edges.end);
-  const wordCount = countWords(text);
-  const lineCount = countLines(text);
-  const numberedBullets = (text.match(/(?:^|\n)[^\S\n]*(?:\d+[.)]|[-*])\s+/g) || []).length;
-
+function readTypedDirectives(edges, atAnEdge) {
   // 1. Explicit agent & model mentions (subject-guarded).
   let requestedAgent = null;
   let namesAgent = 0.05;
@@ -478,6 +471,37 @@ function readSignals(text, { hasImages = false, attachmentCount = 0 } = {}, edge
 
   // 2. Explicit effort mentions.
   const requestedEffort = EFFORT_DIRECTIVE_PATTERNS.find((entry) => atAnEdge(entry.re))?.effort ?? null;
+  return { requestedAgent, namesAgent, requestedModel, requestedEffort };
+}
+
+/**
+ * The setting words the person typed, and nothing else about the text: what a caller that routes
+ * from Jev's answers hands to the routing table, so that a typed word outranks anything learned
+ * with Jev on as it does with Jev off (W3). A short read of the two edges, whatever the length.
+ * @param {unknown} rawPrompt
+ * @returns {import("./jev-core.js").TypedSettings}
+ */
+export function readTypedSettings(rawPrompt) {
+  const edges = typedEdges(readableText(rawPrompt));
+  const typed = readTypedDirectives(edges, (re) => re.test(edges.start) || re.test(edges.end));
+  return { harness: typed.requestedAgent, model: typed.requestedModel, effort: typed.requestedEffort };
+}
+
+/**
+ * @param {string} text
+ * @param {TextContext} context
+ * @param {TypedEdges} edges
+ * @returns {RouteSignals}
+ */
+function readSignals(text, { hasImages = false, attachmentCount = 0 } = {}, edges) {
+  /** @param {RegExp} re */
+  const atAnEdge = (re) => re.test(edges.start) || re.test(edges.end);
+  const wordCount = countWords(text);
+  const lineCount = countLines(text);
+  const numberedBullets = (text.match(/(?:^|\n)[^\S\n]*(?:\d+[.)]|[-*])\s+/g) || []).length;
+
+  // 1-2. Explicit agent, model and effort mentions.
+  const { requestedAgent, namesAgent, requestedModel, requestedEffort } = readTypedDirectives(edges, atAnEdge);
   const namesEffort = requestedEffort ? 0.92 : 0.05;
 
   // 3. Explicit mode cues.
@@ -681,6 +705,7 @@ export function routeLocally(
     degradedFromJev = false,
     degradedReason = null,
     postTranslation = false,
+    learned = null,
   } = {},
 ) {
   const t0 = Date.now();
@@ -703,5 +728,6 @@ export function routeLocally(
     degradedFromJev,
     degradedReason,
     postTranslation: Boolean(postTranslation || cleanBrief),
+    learned,
   });
 }

@@ -311,15 +311,15 @@
     {
       "id": "CO17",
       "file": "config.js",
-      "find": "await exec(\"chmod\", [\"600\", configPath(), draftPath(), historyPath()]",
-      "replace": "await exec(\"chmod\", [\"644\", configPath(), draftPath(), historyPath()]",
+      "find": "await exec(\"chmod\", [\"600\", configPath(), draftPath(), historyPath(), learnedPath()]",
+      "replace": "await exec(\"chmod\", [\"644\", configPath(), draftPath(), historyPath(), learnedPath()]",
       "what": "settings, draft and history are left readable by other accounts"
     },
     {
       "id": "CO18",
       "file": "config.js",
-      "find": "[\"600\", configPath(), draftPath(), historyPath()]",
-      "replace": "[\"600\", configPath(), draftPath()]",
+      "find": "[\"600\", configPath(), draftPath(), historyPath(), learnedPath()]",
+      "replace": "[\"600\", configPath(), draftPath(), learnedPath()]",
       "what": "the history file is not closed to other accounts"
     },
     {
@@ -328,6 +328,818 @@
       "find": "  \"request.v1\",\n",
       "replace": "",
       "what": "the uninstall list leaves out one of the mod's shared entries"
+    },
+    {
+      "id": "DL01",
+      "file": "config-core.js",
+      "find": "learnPlaces: has(\"learnPlaces\") && obj.learnPlaces === true",
+      "replace": "learnPlaces: has(\"learnPlaces\") && Boolean(obj.learnPlaces)",
+      "what": "a Places switch that is anything but true counts as on"
+    },
+    {
+      "id": "DL02",
+      "file": "config-core.js",
+      "find": "learnHabits: has(\"learnHabits\") && obj.learnHabits === true",
+      "replace": "learnHabits: has(\"learnHabits\") && Boolean(obj.learnHabits)",
+      "what": "a Habits switch that is anything but true counts as on"
+    },
+    {
+      "id": "DL03",
+      "file": "config-core.js",
+      "find": "if (platform === \"windows\") return off(\"windows\");",
+      "replace": "",
+      "what": "learning counts as on where nothing has been run"
+    },
+    {
+      "id": "DL04",
+      "file": "config-core.js",
+      "find": "  if (!agreed) return off(why);\n",
+      "replace": "",
+      "what": "a yes from another account or to another wording counts"
+    },
+    {
+      "id": "DL05",
+      "file": "config-core.js",
+      "find": "const start = habits ? (config?.learnStart ?? null) : null;",
+      "replace": "const start = config?.learnStart ?? null;",
+      "what": "the chosen start is used with Habits off"
+    },
+    {
+      "id": "DL06",
+      "file": "config-core.js",
+      "find": "...(agreed ? {} : { learnPlaces: false, learnHabits: false }),",
+      "replace": "",
+      "what": "turning Places on carries along a Habits yes that no longer counts"
+    },
+    {
+      "id": "DL07",
+      "file": "config-core.js",
+      "find": "...(why === \"other-home\" ? { learnStart: null } : {})",
+      "replace": "",
+      "what": "a start chosen in another account is kept"
+    },
+    {
+      "id": "DL08",
+      "file": "config-core.js",
+      "find": "if (!learnStamp) return null;",
+      "replace": "",
+      "what": "a switch is turned on with nobody to stamp the yes with"
+    },
+    {
+      "id": "DL09",
+      "file": "config-core.js",
+      "find": "at > now || startedAt > at",
+      "replace": "startedAt > at",
+      "what": "a time of forgetting in the future stops learning"
+    },
+    {
+      "id": "DL10",
+      "file": "config-core.js",
+      "find": "at > now || startedAt > at",
+      "replace": "at > now || startedAt >= at",
+      "what": "a launch from the very moment of Forget still saves"
+    },
+    {
+      "id": "DL11",
+      "file": "config.js",
+      "find": "const mayLearn = launchMayLearn(launch.startedAt, [saved.learnForgotAt], Date.now());",
+      "replace": "const mayLearn = launchMayLearn(launch.startedAt, [], Date.now());",
+      "what": "a Forget in another program does not stop a launch on its way"
+    },
+    {
+      "id": "DL12",
+      "file": "config.js",
+      "find": "if (launch && !launchMayLearn(launch.startedAt, [forgottenAt], Date.now())) {",
+      "replace": "if (false) {",
+      "what": "a Forget pressed while the file is read is overtaken by the write"
+    },
+    {
+      "id": "DL13",
+      "file": "config.js",
+      "find": "if (!mayLearn || (!may.places && !may.habits)) return",
+      "replace": "if (!mayLearn) return",
+      "what": "a launch writes with both switches off"
+    },
+    {
+      "id": "DL14",
+      "file": "config.js",
+      "find": "if (now.text === null) await ensureDir(dataDir());",
+      "replace": "",
+      "what": "the folder is not closed before the learned file is first there"
+    },
+    {
+      "id": "DL15",
+      "file": "config.js",
+      "find": "if (!now.ok) return { ok: false, reason: now.reason, changed: false };",
+      "replace": "",
+      "what": "a damaged or newer learned file is written over"
+    },
+    {
+      "id": "DL16",
+      "file": "config.js",
+      "find": "if (state !== \"plain\") return paused(state === \"other\" ? \"not-plain\" : \"unchecked\");",
+      "replace": "",
+      "what": "a link in the learned file's place is followed"
+    },
+    {
+      "id": "DL17",
+      "file": "config.js",
+      "find": "if (text === null) return { ok: false, reason: \"too-large\", changed: false };",
+      "replace": "",
+      "what": "a store too large to read back is written"
+    },
+    {
+      "id": "DL18",
+      "file": "config.js",
+      "find": "forgottenAt = Math.max(forgottenAt, at);",
+      "replace": "forgottenAt = at;",
+      "what": "an earlier Forget takes the place of a later one"
+    },
+    {
+      "id": "DL19",
+      "file": "config.js",
+      "find": "learnPatch ? { .../** @type {object} */ (nextConfig), ...learnSettingsIn(before), ...learnPatch } : nextConfig,",
+      "replace": "learnPatch ? { .../** @type {object} */ (nextConfig), ...learnPatch } : nextConfig,",
+      "what": "a window opened before a Forget switches learning back on"
+    },
+    {
+      "id": "DL20",
+      "file": "config.js",
+      "find": "return { ok: reason === \"removed\" || reason === \"absent\", reason,",
+      "replace": "return { ok: true, reason,",
+      "what": "a file Forget could not remove is reported as gone"
+    },
+    {
+      "id": "DL21",
+      "file": "config.js",
+      "find": "if (learnedQueue.open > 0 && !isFresh(learnedQueue.movedAt, Date.now(), LEARNED_STALLED_MS)) {",
+      "replace": "if (false) {",
+      "what": "a write cut off by a closed window holds back every later one"
+    },
+    {
+      "id": "DL22",
+      "file": "learn-shell.js",
+      "find": "lines.length !== FIXED_LINES + asked.length + 1 ||",
+      "replace": "",
+      "what": "a folder name with a line break shifts every real path after it"
+    },
+    {
+      "id": "DL23",
+      "file": "learn-shell.js",
+      "find": "return said === `${path}\\n` ? \"there\" : \"gone\";",
+      "replace": "return said ? \"there\" : \"gone\";",
+      "what": "a link put in the place of a folder passes the last check"
+    },
+    {
+      "id": "DL24",
+      "file": "learn-shell.js",
+      "find": "if (said === null) return \"unknown\";",
+      "replace": "if (said === null) return \"there\";",
+      "what": "a check that did not end counts as a yes"
+    },
+    {
+      "id": "DL25",
+      "file": "learn-shell.js",
+      "find": "if [ \"$was\" = plain ]; then",
+      "replace": "if [ \"$was\" != absent ]; then",
+      "what": "Forget removes a link"
+    },
+    {
+      "id": "DL26",
+      "file": "learn-shell.js",
+      "find": "if [ -h \"$1\" ] || [ -h \"\\${1%/*}\" ]; then echo other\n  elif",
+      "replace": "if",
+      "what": "a link to a file counts as a plain file"
+    },
+    {
+      "id": "DL27",
+      "file": "submit-core.js",
+      "find": "if (!place || already.includes(place.path)) return null;",
+      "replace": "if (!place) return null;",
+      "what": "naming the place the dialog is in moves the target to its root"
+    },
+    {
+      "id": "DL28",
+      "file": "submit-core.js",
+      "find": "here.find((space) => space.active) ?? here[0] ?? null",
+      "replace": "here[0] ?? null",
+      "what": "of two spaces on one folder the one in front is not preferred"
+    },
+    {
+      "id": "DL29",
+      "file": "submit-core.js",
+      "find": "(space) => !space.machine && withoutSlash",
+      "replace": "(space) => withoutSlash",
+      "what": "a space on a paired machine is taken for a place on this one"
+    },
+    {
+      "id": "DL30",
+      "file": "submit-core.js",
+      "find": "return targetOrigin === \"hand\" ? target : (shownTarget ?? startTarget);",
+      "replace": "return target;",
+      "what": "Enter launches into a match the screen had not shown"
+    },
+    {
+      "id": "DL31",
+      "file": "submit-core.js",
+      "find": "LEARN_LIMITS.launchButtonWidth - LAUNCH_BUTTON_PADDING - around",
+      "replace": "400",
+      "what": "the Launch button outgrows its place"
+    },
+    {
+      "id": "DL32",
+      "file": "submit-core.js",
+      "find": "if (!learning.habits) return null;",
+      "replace": "",
+      "what": "routing is told of habits with Habits off"
+    },
+    {
+      "id": "DL33",
+      "file": "submit-core.js",
+      "find": "forced: usual !== null && !usable.includes(usual)",
+      "replace": "forced: false",
+      "what": "a pick forced by a missing agent counts against the habit"
+    },
+    {
+      "id": "DL34",
+      "file": "submit-core.js",
+      "find": "singleAgent: installed === 1",
+      "replace": "singleAgent: false",
+      "what": "an agent habit forms with one agent installed"
+    },
+    {
+      "id": "DL35",
+      "file": "submit-core.js",
+      "find": "value: asked || launch.effort",
+      "replace": "value: launch.effort",
+      "what": "an effort cut to what the model takes counts as the one clicked"
+    },
+    {
+      "id": "DL36",
+      "file": "main.js",
+      "find": "if (!result?.launch || typeof job.startedAt !== \"number\") return Promise.resolve();",
+      "replace": "if (typeof job.startedAt !== \"number\") return Promise.resolve();",
+      "what": "a launch that did not go ahead teaches something"
+    },
+    {
+      "id": "DL37",
+      "file": "main.js",
+      "find": "handPicked: job.targetOrigin === \"hand\",",
+      "replace": "handPicked: true,",
+      "what": "a launch that inherited a deeper folder makes a place"
+    },
+    {
+      "id": "DL38",
+      "file": "main.js",
+      "find": "if (may.places && job.targetOrigin) {",
+      "replace": "if (may.places) {",
+      "what": "a launch from before Places was on makes a place"
+    },
+    {
+      "id": "DL39",
+      "file": "main.js",
+      "find": "if (this.closed || this.placeCheck !== check) return;",
+      "replace": "if (this.closed) return;",
+      "what": "a check taken back with Esc launches after all"
+    },
+    {
+      "id": "DL40",
+      "file": "main.js",
+      "find": "if (found === \"there\") this.launchJob(job, cx);",
+      "replace": "if (found !== \"gone\") this.launchJob(job, cx);",
+      "what": "a check that ran out of time launches"
+    },
+    {
+      "id": "DL41",
+      "file": "main.js",
+      "find": "if (this.targetOrigin === \"auto\" && !this.submitting) this.checkPlaceThenLaunch(job, cx);\n    else this.launchJob(job, cx);",
+      "replace": "this.launchJob(job, cx);",
+      "what": "a place Auto picked is not checked before the launch"
+    },
+    {
+      "id": "DL42",
+      "file": "main.js",
+      "find": "if (this.submitting || this.targetOrigin === \"hand\") return;",
+      "replace": "if (this.submitting) return;",
+      "what": "Auto moves a target that was chosen by hand"
+    },
+    {
+      "id": "DL43",
+      "file": "main.js",
+      "find": "this.setTarget(moved ?? start, moved ? \"auto\" : \"start\");",
+      "replace": "if (moved) this.setTarget(moved, \"auto\");",
+      "what": "the target stays moved when the words are gone"
+    },
+    {
+      "id": "DL44",
+      "file": "main.js",
+      "find": "if (!places && !habits) return {};",
+      "replace": "",
+      "what": "a job carries learning fields while learning is off"
+    },
+    {
+      "id": "DL45",
+      "file": "main.js",
+      "find": "...(learned ? { learned, typed: readTypedSettings(this.text.trim()) } : {}),",
+      "replace": "...(learned ? { learned } : {}),",
+      "what": "with Jev on a typed word does not outrank a habit"
+    },
+    {
+      "id": "DL46",
+      "file": "main.js",
+      "find": "learned: freezeLearned(this.routePlan, this.learnedNow()),",
+      "replace": "learned: this.learnedNow(),",
+      "what": "what the habit chose is not frozen at Enter"
+    },
+    {
+      "id": "DL47",
+      "file": "main.js",
+      "find": "existingTabNames: this.target.createNewSpace ? [] : tabNamesIn(this.target.spaceId),",
+      "replace": "",
+      "what": "a new tab may repeat the name of one that is open"
+    },
+    {
+      "id": "DL48",
+      "file": "triage.js",
+      "find": "const habitNote = plan.habitNote ? ` · ${plan.habitNote}` : \"\";",
+      "replace": "const habitNote = \"\";",
+      "what": "the toast does not say a habit chose the launch"
+    },
+    {
+      "id": "DL49",
+      "file": "submit-core.js",
+      "find": "return !answered && platform !== \"windows\" && !otherNotice && !inUse;",
+      "replace": "return platform !== \"windows\" && !otherNotice && !inUse;",
+      "what": "the strip comes back after an answer"
+    },
+    {
+      "id": "DL50",
+      "file": "submit-core.js",
+      "find": "return !answered && platform !== \"windows\" && !otherNotice && !inUse;",
+      "replace": "return !answered && !otherNotice && !inUse;",
+      "what": "the strip offers learning on Windows"
+    },
+    {
+      "id": "DL51",
+      "file": "submit-core.js",
+      "find": "return !answered && platform !== \"windows\" && !otherNotice && !inUse;",
+      "replace": "return !answered && platform !== \"windows\" && !inUse;",
+      "what": "the strip stands beside another notice"
+    },
+    {
+      "id": "DL52",
+      "file": "submit-core.js",
+      "find": "return !answered && platform !== \"windows\" && !otherNotice && !inUse;",
+      "replace": "return !answered && platform !== \"windows\" && !otherNotice;",
+      "what": "the strip interrupts work under way"
+    },
+    {
+      "id": "DL53",
+      "file": "submit-core.js",
+      "find": "if (why !== \"agreed\") notes.push(LEARN_CARD.off);",
+      "replace": "",
+      "what": "the card does not say that learning is off"
+    },
+    {
+      "id": "DL54",
+      "file": "submit-core.js",
+      "find": "if (why === \"other-home\") {",
+      "replace": "if (false) {",
+      "what": "the card does not say this was learned in another account"
+    },
+    {
+      "id": "DL55",
+      "file": "submit-core.js",
+      "find": "if (why === \"other-wording\") {",
+      "replace": "if (false) {",
+      "what": "the card does not say why the yes no longer counts"
+    },
+    {
+      "id": "DL56",
+      "file": "submit-core.js",
+      "find": "const paused = read.ok ? null : PAUSED.get(read.reason);",
+      "replace": "const paused = null;",
+      "what": "the card does not say the file is damaged"
+    },
+    {
+      "id": "DL57",
+      "file": "submit-core.js",
+      "find": "places.length >= LEARN_LIMITS.maxPlaces && places.every",
+      "replace": "places.length > LEARN_LIMITS.maxPlaces && places.every",
+      "what": "the card does not say it is full"
+    },
+    {
+      "id": "DL58",
+      "file": "submit-core.js",
+      "find": "  if (!count) return null;\n",
+      "replace": "",
+      "what": "a switch asks about 0 places"
+    },
+    {
+      "id": "DL59",
+      "file": "submit-core.js",
+      "find": "store.blocked.length > 0 ? `${countOf",
+      "replace": "false ? `${countOf",
+      "what": "Forget everything does not name the folders never to use"
+    },
+    {
+      "id": "DL60",
+      "file": "submit-core.js",
+      "find": "return reason === \"other\"\n    ? \"Learning is off.",
+      "replace": "return reason === \"never\"\n    ? \"Learning is off.",
+      "what": "a link left alone is not told from a file that would not go"
+    },
+    {
+      "id": "DL61",
+      "file": "submit-core.js",
+      "find": "if (missing.has(place.path)) marks.push(\"missing\");",
+      "replace": "",
+      "what": "a place whose folder is gone is not marked"
+    },
+    {
+      "id": "DL62",
+      "file": "submit-core.js",
+      "find": "title: shared ? `${label} in ${parentLabel(place.path, home)}` : label,",
+      "replace": "title: label,",
+      "what": "two places of one name look alike in the card"
+    },
+    {
+      "id": "DL63",
+      "file": "submit-core.js",
+      "find": "canTick: status !== \"usable\",",
+      "replace": "canTick: true,",
+      "what": "a place that is ticked offers a tick"
+    },
+    {
+      "id": "DL64",
+      "file": "submit-core.js",
+      "find": "const formed = active.length + lapsed.length > 0;",
+      "replace": "const formed = all.length > 0;",
+      "what": "a pick still being tried is worded as a habit"
+    },
+    {
+      "id": "DL65",
+      "file": "submit-core.js",
+      "find": "if (usable.length + gone.length < 2) return [];",
+      "replace": "",
+      "what": "the start question is asked with one agent"
+    },
+    {
+      "id": "DL66",
+      "file": "submit-core.js",
+      "find": "...gone.map((id) => ({ id, usable: false }))",
+      "replace": "...gone.map((id) => ({ id, usable: true }))",
+      "what": "a start agent that is gone looks ready"
+    },
+    {
+      "id": "DL67",
+      "file": "main.js",
+      "find": "this.saveLearnSettings({ learnAsked: true }, cx);",
+      "replace": "",
+      "what": "the strip comes back at the next opening"
+    },
+    {
+      "id": "DL68",
+      "file": "main.js",
+      "find": "this.saveLearnSettings({ learnAsked: true }, cx);",
+      "replace": "this.saveLearnSettings({ learnAsked: true, learnPlaces: choose }, cx);",
+      "what": "Choose what to learn turns a switch on by itself"
+    },
+    {
+      "id": "DL69",
+      "file": "main.js",
+      "find": "this.settingsScroll.scroll_to_item(this.config.authBypass ? 4 : 3);",
+      "replace": "this.settingsScroll.scroll_to_item(3);",
+      "what": "Choose what to learn stops one card short"
+    },
+    {
+      "id": "DL70",
+      "file": "main.js",
+      "find": "if (this.learnStrip === \"declined\") this.learnStrip = null;",
+      "replace": "",
+      "what": "the answer to No thanks stays while the person types"
+    },
+    {
+      "id": "DL71",
+      "file": "main.js",
+      "find": "    if (this.isCheck || !yesMayCount(this.config)) return;\n    cx.spawn",
+      "replace": "    if (this.isCheck) return;\n    cx.spawn",
+      "what": "Settings starts a program for someone who never used learning"
+    },
+    {
+      "id": "DL72",
+      "file": "main.js",
+      "find": "if (this.card.busy || this.isCheck) return;",
+      "replace": "if (this.isCheck) return;",
+      "what": "a second press runs over the first one"
+    },
+    {
+      "id": "DL73",
+      "file": "main.js",
+      "find": "else if (patch.learnPlaces || patch.learnHabits) this.adoptLearnSettings(before);",
+      "replace": "",
+      "what": "learning runs on a yes that was not saved"
+    },
+    {
+      "id": "DL74",
+      "file": "main.js",
+      "find": "const saved = await saveConfig(this.config, { learnPatch: patch });",
+      "replace": "const saved = await saveConfig(this.config);",
+      "what": "a learning switch is not written"
+    },
+    {
+      "id": "DL75",
+      "file": "main.js",
+      "find": "if (!patch) return this.tellCard(LEARN_CARD.noHome, cx);",
+      "replace": "if (!patch) return;",
+      "what": "a switch that could not be turned on says nothing"
+    },
+    {
+      "id": "DL76",
+      "file": "main.js",
+      "find": "        markForgotten(now);\n        if",
+      "replace": "        if",
+      "what": "a launch on its way still teaches after the switch is off"
+    },
+    {
+      "id": "DL77",
+      "file": "main.js",
+      "find": "      markForgotten(now);\n      const saved",
+      "replace": "      const saved",
+      "what": "a launch on its way puts back what Forget everything removed"
+    },
+    {
+      "id": "DL78",
+      "file": "main.js",
+      "find": "const saved = await this.saveLearnSettings(forgetPatch(now), cx);",
+      "replace": "const saved = true;",
+      "what": "Forget everything leaves the switches on"
+    },
+    {
+      "id": "DL79",
+      "file": "main.js",
+      "find": "which === \"places\" ? forgetPlaces : forgetHabits",
+      "replace": "forgetPlaces",
+      "what": "Forget it, for habits, forgets the places"
+    },
+    {
+      "id": "DL80",
+      "file": "main.js",
+      "find": "if (removed.ok) this.learned = { ok: true, reason: \"absent\", store: emptyLearned(), dropped: 0 };",
+      "replace": "",
+      "what": "the window goes on using what was forgotten"
+    },
+    {
+      "id": "DL81",
+      "file": "main.js",
+      "find": "        this.tellCard(forgetFailure(removed.reason), cx);\n",
+      "replace": "",
+      "what": "a file that was not removed is not mentioned"
+    },
+    {
+      "id": "DL82",
+      "file": "main.js",
+      "find": "places.filter((place) => place.approved).map((place) => place.path)",
+      "replace": "places.map((place) => place.path)",
+      "what": "a place that needs a tick cannot be ticked as an open space"
+    },
+    {
+      "id": "DL83",
+      "file": "main.js",
+      "find": ".map((place) => place.path), ...blocked]);",
+      "replace": ".map((place) => place.path)]);",
+      "what": "a folder never to use is offered as an open space"
+    },
+    {
+      "id": "DL84",
+      "file": "main.js",
+      "find": "if (!space.machine && real && !known.has(real))",
+      "replace": "if (real && !known.has(real))",
+      "what": "a space on a paired machine is offered as a place"
+    },
+    {
+      "id": "DL85",
+      "file": "main.js",
+      "find": "this.card.ticked = new Set();",
+      "replace": "this.card.ticked = new Set(this.card.spaces.map((row) => row.folder));",
+      "what": "Add open spaces starts with everything ticked"
+    },
+    {
+      "id": "DL86",
+      "file": "main.js",
+      "find": "(had, path) => learnPlaceFromTick",
+      "replace": "(had, path) => had.places.length > 0 ? had : learnPlaceFromTick",
+      "what": "only the first of the ticked spaces is saved"
+    },
+    {
+      "id": "DL87",
+      "file": "main.js",
+      "find": "card.missing = new Set(shown.filter((path, at) => real.paths[at] !== path));",
+      "replace": "",
+      "what": "the card never finds out that a folder is gone"
+    },
+    {
+      "id": "DL88",
+      "file": "main.js",
+      "find": "this.card.openPlace = this.card.openPlace === path ? null : path;",
+      "replace": "this.card.openPlace = path;",
+      "what": "an opened place cannot be closed"
+    },
+    {
+      "id": "DL89",
+      "file": "main.js",
+      "find": "this.card.nicknameProblem = why ? nicknameHelp(why) : null;",
+      "replace": "",
+      "what": "a refused nickname is refused without a word"
+    },
+    {
+      "id": "DL90",
+      "file": "main.js",
+      "find": "if (saved && !why) this.nicknameInput.set_value(\"\");",
+      "replace": "this.nicknameInput.set_value(\"\");",
+      "what": "a refused nickname is wiped from its box"
+    },
+    {
+      "id": "DL91",
+      "file": "main.js",
+      "find": "if (this.learning.places) rows.push(...this.spaceChecklist(t));",
+      "replace": "rows.push(...this.spaceChecklist(t));",
+      "what": "open spaces can be added with Places off"
+    },
+    {
+      "id": "DL92",
+      "file": "main.js",
+      "find": "if (this.learning.habits) rows.push(...this.startQuestion(t));",
+      "replace": "rows.push(...this.startQuestion(t));",
+      "what": "the start question is asked with Habits off"
+    },
+    {
+      "id": "DL93",
+      "file": "main.js",
+      "find": "if (which === \"habits\" && !on) words.child",
+      "replace": "if (false) words.child",
+      "what": "the card does not say what Auto does with Habits off"
+    },
+    {
+      "id": "DL94",
+      "file": "main.js",
+      "find": "const found = this.learnedSeen && this.learned.reason !== \"absent\";",
+      "replace": "const found = this.learnedSeen && this.learned.ok && this.learned.reason !== \"absent\";",
+      "what": "a damaged file cannot be forgotten with learning off"
+    },
+    {
+      "id": "DL95",
+      "file": "main.js",
+      "find": "if (this.learnStrip && (authBanner || longText || this.error)) this.learnStrip = null;",
+      "replace": "",
+      "what": "the strip stays beside a notice that came later"
+    },
+    {
+      "id": "DL96",
+      "file": "main.js",
+      "find": "store.places.slice(0, card.places).flatMap",
+      "replace": "store.places.flatMap",
+      "what": "the list of places is drawn before it is asked for"
+    },
+    {
+      "id": "DL97",
+      "file": "config-core.js",
+      "find": "...(agreed ? {} : { learnPlaces: false, learnHabits: false }),",
+      "replace": "learnPlaces: agreed && config.learnPlaces === true,\n    learnHabits: agreed && config.learnHabits === true,",
+      "what": "a switch turned on in an old window undoes a Forget from another one"
+    },
+    {
+      "id": "DL98",
+      "file": "learn-shell.js",
+      "find": " || [ -h \"\\${1%/*}\" ]",
+      "replace": "",
+      "what": "a file behind a linked folder counts as plain, and is removed"
+    },
+    {
+      "id": "DL99",
+      "file": "main.js",
+      "find": "if (this.isCheck || !yesMayCount(this.config) || (!this",
+      "replace": "if (this.isCheck || (!this",
+      "what": "a switch that is on with no yes that counts starts a program when the dialog opens"
+    },
+    {
+      "id": "DL100",
+      "file": "main.js",
+      "find": "if (saidYes || checkConsent(this.config.learnStamp, this.realHome).agreed) {",
+      "replace": "if (this.realHome || saidYes) {",
+      "what": "the learned file is read for a yes another account gave"
+    },
+    {
+      "id": "DL101",
+      "file": "main.js",
+      "find": "if (saidYes || checkConsent(",
+      "replace": "if (checkConsent(",
+      "what": "what was learned before is not read when a switch is turned on"
+    },
+    {
+      "id": "DL102",
+      "file": "main.js",
+      "find": "smallText(t, cleanLabel(tilde(place.path)))",
+      "replace": "smallText(t, tilde(place.path))",
+      "what": "an opened place shows a path with marks that turn the text around"
+    },
+    {
+      "id": "DL103",
+      "file": "main.js",
+      "find": "        if (learnStamp) await this.saveLearnSettings({ learnStamp }, cx);\n",
+      "replace": "",
+      "what": "after a Forget that failed, Settings no longer shows the file is there"
+    },
+    {
+      "id": "DL104",
+      "file": "main.js",
+      "find": "} else if (found || unseen || this.learning",
+      "replace": "} else if (found || this.learning",
+      "what": "a file of an older yes cannot be forgotten"
+    },
+    {
+      "id": "DL105",
+      "file": "main.js",
+      "find": "const found = this.learnedSeen && this.learned.reason !== \"absent\";",
+      "replace": "const found = store.places.length + habits.length + store.blocked.length > 0;",
+      "what": "an emptied or damaged file cannot be forgotten with learning off"
+    },
+    {
+      "id": "DL106",
+      "file": "main.js",
+      "find": "    if (store.blocked.length > 0) rows.push(...this.neverList(t));\n",
+      "replace": "",
+      "what": "the folders never to use are not listed"
+    },
+    {
+      "id": "DL107",
+      "file": "main.js",
+      "find": "this.changeRow((had) => allowPlaceAgain(had, path), cx)",
+      "replace": "this.changeRow((had) => had, cx)",
+      "what": "Allow again does nothing"
+    },
+    {
+      "id": "DL108",
+      "file": "main.js",
+      "find": "forgetQuestion(store, today, this.config.learnStart)",
+      "replace": "forgetQuestion(store, today, null)",
+      "what": "the Forget question does not say the starting agent stays"
+    },
+    {
+      "id": "DL109",
+      "file": "main.js",
+      "find": "this.tellCard(forgottenText(this.config.learnStart), cx, false)",
+      "replace": "this.tellCard(forgottenText(null), cx, false)",
+      "what": "after Forget nothing says the starting agent stays"
+    },
+    {
+      "id": "DL110",
+      "file": "submit-core.js",
+      "find": "start && start !== LEARN_START_BUILTIN ? `",
+      "replace": "start ? `",
+      "what": "ZeroShot's own suggestions are called a starting agent that stays"
+    },
+    {
+      "id": "DL111",
+      "file": "submit-core.js",
+      "find": "const habits = rows.filter((row) => row.active).length;",
+      "replace": "const habits = rows.length;",
+      "what": "a pick on its way is counted as a habit"
+    },
+    {
+      "id": "DL112",
+      "file": "submit-core.js",
+      "find": "active: active.length > 0,",
+      "replace": "active: formed,",
+      "what": "a habit too old to follow is called one Auto follows"
+    },
+    {
+      "id": "DL113",
+      "file": "submit-core.js",
+      "find": "const lapsed = active.length > 0 ? [] : all.filter((state) => habitStatus(state, today) === \"lapsed\");",
+      "replace": "const lapsed = all.filter(() => false);",
+      "what": "a habit too old to follow is worded as a pick on its way"
+    },
+    {
+      "id": "DL114",
+      "file": "submit-core.js",
+      "find": "title: cleanLabel(path.slice(path.lastIndexOf(\"/\") + 1)) || NAMELESS_PLACE,\n    parent",
+      "replace": "title: path.slice(path.lastIndexOf(\"/\") + 1),\n    parent",
+      "what": "a folder never used is shown with marks that turn the text around"
+    },
+    {
+      "id": "DL115",
+      "file": "main.js",
+      "find": "rows.push(\n        question(\"zs-learn-ask-forget\"",
+      "replace": "rows.unshift(\n        question(\"zs-learn-ask-forget\"",
+      "what": "the Forget question stands above the lists"
+    },
+    {
+      "id": "DL116",
+      "file": "main.js",
+      "find": "rows.push(\n        h_flex().child(\n          smallButton(t, \"zs-learn-forget\"",
+      "replace": "rows.unshift(\n        h_flex().child(\n          smallButton(t, \"zs-learn-forget\"",
+      "what": "Forget everything stands above the lists"
     }
   ]
 }

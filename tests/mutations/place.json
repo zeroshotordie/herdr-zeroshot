@@ -1,0 +1,746 @@
+{
+  "mutations": [
+    {
+      "id": "PL01",
+      "file": "place-core.js",
+      "find": "context?.pairedMachine === true",
+      "replace": "context?.pairedMachine === 1",
+      "what": "a draft moves the target while it is on a paired machine"
+    },
+    {
+      "id": "PL02",
+      "file": "place-core.js",
+      "find": "context?.handPicked === true",
+      "replace": "context?.handPicked === 1",
+      "what": "a draft moves a target the person chose by hand"
+    },
+    {
+      "id": "PL03",
+      "file": "place-core.js",
+      "find": "if (saysStay(words)) return",
+      "replace": "if (saysStay([])) return",
+      "what": "\"here\" and \"this repo\" no longer mean stay"
+    },
+    {
+      "id": "PL04",
+      "file": "place-core.js",
+      "find": "if (named.size > 1) return",
+      "replace": "if (named.size > 2) return",
+      "what": "two places named no longer tie"
+    },
+    {
+      "id": "PL05",
+      "file": "place-core.js",
+      "find": "context.current === place.path) return",
+      "replace": "context.current === place.name) return",
+      "what": "naming the place the target is in already moves it"
+    },
+    {
+      "id": "PL06",
+      "file": "place-core.js",
+      "find": "mention.end - 1;\n      continue;\n",
+      "replace": "mention.end - 1;\n",
+      "what": "a name behind a never-word still moves"
+    },
+    {
+      "id": "PL07",
+      "file": "place-core.js",
+      "find": "else if (hit.common) form = null;",
+      "replace": "else if (hit.common) form = before ? R.cueBefore : null;",
+      "what": "a common folder word moves on one cue"
+    },
+    {
+      "id": "PL08",
+      "file": "place-core.js",
+      "find": "else if (late) form = null;",
+      "replace": "else if (late) form = before ? R.cueBefore : null;",
+      "what": "a one-sided mention late in a paragraph moves"
+    },
+    {
+      "id": "PL09",
+      "file": "place-core.js",
+      "find": "const most = boundary ? LEARN_LIMITS.openingWords : LEARN_LIMITS.paragraphWords;",
+      "replace": "const most = LEARN_LIMITS.paragraphWords;",
+      "what": "words past the opening are read in a draft with a boundary"
+    },
+    {
+      "id": "PL10",
+      "file": "place-core.js",
+      "find": "if (isLineBreak(code)) return { tokens, ends, boundary: \"line\" };",
+      "replace": "if (code === -1) return { tokens, ends, boundary: \"line\" };",
+      "what": "text after a line break moves the target"
+    },
+    {
+      "id": "PL11",
+      "file": "place-core.js",
+      "find": "        QUOTE_ANYWHERE.has(code) ||\n",
+      "replace": "",
+      "what": "text after a quotation mark moves the target"
+    },
+    {
+      "id": "PL12",
+      "file": "place-core.js",
+      "find": "(start < 0 || OPEN_BRACKETS.has(head.charCodeAt(at - 1)))",
+      "replace": "true",
+      "what": "an apostrophe inside a word ends the opening"
+    },
+    {
+      "id": "PL13",
+      "file": "place-core.js",
+      "find": "if (code === COLON && (at + 1 >= text.length || isSpace(head.charCodeAt(at + 1)))) {",
+      "replace": "if (code === COLON && at < 0) {",
+      "what": "text after a colon moves the target"
+    },
+    {
+      "id": "PL14",
+      "file": "place-core.js",
+      "find": "if (code === COLON && (at + 1 >= text.length || isSpace(head.charCodeAt(at + 1)))) {",
+      "replace": "if (code === COLON) {",
+      "what": "a colon inside a word ends the opening"
+    },
+    {
+      "id": "PL15",
+      "file": "place-core.js",
+      "find": "(code === BACKTICK || code === TILDE) &&",
+      "replace": "(code === -1) &&",
+      "what": "text after a code fence moves the target"
+    },
+    {
+      "id": "PL16",
+      "file": "place-core.js",
+      "find": "else if (at - start >= LEARN_LIMITS.boundaryRunChars) return",
+      "replace": "else if (at - start >= LEARN_LIMITS.boundaryRunChars + 1) return",
+      "what": "a run of forty-one characters no longer ends the opening"
+    },
+    {
+      "id": "PL17",
+      "file": "place-core.js",
+      "find": "if (key.length < 2) return;",
+      "replace": "if (key.length < 1) return;",
+      "what": "a name of one character matches"
+    },
+    {
+      "id": "PL18",
+      "file": "place-core.js",
+      "find": "end - start < LEARN_LIMITS.mentionWords;",
+      "replace": "end - start < LEARN_LIMITS.mentionWords + 1;",
+      "what": "a name of six words is found"
+    },
+    {
+      "id": "PL19",
+      "file": "place-core.js",
+      "find": "end - start < LEARN_LIMITS.mentionWords;",
+      "replace": "end - start < LEARN_LIMITS.mentionWords - 1;",
+      "what": "a name of five words is not found"
+    },
+    {
+      "id": "PL20",
+      "file": "place-core.js",
+      "find": "return raw.includes(\"/\") || raw.includes(\"\\\\\")",
+      "replace": "return raw.includes(\"\\\\\")",
+      "what": "a path with a slash counts as a word of a name"
+    },
+    {
+      "id": "PL21",
+      "file": "place-core.js",
+      "find": "raw.startsWith(\"~\") || EMAIL.test(raw) ||",
+      "replace": "raw.startsWith(\"~\") ||",
+      "what": "an email address counts as a mention"
+    },
+    {
+      "id": "PL22",
+      "file": "place-core.js",
+      "find": "|| raw.startsWith(\"~\") ||",
+      "replace": "||",
+      "what": "a path from the home sign counts as a mention"
+    },
+    {
+      "id": "PL23",
+      "file": "place-core.js",
+      "find": "EMAIL.test(raw) || WEB_ADDRESS.test(raw);",
+      "replace": "EMAIL.test(raw);",
+      "what": "a web address counts as a mention"
+    },
+    {
+      "id": "PL24",
+      "file": "place-core.js",
+      "find": "lastKey: !skip && POSSESSIVE.test(stem) ? nameKey(stem.slice(0, -2)) : key,",
+      "replace": "lastKey: key,",
+      "what": "a trailing 's hides the name"
+    },
+    {
+      "id": "PL25",
+      "file": "place-core.js",
+      "find": "(NEVER.has(key) || NOT_CONTRACTED.test(stem))",
+      "replace": "(NEVER.has(key))",
+      "what": "a word that ends in n't is no never-word"
+    },
+    {
+      "id": "PL26",
+      "file": "place-core.js",
+      "find": "at >= formStart - reach;",
+      "replace": "at >= formStart - reach + 1;",
+      "what": "the never-word window is three words"
+    },
+    {
+      "id": "PL27",
+      "file": "place-core.js",
+      "find": "at >= formStart - reach;",
+      "replace": "at >= formStart - reach - 1;",
+      "what": "the never-word window is five words"
+    },
+    {
+      "id": "PL28",
+      "file": "place-core.js",
+      "find": "hasNeverWord(words, before ? cueStart : mention.start, clauseEnds)",
+      "replace": "hasNeverWord(words, mention.start, clauseEnds)",
+      "what": "a cue uses up the never-word window"
+    },
+    {
+      "id": "PL29",
+      "file": "place-core.js",
+      "find": "if (word.key === LIKE && at > 0 && WISH_BEFORE_LIKE",
+      "replace": "if (word.key === LIKE && at < 0 && WISH_BEFORE_LIKE",
+      "what": "\"would like\" rules a place out"
+    },
+    {
+      "id": "PL30",
+      "file": "place-core.js",
+      "find": "if (clauseEnds.has(at)) return false;",
+      "replace": "if (clauseEnds.has(-1)) return false;",
+      "what": "a never-word rules out the place in the next clause too"
+    },
+    {
+      "id": "PL31",
+      "file": "place-core.js",
+      "find": "if (CUE_BEFORE.has(words[at].key)) return at;",
+      "replace": "if (CUE_BEFORE.has(\"\")) return at;",
+      "what": "\"in kestrel\" no longer moves"
+    },
+    {
+      "id": "PL32",
+      "file": "place-core.js",
+      "find": "ARTICLES.has(words[at].key) && !words[start].gap",
+      "replace": "ARTICLES.has(\"\") && !words[start].gap",
+      "what": "\"in the kestrel\" no longer moves"
+    },
+    {
+      "id": "PL33",
+      "file": "place-core.js",
+      "find": "words[at - 1].key === first && words[at].key === second",
+      "replace": "words[at].key === second",
+      "what": "\"to kestrel\" and \"on kestrel\" alone move the target"
+    },
+    {
+      "id": "PL34",
+      "file": "place-core.js",
+      "find": "return end < words.length && !words[end].gap && CUE_AFTER.has(words[end].key);",
+      "replace": "return end < words.length && CUE_AFTER.has(words[end].key);",
+      "what": "a cue after a comma counts"
+    },
+    {
+      "id": "PL35",
+      "file": "place-core.js",
+      "find": "if (before && after) form = R.twoSided;",
+      "replace": "if (before || after) form = R.twoSided;",
+      "what": "one cue passes for two"
+    },
+    {
+      "id": "PL36",
+      "file": "place-core.js",
+      "find": "else if (hit.nickname) form = R.nickname;",
+      "replace": "else if (hit.nickname && before) form = R.nickname;",
+      "what": "a nickname needs a cue"
+    },
+    {
+      "id": "PL37",
+      "file": "place-core.js",
+      "find": "const atStart = mention.start === 0 && (",
+      "replace": "const atStart = (",
+      "what": "a name before a dash moves from anywhere in the draft"
+    },
+    {
+      "id": "PL38",
+      "file": "place-core.js",
+      "find": "(last.dashAfter || (boundary === \"colon\" && mention.end === all.length))",
+      "replace": "(last.dashAfter || boundary === \"colon\")",
+      "what": "a name at the start moves when a colon comes later"
+    },
+    {
+      "id": "PL39",
+      "file": "place-core.js",
+      "find": "other.end - other.start > one.end - one.start,",
+      "replace": "other.end - other.start > one.end - one.start + 9,",
+      "what": "\"pebble v2\" also names the place pebble"
+    },
+    {
+      "id": "PL40",
+      "file": "place-core.js",
+      "find": "return POINTERS.has(words[at].key) && cueAfter(words, at + 1);",
+      "replace": "return POINTERS.has(words[at].key);",
+      "what": "\"this\" alone means stay"
+    },
+    {
+      "id": "PL41",
+      "file": "place-core.js",
+      "find": "if (STAY.has(words[at].key)) return true;",
+      "replace": "if (STAY.has(\"\")) return true;",
+      "what": "\"here\" no longer means stay"
+    },
+    {
+      "id": "PL42",
+      "file": "place-core.js",
+      "find": "let index = indexes.get(places);",
+      "replace": "let index = indexes.get([]);",
+      "what": "the keys of a list are worked out again on every change to the draft"
+    },
+    {
+      "id": "PL43",
+      "file": "place-core.js",
+      "find": "common: !nickname && isCommonName(name)",
+      "replace": "common: false",
+      "what": "no name is a common word"
+    },
+    {
+      "id": "PL44",
+      "file": "place-core.js",
+      "find": "if (had) had.nickname ||= nickname;",
+      "replace": "if (had) had.nickname &&= nickname;",
+      "what": "a nickname that is the place's own name is not read as a nickname"
+    },
+    {
+      "id": "PL45",
+      "file": "place-core.js",
+      "find": "const late = mention.start >= LEARN_LIMITS.openingWords;",
+      "replace": "const late = mention.start > LEARN_LIMITS.openingWords;",
+      "what": "word 41 is read as part of the opening"
+    },
+    {
+      "id": "PL46",
+      "file": "place-core.js",
+      "find": "  const end = Math.min(text.length, SCAN_CHARS);\n  // A copy of the part that is read: stepping through a short text is quicker than through a long one.\n  const head = text.length > SCAN_CHARS + 2 ? text.slice(0, SCAN_CHARS + 2) : text;\n",
+      "replace": "  const end = text.length;\n  const head = text;\n",
+      "what": "a draft of any length is read to its end"
+    },
+    {
+      "id": "PL47",
+      "file": "place-core.js",
+      "find": "if (!index.byKey.size || startsWithStackTrace(draft)) return",
+      "replace": "if (!index.byKey.size) return",
+      "what": "a line of a stack trace names a place"
+    },
+    {
+      "id": "PL48",
+      "file": "place-core.js",
+      "find": "if (code === EM_DASH || code === EN_DASH) {",
+      "replace": "if (code === EM_DASH) {",
+      "what": "an en dash after the name is no dash"
+    },
+    {
+      "id": "PL49",
+      "file": "place-core.js",
+      "find": "words[words.length - 1].dashAfter = true;",
+      "replace": "words[words.length - 1].dashAfter = false;",
+      "what": "a dash after the name no longer makes the start form"
+    },
+    {
+      "id": "PL50",
+      "file": "place-core.js",
+      "find": "      dashAfter: false,\n",
+      "replace": "      dashAfter: raw.endsWith(\"-\"),\n",
+      "what": "a hyphen glued to the end of the name makes the start form"
+    },
+    {
+      "id": "PL51",
+      "file": "place-core.js",
+      "find": "gap: gap || Boolean(previous?.closes) || OPENS_A_GROUP.test(raw),",
+      "replace": "gap: gap || OPENS_A_GROUP.test(raw),",
+      "what": "a comma between two words no longer parts them"
+    },
+    {
+      "id": "PL52",
+      "file": "place-core.js",
+      "find": "gap: gap || Boolean(previous?.closes) || OPENS_A_GROUP.test(raw),",
+      "replace": "gap: gap || Boolean(previous?.closes),",
+      "what": "a bracket no longer parts two words"
+    },
+    {
+      "id": "PL53",
+      "file": "place-core.js",
+      "find": "while (at < end && isSpace(head.charCodeAt(at))) at += 1;",
+      "replace": "while (at < 0) at += 1;",
+      "what": "a blank line before the first word ends the opening"
+    },
+    {
+      "id": "PL54",
+      "file": "place-words.js",
+      "find": "  \"without\",\n",
+      "replace": "",
+      "what": "\"without\" is no never-word"
+    },
+    {
+      "id": "PL55",
+      "file": "place-words.js",
+      "find": "export const CUE_BEFORE_WORDS = Object.freeze([\"in\", \"into\", \"inside\", \"within\"]);",
+      "replace": "export const CUE_BEFORE_WORDS = Object.freeze([\"in\", \"into\", \"inside\", \"within\", \"on\"]);",
+      "what": "\"on\" alone is a cue"
+    },
+    {
+      "id": "PL56",
+      "file": "place-core.js",
+      "find": "(start < 0 || OPEN_BRACKETS.has(head.charCodeAt(at - 1)))",
+      "replace": "start < 0",
+      "what": "a name quoted inside brackets moves the target"
+    },
+    {
+      "id": "PL57",
+      "file": "place-core.js",
+      "find": "carriedOn || hasNeverWord",
+      "replace": "hasNeverWord",
+      "what": "\"or\" and \"nor\" after a ruled-out place start afresh"
+    },
+    {
+      "id": "PL58",
+      "file": "place-core.js",
+      "find": "CARRY_ON.has(words[ruledOutEnd + 1].key)",
+      "replace": "true",
+      "what": "a ruled-out place rules out every place after it"
+    },
+    {
+      "id": "PL59",
+      "file": "place-core.js",
+      "find": "apart ? DASH_TOKEN : GAP_TOKEN",
+      "replace": "DASH_TOKEN",
+      "what": "a dash inside a compound makes its first half a place that leads"
+    },
+    {
+      "id": "PL60",
+      "file": "place-words.js",
+      "find": "  \"nor\",\n",
+      "replace": "",
+      "what": "\"nor\" is no never-word"
+    },
+    {
+      "id": "PL61",
+      "file": "place-words.js",
+      "find": "  \"xhigh\",\n",
+      "replace": "",
+      "what": "a word the router reads as an effort is missing from the common words"
+    },
+    {
+      "id": "PL62",
+      "file": "place-core.js",
+      "find": "if (leading?.at !== at || !startsWithAWord(draft)) return",
+      "replace": "if (!startsWithAWord(draft)) return",
+      "what": "a place named in the middle of a draft moves the target"
+    },
+    {
+      "id": "PL63",
+      "file": "place-core.js",
+      "find": "if (leading?.at !== at || !startsWithAWord(draft)) return",
+      "replace": "if (leading?.at !== at) return",
+      "what": "a bullet or a heading mark may stand before the place"
+    },
+    {
+      "id": "PL64",
+      "file": "place-core.js",
+      "find": "if (form && first === 0 && (before",
+      "replace": "if (form && (before",
+      "what": "a form that starts at a later word leads the draft"
+    },
+    {
+      "id": "PL65",
+      "file": "place-core.js",
+      "find": "&& (before || after || atStart) && meansThePlace",
+      "replace": "&& meansThePlace",
+      "what": "a nickname alone at the start moves the target"
+    },
+    {
+      "id": "PL66",
+      "file": "place-core.js",
+      "find": "&& meansThePlace(words, mention.end, after)) {",
+      "replace": ") {",
+      "what": "\"in kestrel's demo\" and \"the kestrel branch\" move the target"
+    },
+    {
+      "id": "PL67",
+      "file": "place-core.js",
+      "find": "if (!before && after && first > 0 && ARTICLES",
+      "replace": "if (!before && after && first < 0 && ARTICLES",
+      "what": "\"the kestrel repo: fix it\" does not lead"
+    },
+    {
+      "id": "PL68",
+      "file": "place-core.js",
+      "find": "const { to } = words[after ? mention.end : mention.end - 1];",
+      "replace": "const { to } = words[mention.end - 1];",
+      "what": "the cue after the place counts as one of the words that may say no"
+    },
+    {
+      "id": "PL69",
+      "file": "place-core.js",
+      "find": "if (leave) return decision(\"stay\", leave);\n",
+      "replace": "",
+      "what": "\"kestrel: do not touch\" moves the target"
+    },
+    {
+      "id": "PL70",
+      "file": "place-core.js",
+      "find": "toWords(tokens, LEARN_LIMITS.leadGuardWords + 3)",
+      "replace": "toWords(tokens, LEARN_LIMITS.leadGuardWords)",
+      "what": "a leave-it phrase that ends after the third word is missed"
+    },
+    {
+      "id": "PL71",
+      "file": "place-core.js",
+      "find": "at < LEARN_LIMITS.leadGuardWords; at",
+      "replace": "at < LEARN_LIMITS.leadGuardWords - 1; at",
+      "what": "only two words after the place may say no"
+    },
+    {
+      "id": "PL72",
+      "file": "place-core.js",
+      "find": "at < LEARN_LIMITS.leadGuardWords; at",
+      "replace": "at < LEARN_LIMITS.leadGuardWords + 1; at",
+      "what": "a no in the fourth word after the place keeps the target"
+    },
+    {
+      "id": "PL73",
+      "file": "place-core.js",
+      "find": "    if (hasNeverWord(words, at + 1, NO_CLAUSE_ENDS, 1)) return PLACE_REASONS.neverWord;\n",
+      "replace": "",
+      "what": "a never-word right after the leading place says nothing"
+    },
+    {
+      "id": "PL74",
+      "file": "place-core.js",
+      "find": "    if (staysAt(words, at)) return PLACE_REASONS.stayWord;\n",
+      "replace": "",
+      "what": "\"kestrel: fix it here\" moves the target"
+    },
+    {
+      "id": "PL75",
+      "file": "place-core.js",
+      "find": "LEAVE_IT.some((phrase) => phrase.every(",
+      "replace": "LEAVE_IT.some((phrase) => phrase.some(",
+      "what": "one word of a leave-it phrase is enough"
+    },
+    {
+      "id": "PL76",
+      "file": "place-core.js",
+      "find": "if (words[end - 1].asks || (after && words[end].asks)) return false;\n",
+      "replace": "",
+      "what": "\"work on kestrel? we froze that\" moves the target"
+    },
+    {
+      "id": "PL77",
+      "file": "place-core.js",
+      "find": "if (words[end - 1].asks || (after && words[end].asks)) return false;",
+      "replace": "if (words[end - 1].asks) return false;",
+      "what": "\"the kestrel repo? we froze that\" moves the target"
+    },
+    {
+      "id": "PL78",
+      "file": "place-core.js",
+      "find": "return after || !words[end - 1].owns;",
+      "replace": "return true;",
+      "what": "\"in kestrel's demo\" is read as the place"
+    },
+    {
+      "id": "PL79",
+      "file": "place-core.js",
+      "find": "return leading.apart ? decision(\"move\", form, place)",
+      "replace": "return leading ? decision(\"move\", form, place)",
+      "what": "\"switch to vite for faster reloads\" moves the target"
+    },
+    {
+      "id": "PL80",
+      "file": "place-core.js",
+      "find": "return after || !words[end - 1].owns;",
+      "replace": "return !words[end - 1].owns;",
+      "what": "\"in kestrel's repo\" no longer means the place"
+    },
+    {
+      "id": "PL81",
+      "file": "place-core.js",
+      "find": "raw.slice(stem.length).includes(\"?\")",
+      "replace": "raw.endsWith(\"?\")",
+      "what": "a question mark before another mark is missed"
+    },
+    {
+      "id": "PL82",
+      "file": "place-core.js",
+      "find": "if (namesAnother(draft, leading.to, at, index)) return decision(\"stay\", R.tie);\n",
+      "replace": "",
+      "what": "another place named later in the draft no longer ties"
+    },
+    {
+      "id": "PL83",
+      "file": "place-core.js",
+      "find": "text.slice(from, LEARN_LIMITS.wholeDraftChars)",
+      "replace": "text.slice(from, SCAN_CHARS)",
+      "what": "another place past the first 8 KB is not seen"
+    },
+    {
+      "id": "PL84",
+      "file": "place-core.js",
+      "find": "text.slice(from, LEARN_LIMITS.wholeDraftChars)",
+      "replace": "text.slice(from)",
+      "what": "what no agent is sent is read too"
+    },
+    {
+      "id": "PL85",
+      "file": "place-core.js",
+      "find": "hits.filter((hit) => hit.at !== leader)",
+      "replace": "hits.filter((hit) => hit.at !== -1)",
+      "what": "naming the leading place again ties with itself"
+    },
+    {
+      "id": "PL86",
+      "file": "place-core.js",
+      "find": "if (others.some((hit) => !hit.common)) return true;",
+      "replace": "if (others.length) return true;",
+      "what": "a common word later in the draft ties with no cue beside it"
+    },
+    {
+      "id": "PL87",
+      "file": "place-core.js",
+      "find": "if (cueBefore(upTo, upTo.length - 1) >= 0 || cueAfter",
+      "replace": "if (cueAfter",
+      "what": "\"in docs\" later in the draft is no other place"
+    },
+    {
+      "id": "PL88",
+      "file": "place-core.js",
+      "find": "if (cueBefore(upTo, upTo.length - 1) >= 0 || cueAfter(toWords(tokens.slice(end - 1, end + 1), 2), 1)) return true;",
+      "replace": "if (cueBefore(upTo, upTo.length - 1) >= 0) return true;",
+      "what": "\"the docs folder\" later in the draft is no other place"
+    },
+    {
+      "id": "PL89",
+      "file": "place-core.js",
+      "find": "    if (work > REST_WORK) return true;\n",
+      "replace": "",
+      "what": "a long draft is read to its end however much work that takes"
+    },
+    {
+      "id": "PL90",
+      "file": "place-core.js",
+      "find": "if (end <= covered) continue;",
+      "replace": "if (end <= -1) continue;",
+      "what": "\"pebble v2\" later in the draft also names the place v2"
+    },
+    {
+      "id": "PL91",
+      "file": "place-core.js",
+      "find": "if (word && ENDS_IN_GLUE.test(raw)) word.closes = true;",
+      "replace": "",
+      "what": "words that a comma or a bracket glues together are read as one name"
+    },
+    {
+      "id": "PL92",
+      "file": "place-core.js",
+      "find": " || (key.endsWith(\"s\") && startsName(key.slice(0, -1)))",
+      "replace": "",
+      "what": "a possessive hides another place later in the draft"
+    },
+    {
+      "id": "PL93",
+      "file": "place-core.js",
+      "find": "0x201b, 0x201c",
+      "replace": "0x201c",
+      "what": "a turned single quote opens no quotation"
+    },
+    {
+      "id": "PL94",
+      "file": "place-core.js",
+      "find": "(code === APOSTROPHE || code === CURLY_APOSTROPHE) &&",
+      "replace": "code === APOSTROPHE &&",
+      "what": "a closing curly quote before the place opens no quotation"
+    },
+    {
+      "id": "PL95",
+      "file": "place-words.js",
+      "find": "  \"hands off\",\n",
+      "replace": "",
+      "what": "\"hands off\" after the place says nothing"
+    },
+    {
+      "id": "PL96",
+      "file": "place-words.js",
+      "find": "  \"out of scope\",\n",
+      "replace": "",
+      "what": "\"out of scope\" after the place says nothing"
+    },
+    {
+      "id": "PL97",
+      "file": "place-core.js",
+      "find": "apart: atStart || (before && after) || setApart",
+      "replace": "apart: atStart || setApart",
+      "what": "a cue on both sides needs a comma after it too"
+    },
+    {
+      "id": "PL98",
+      "file": "place-core.js",
+      "find": "apart: atStart || (before && after) ||",
+      "replace": "apart: atStart || before || after ||",
+      "what": "a cue on one side is enough whatever follows"
+    },
+    {
+      "id": "PL99",
+      "file": "place-core.js",
+      "find": "if (text[end - 1] === \",\") return true;\n",
+      "replace": "",
+      "what": "a comma after the place does not set it apart"
+    },
+    {
+      "id": "PL100",
+      "file": "place-core.js",
+      "find": "if (text[end - 1] === \",\") return true;",
+      "replace": "if (/[,.;]/.test(text[end - 1])) return true;",
+      "what": "a full stop or a semicolon sets the place apart"
+    },
+    {
+      "id": "PL101",
+      "file": "place-core.js",
+      "find": "return next.trim() ? SETS_THE_PLACE_APART.test(next) : end + SCAN_CHARS >= text.length;",
+      "replace": "return !next.trim() || SETS_THE_PLACE_APART.test(next);",
+      "what": "8 KB of blanks pass for the end of the draft"
+    },
+    {
+      "id": "PL102",
+      "file": "place-core.js",
+      "find": "return next.trim() ? SETS_THE_PLACE_APART.test(next) : end + SCAN_CHARS >= text.length;",
+      "replace": "return SETS_THE_PLACE_APART.test(next);",
+      "what": "a draft that ends with the place does not move"
+    },
+    {
+      "id": "PL103",
+      "file": "place-core.js",
+      "find": "(?:and|then)(?![\\p{L}\\p{N}])",
+      "replace": "(?:and|then)",
+      "what": "\"android\" and \"thenable\" pass for \"and\" and \"then\""
+    },
+    {
+      "id": "PL104",
+      "file": "place-core.js",
+      "find": "(?:and|then)(?!",
+      "replace": "(?:and)(?!",
+      "what": "\"then\" after the place does not set it apart"
+    },
+    {
+      "id": "PL105",
+      "file": "place-core.js",
+      "find": "+(?:[-\\u2013\\u2014]+(?:\\s|$)|",
+      "replace": "+(?:[-\\u2013\\u2014]+|",
+      "what": "a dash glued to the next word sets the place apart"
+    },
+    {
+      "id": "PL106",
+      "file": "place-core.js",
+      "find": "[^\\S\\r\\n\\u2028\\u2029]+(?:[-",
+      "replace": "\\s+(?:[-",
+      "what": "a bullet on the next line passes for a dash"
+    }
+  ]
+}

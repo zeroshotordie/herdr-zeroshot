@@ -3,6 +3,8 @@
 
 import { normalizeLaunchMode, REWRITE_AGENT_IDS } from "./catalog.js";
 import { DEFAULT_SLOTS, parseSlotPin } from "./discovery-core.js";
+import { normalizeOverrides } from "./history-core.js";
+import { CONSENT_WORDING_VERSION, checkConsent, consentStamp } from "./learn-core.js";
 import { isFresh } from "./time-core.js";
 
 /**
@@ -18,6 +20,15 @@ import { isFresh } from "./time-core.js";
  * @property {import("./discovery-core.js").SlotPins} slots
  * @property {import("./catalog.js").ModelEntry[]} extraModels at most 32, as written by the
  *   person: each is checked where it is used
+ * @property {boolean} learnPlaces the Places switch; counts only with a matching `learnStamp`
+ * @property {boolean} learnHabits the Habits switch; counts only with a matching `learnStamp`
+ * @property {string | null} learnStart what Auto starts from: an agent's id, LEARN_START_BUILTIN
+ *   for ZeroShot's own suggestions, null while the person has not said
+ * @property {{ home: string, wording: number } | null} learnStamp whose yes the switches are, and
+ *   to which wording
+ * @property {boolean} learnAsked the person answered the strip that offers learning
+ * @property {number} learnForgotAt when the person last pressed Forget or turned a switch off, in
+ *   milliseconds; 0 for never
  */
 
 /**
@@ -51,7 +62,26 @@ export const DEFAULT_CONFIG = Object.freeze({
   authBypass: false, // Escape hatch ("Test & Continue") for custom API-key/proxy setups
   slots: Object.freeze({ ...DEFAULT_SLOTS }),
   extraModels: Object.freeze([]),
+  // Learning stays off until the person turns a switch on. The stamp says whose yes that was.
+  learnPlaces: false,
+  learnHabits: false,
+  learnStart: null,
+  learnStamp: null,
+  learnAsked: false,
+  learnForgotAt: 0,
 });
+
+/** The settings that belong to learning. They are saved apart from the others: see saveConfig(). */
+export const LEARN_KEYS = Object.freeze([
+  "learnPlaces",
+  "learnHabits",
+  "learnStart",
+  "learnStamp",
+  "learnAsked",
+  "learnForgotAt",
+]);
+/** The answer "ZeroShot's suggestions" to the start question. */
+export const LEARN_START_BUILTIN = "builtin";
 
 // The rewrite step runs only on the CLIs of REWRITE_AGENT_IDS. A saved choice that names any other
 // agent is read as no choice ("same as the agent"), so the text is never sent to an agent the
@@ -84,6 +114,30 @@ export function normalizeSlots(raw, extraModels = []) {
 }
 
 /**
+ * @param {unknown} raw the `learnStart` entry of a settings file
+ * @returns {string | null}
+ */
+function normalizeStart(raw) {
+  if (typeof raw !== "string") return null;
+  if (raw === LEARN_START_BUILTIN) return raw;
+  // The safe-name test of History, which turns "auto" down as well.
+  return normalizeOverrides({ harness: raw }).harness;
+}
+
+/**
+ * @param {unknown} raw the `learnStamp` entry of a settings file
+ * @returns {{ home: string, wording: number } | null}
+ */
+function normalizeStamp(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const home = Object.hasOwn(obj, "home") ? (consentStamp(obj.home)?.home ?? null) : null;
+  const wording = Object.hasOwn(obj, "wording") ? obj.wording : null;
+  if (!home || typeof wording !== "number" || !Number.isInteger(wording) || wording < 1) return null;
+  return { home, wording };
+}
+
+/**
  * @param {unknown} raw free-form: a settings file as parsed, of any type
  * @returns {Config}
  */
@@ -113,7 +167,125 @@ export function normalizeConfig(raw) {
     authBypass: has("authBypass") && typeof obj.authBypass === "boolean" ? obj.authBypass : DEFAULT_CONFIG.authBypass,
     slots: normalizeSlots(has("slots") ? obj.slots : null, extraModels),
     extraModels,
+    learnPlaces: has("learnPlaces") && obj.learnPlaces === true,
+    learnHabits: has("learnHabits") && obj.learnHabits === true,
+    learnStart: has("learnStart") ? normalizeStart(obj.learnStart) : null,
+    learnStamp: has("learnStamp") ? normalizeStamp(obj.learnStamp) : null,
+    learnAsked: has("learnAsked") && obj.learnAsked === true,
+    learnForgotAt:
+      has("learnForgotAt") &&
+      typeof obj.learnForgotAt === "number" &&
+      Number.isFinite(obj.learnForgotAt) &&
+      obj.learnForgotAt > 0
+        ? obj.learnForgotAt
+        : 0,
   };
+}
+
+// ---- Learning: what is switched on ----
+
+/** @typedef {Pick<Config, "learnPlaces" | "learnHabits" | "learnStart" | "learnStamp" | "learnAsked" | "learnForgotAt">} LearnSettings */
+
+/**
+ * What learning may do right now.
+ * @typedef {object} LearningState
+ * @property {boolean} places the Places switch is on and counts
+ * @property {boolean} habits the Habits switch is on and counts
+ * @property {string | null} start the agent Auto starts from; null for the built-in rules
+ * @property {"windows" | "off" | "agreed" | "no-stamp" | "no-home" | "other-home" | "other-wording"} why
+ *   "off" when both switches are off, "agreed" when at least one counts, else why none does
+ */
+
+/**
+ * Whether the settings hold a yes that may still count. Without one there is nothing to look up:
+ * no program is started to learn whose account this is, and the learned file is not read.
+ * @param {Partial<LearnSettings>} config
+ * @returns {boolean}
+ */
+export function yesMayCount(config) {
+  return config.learnStamp?.wording === CONSENT_WORDING_VERSION;
+}
+
+/**
+ * A switch counts only while it is exactly on and the yes behind it was given by this account to
+ * the wording this release shows. On Windows nothing has been run, so nothing counts there.
+ * @param {Partial<LearnSettings> | null} config
+ * @param {unknown} realHome this account's real home folder; null while it is not known
+ * @param {unknown} platform "macos", "linux" or "windows"
+ * @returns {LearningState}
+ */
+export function learningState(config, realHome, platform) {
+  /**
+   * @param {LearningState["why"]} why
+   * @returns {LearningState}
+   */
+  const off = (why) => ({ places: false, habits: false, start: null, why });
+  if (platform === "windows") return off("windows");
+  const places = config?.learnPlaces === true;
+  const habits = config?.learnHabits === true;
+  if (!places && !habits) return off("off");
+  const { agreed, why } = checkConsent(config?.learnStamp, realHome);
+  if (!agreed) return off(why);
+  const start = habits ? (config?.learnStart ?? null) : null;
+  return { places, habits, start: start === LEARN_START_BUILTIN ? null : start, why };
+}
+
+/**
+ * The person's settings with one switch turned on: that is the yes, so it is stamped with this
+ * account and this wording. A switch whose own yes no longer counts is not carried along, and
+ * neither is a start chosen in another account. The other switch is left out while its yes counts:
+ * it stays as the file has it, where another window may have taken that yes back.
+ * @param {Partial<LearnSettings>} config
+ * @param {"places" | "habits"} which
+ * @param {unknown} realHome
+ * @returns {Partial<LearnSettings> | null} the change to save, or null when there is no real home
+ *   to stamp the yes with: then nothing may be turned on
+ */
+export function learnOnPatch(config, which, realHome) {
+  const learnStamp = consentStamp(realHome);
+  if (!learnStamp) return null;
+  const { agreed, why } = checkConsent(config.learnStamp, realHome);
+  return {
+    ...(agreed ? {} : { learnPlaces: false, learnHabits: false }),
+    ...(which === "places" ? { learnPlaces: true } : { learnHabits: true }),
+    learnStamp,
+    learnAsked: true,
+    ...(why === "other-home" ? { learnStart: null } : {}),
+  };
+}
+
+/**
+ * One switch turned off. The moment is kept: a launch that started before it saves nothing.
+ * @param {"places" | "habits"} which
+ * @param {number} now
+ * @returns {Partial<LearnSettings>}
+ */
+export function learnOffPatch(which, now) {
+  return which === "places" ? { learnPlaces: false, learnForgotAt: now } : { learnHabits: false, learnForgotAt: now };
+}
+
+/**
+ * Forget everything: both switches off and the yes taken back. The start stays, it is a setting
+ * the person chose and not something learned.
+ * @param {number} now
+ * @returns {Partial<LearnSettings>}
+ */
+export function forgetPatch(now) {
+  return { learnPlaces: false, learnHabits: false, learnStamp: null, learnForgotAt: now };
+}
+
+/**
+ * Whether a launch may still save what it learned: it started after the last Forget or switch-off.
+ * A time of forgetting that lies in the future means the clock moved back or the file was edited:
+ * it says nothing, and must not stop learning until that day comes.
+ * @param {unknown} startedAt when the launch was started, in milliseconds
+ * @param {number[]} forgotten the times of forgetting that are known
+ * @param {number} now
+ * @returns {boolean}
+ */
+export function launchMayLearn(startedAt, forgotten, now) {
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return false;
+  return forgotten.every((at) => at > now || startedAt > at);
 }
 
 // ---- Unsent draft ----

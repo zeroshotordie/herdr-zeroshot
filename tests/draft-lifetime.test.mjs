@@ -193,7 +193,7 @@ test("each first write closes what it made there and then, not when the dialog n
       await write();
       const closing = [
         `chmod 700 ${config.dataDir()}`,
-        `chmod 600 ${config.configPath()} ${config.draftPath()} ${config.historyPath()}`,
+        `chmod 600 ${config.configPath()} ${config.draftPath()} ${config.historyPath()} ${config.learnedPath()}`,
       ];
       const made = `mkdir -p ${config.dataDir()}`;
       const modes = [config.configPath(), config.dataDir(), config.draftPath()].map((file) =>
@@ -224,7 +224,7 @@ test("the dialog closes the files when it opens, and Windows is left alone", asy
   const chmods = dialog.host.execs.filter((call) => call.bin === "chmod").map((call) => call.args.join(" "));
   assert.deepEqual(chmods, [
     `700 ${config.dataDir()}`,
-    `600 ${config.configPath()} ${config.draftPath()} ${config.historyPath()}`,
+    `600 ${config.configPath()} ${config.draftPath()} ${config.historyPath()} ${config.learnedPath()}`,
   ]);
 
   const windows = sandbox.setHost(memoryHost({ platform: "windows" }));

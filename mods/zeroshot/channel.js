@@ -21,6 +21,111 @@ export const RUNNER_WIN_KEY = sharedKey("runner-win.v2");
 const HEARTBEAT_TTL_MS = 15000;
 export const STALE_CHANNEL_TTL_MS = 10 * 60 * 1000;
 
+// What a launch carries about learning, on its way through shared(): plain values, each one
+// checked for type and held to a size. A value that fails is left out, never cut into something
+// else: half a path is another folder. The store itself never travels, only this launch's picks.
+const KIND_MAX = 64;
+const ID_MAX = 96;
+const NOTE_MAX = 200;
+const NAME_MAX = 80;
+const PATH_MAX = 4096;
+const TAB_NAMES_MAX = 200;
+const MODEL_HABITS_MAX = 32;
+const PICK_PARTS = ["harness", "model", "effort"];
+const PICK_SOURCES = ["hand", "typed", "pin", "habit", "start", "builtin"];
+
+/**
+ * @param {unknown} value
+ * @param {number} max
+ * @returns {string | null} the text when it is one and fits, else null
+ */
+function shortText(value, max) {
+  return typeof value === "string" && value.length > 0 && value.length <= max ? value : null;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {Record<string, unknown> | null} the value when it is an object with named fields
+ */
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? /** @type {Record<string, unknown>} */ (value)
+    : null;
+}
+
+/**
+ * @param {unknown} value an object with a text for some of the parts
+ * @param {string[]} parts
+ * @param {(text: string) => boolean} [allowed]
+ * @returns {Record<string, unknown> | null}
+ */
+function pickParts(value, parts, allowed = () => true) {
+  const given = asRecord(value);
+  if (!given) return null;
+  const kept = [];
+  for (const part of parts) {
+    const text = shortText(given[part], ID_MAX);
+    if (text && allowed(text)) kept.push([part, text]);
+  }
+  return Object.fromEntries(kept);
+}
+
+/**
+ * @param {unknown} value the `learned` value of a job
+ * @returns {Record<string, unknown> | null} a plain copy with the keys routing reads, or null
+ */
+function learnedForQueue(value) {
+  const given = asRecord(value);
+  if (!given) return null;
+  const habit = pickParts(given.habit, ["harness", "effort"]) ?? {};
+  // The usual model of each agent. Its keys come from a file, so they go through a list of pairs.
+  const models = [];
+  for (const [agent, model] of Object.entries(asRecord(asRecord(given.habit)?.models) ?? {})) {
+    if (models.length < MODEL_HABITS_MAX && shortText(agent, ID_MAX) && shortText(model, ID_MAX)) {
+      models.push([agent, model]);
+    }
+  }
+  if (models.length > 0) habit.models = Object.fromEntries(models);
+  /** @type {Record<string, unknown>} */
+  const learned = { mainAgent: shortText(given.mainAgent, ID_MAX), habit, frozen: given.frozen === true };
+  const agent = shortText(given.agent, ID_MAX);
+  if (agent) learned.agent = agent;
+  if (PICK_SOURCES.includes(String(given.agentSource))) learned.agentSource = given.agentSource;
+  return learned;
+}
+
+/**
+ * The fields a launch carries once learning is on. A job from a dialog with learning off has none
+ * of them, and its queued copy is then the one it always was (W7).
+ * @param {Record<string, unknown>} p the job
+ * @returns {Record<string, unknown>}
+ */
+function learningFields(p) {
+  /** @type {Record<string, unknown>} */
+  const fields = {};
+  const kind = shortText(p.kind, KIND_MAX);
+  if (kind) fields.kind = kind;
+  const habitPicks = pickParts(p.habitPicks, PICK_PARTS);
+  if (habitPicks) fields.habitPicks = habitPicks;
+  const pickSources = pickParts(p.pickSources, PICK_PARTS, (source) => PICK_SOURCES.includes(source));
+  if (pickSources) fields.pickSources = pickSources;
+  if (typeof p.startedAt === "number" && Number.isFinite(p.startedAt)) fields.startedAt = p.startedAt;
+  const targetOrigin = shortText(p.targetOrigin, KIND_MAX);
+  if (targetOrigin) fields.targetOrigin = targetOrigin;
+  const placeRealPath = shortText(p.placeRealPath, PATH_MAX);
+  if (placeRealPath && !placeRealPath.includes("\0")) fields.placeRealPath = placeRealPath;
+  if (Array.isArray(p.existingTabNames)) {
+    fields.existingTabNames = p.existingTabNames.filter((name) => shortText(name, NAME_MAX)).slice(0, TAB_NAMES_MAX);
+  }
+  const newSpaceName = shortText(p.newSpaceName, NAME_MAX);
+  if (newSpaceName) fields.newSpaceName = newSpaceName;
+  const habitNote = shortText(p.habitNote, NOTE_MAX);
+  if (habitNote) fields.habitNote = habitNote;
+  const learned = learnedForQueue(p.learned);
+  if (learned) fields.learned = learned;
+  return fields;
+}
+
 export function touchWorker(setShared) {
   setShared(HEARTBEAT_KEY, Date.now());
 }
@@ -58,6 +163,7 @@ export function enqueueRequest(setShared, payload, now = Date.now()) {
     authBypass: Boolean(p.authBypass),
     attachments: Array.isArray(p.attachments) ? p.attachments.filter((x) => typeof x === "string").slice(0, 8) : [],
     hasImages: Boolean(p.hasImages),
+    ...learningFields(p),
   });
   return id;
 }

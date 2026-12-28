@@ -244,6 +244,69 @@
       "find": "const args = [\"--no-tools\", \"--no-mcp\",",
       "replace": "const args = [\"--no-mcp\",",
       "what": "Pi translator runs with tools"
+    },
+    {
+      "id": "LC01",
+      "file": "channel.js",
+      "find": "    ...learningFields(p),\n",
+      "replace": "",
+      "what": "nothing about learning reaches the worker: a queued launch loses its habit picks"
+    },
+    {
+      "id": "LC02",
+      "file": "channel.js",
+      "find": "value.length > 0 && value.length <= max ? value : null;",
+      "replace": "value.length > 0 ? value : null;",
+      "what": "a learning field of any length is queued"
+    },
+    {
+      "id": "LC03",
+      "file": "channel.js",
+      "find": "if (placeRealPath && !placeRealPath.includes(\"\\0\")) fields.placeRealPath = placeRealPath;",
+      "replace": "if (placeRealPath) fields.placeRealPath = placeRealPath;",
+      "what": "a place path with a NUL character in it is queued"
+    },
+    {
+      "id": "LC04",
+      "file": "channel.js",
+      "find": "(source) => PICK_SOURCES.includes(source)",
+      "replace": "() => true",
+      "what": "any text is queued as the source of a pick"
+    },
+    {
+      "id": "LC05",
+      "file": "channel.js",
+      "find": ".filter((name) => shortText(name, NAME_MAX)).slice(0, TAB_NAMES_MAX);",
+      "replace": ".filter((name) => shortText(name, NAME_MAX));",
+      "what": "any number of open tab names is queued"
+    },
+    {
+      "id": "LC06",
+      "file": "channel.js",
+      "find": "if (models.length < MODEL_HABITS_MAX && shortText(agent, ID_MAX) && shortText(model, ID_MAX)) {",
+      "replace": "if (shortText(agent, ID_MAX) && shortText(model, ID_MAX)) {",
+      "what": "any number of model habits is queued"
+    },
+    {
+      "id": "LC07",
+      "file": "channel.js",
+      "find": "frozen: given.frozen === true };",
+      "replace": "frozen: Boolean(given.frozen) };",
+      "what": "anything truthy is queued as frozen at Enter"
+    },
+    {
+      "id": "LC08",
+      "file": "channel.js",
+      "find": "if (kind) fields.kind = kind;",
+      "replace": "fields.kind = kind;",
+      "what": "a job from a dialog with learning off is queued with an empty kind (W7)"
+    },
+    {
+      "id": "LC09",
+      "file": "channel.js",
+      "find": "if (learned) fields.learned = learned;",
+      "replace": "if (learned && learned.mainAgent) fields.learned = learned;",
+      "what": "a job with habits and no start loses what was learned on the way to the worker"
     }
   ],
   "equivalent": [

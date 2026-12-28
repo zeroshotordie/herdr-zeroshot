@@ -8,6 +8,8 @@ body:
         **A security problem does not go here.** This page is public. Report it the private way described in SECURITY.md, in the root of this repository.
 
         Please use made-up text in examples: no real prompts, keys, names or paths.
+
+        Please do not paste the list of places and habits ZeroShot learned, or its `learned.json` file. The folded Learning card shows counts only: those are enough.
   - type: textarea
     id: what-happened
     attributes:
@@ -25,7 +27,7 @@ body:
     id: version
     attributes:
       label: Version of the mod
-      description: The release tag you installed, for example v1.1.0.
+      description: The release tag you installed, for example v1.2.0.
     validations:
       required: true
   - type: input

@@ -1,6 +1,35 @@
 # Changelog
 
-What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D37, are in [docs/decisions.md](docs/decisions.md).
+What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D85, are in [docs/decisions.md](docs/decisions.md).
+
+## [1.2.0] - 2026-12-28
+
+ZeroShot can learn your setup: the folders you work in and what you usually pick. It is off until you turn it on, it happens on your computer, and none of it is sent anywhere. If you never turn it on, the only thing you will notice is the numbered tab names below.
+
+### Added
+
+- **Places.** With the Places switch on, ZeroShot saves the folders you launch into or tick in Settings. Start a draft with one and Auto opens the work there, in its space or a new one: "kestrel: fix the build", "in kestrel, fix the build" (mind the comma), "in the kestrel repo fix the build", or the same with a nickname you gave it. A place named later in the draft moves nothing, and neither does "kestrel: do not touch" or a draft that names a second place.
+- When Auto moved the target, the header shows the place with an "auto" mark and the Launch button reads "Launch in" and its name, before you press Enter. Just before launching there, ZeroShot checks the folder is still the one it saved; if not, nothing launches and your draft is kept.
+- **Habits.** With the Habits switch on, the agent, model or effort you pick by hand on three different days running for one kind of job becomes what Auto picks for it, until you pick differently twice. A second footer line says when a pick is your usual. What you pick by hand, setting words you type and your own model pins still win.
+- Turning Habits on asks which agent Auto starts from until it has learned your picks. Nothing is preselected, and "ZeroShot's suggestions" keeps Auto as it was.
+- A strip in the dialog asks once whether ZeroShot may learn. **Choose what to learn** opens the card and turns nothing on. **No thanks** hides it for good.
+- Settings has the card "Learning: what ZeroShot remembers": the two switches, what is saved, each place and habit with Remove, **Never use** for a folder and **Allow again** to undo it, nicknames, and **Forget everything**, which deletes the file and turns both switches off. The agent Auto starts from is a setting and stays.
+- What is learned is kept in one file, `data/zeroshot/learned.json`, readable by you alone: places, the Never use list and one short state for each kind of job. No draft text, no log of launches. [What it holds, how places are matched, and the limits](docs/reference.md#learning).
+
+### Security
+
+- Nothing learned leaves your computer. With learning on, the rewrite and Jev are sent exactly what they are sent with it off, and no learned name, path or nickname is written into the agent's prompt. What you type still goes to the rewrite as before.
+- A folder is saved only from a launch into a target you chose or a space's root, or from your tick. Your home folder itself, temporary folders, the downloads folder and hidden folders need your tick. No folder is listed or scanned.
+- The learned file is not trusted when read: odd paths, unsafe names and bad nicknames are dropped, and a file that is a link or lies in a linked folder, or is damaged, too large or from a newer version is left untouched until you press Forget.
+- With no yes to the current wording from this account, the learned file is not read. With no yes to it at all, no program is run for learning either.
+- The limits are stated in [SECURITY.md](SECURITY.md#learning): the file is plain text, any program running as you can change it, the cues are English-first, and one login is one person.
+
+### Changed
+
+- A tab title that would repeat one already open in that space gains " (2)", " (3)" and so on. This is for everyone, learning on or off.
+- Moving the target no longer sends your draft to Jev again.
+- The rules for learning are D38 to D85 in [docs/decisions.md](docs/decisions.md), each with the test that holds it. The seeded-bug replay grew with them: 770 bugs are planted one at a time, and the suite notices every one. (RT-20)
+- Learning is not offered on Windows, where nothing has been run.
 
 ## [1.1.0] - 2026-12-27
 

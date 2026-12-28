@@ -18,7 +18,8 @@ export function element(kind) {
         if (key === "id") {
           target.id = args[0];
           ui()?.elements.set(args[0], target);
-        } else if (key.startsWith("on_")) target.handlers[key.slice(3)] = args.at(-1);
+        } else if (key === "tab_index") target.tab = args[0];
+        else if (key.startsWith("on_")) target.handlers[key.slice(3)] = args.at(-1);
         else if (key === "child" || key === "content") target.kids.push(args[0]?.node ?? args[0]);
         else if (key === "children") target.kids.push(...args[0].map((kid) => kid?.node ?? kid));
         else if (key === "when" && args[0]) args[1](proxy);
@@ -37,6 +38,29 @@ export const svg = () => element("svg");
 const UI_BASE = `import { element } from "gpui-kit";
 export const h_flex = () => element("h_flex");
 export const v_flex = () => element("v_flex");
+export const Input = { new: () => element("input") };
+// A one-line text box: what a test types goes in with set_value().
+export const InputState = {
+  new({ value = "", placeholder = "" } = {}) {
+    const state = {
+      text: value,
+      placeholder,
+      listeners: {},
+      on: (name, fn) => { state.listeners[name] = fn; },
+      value: () => state.text,
+      set_value: (next) => { state.text = next; },
+      focus: () => {},
+      release: () => true,
+    };
+    return state;
+  },
+};
+export const ScrollHandle = {
+  new() {
+    const handle = { shown: [], scroll_to_item: (index) => { handle.shown.push(index); } };
+    return handle;
+  },
+};
 export const Popover = { new: (id) => element("popover").id(id) };
 export const Textarea = { new: () => element("textarea") };
 export const TextareaState = {
@@ -202,6 +226,11 @@ export async function openDialog(
     },
     async pressEnter() {
       view.editor.listeners.submit({}, cx);
+      await settle();
+    },
+    /** Sends a key to the window, as the host does for one no text box took. */
+    async pressKey(key, modifiers = {}) {
+      view.onKeyDown({ key, modifiers }, cx);
       await settle();
     },
     async close() {

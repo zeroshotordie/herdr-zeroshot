@@ -37,6 +37,15 @@ const GLOBAL_IS_AS_LISTED = {
   },
 };
 
+// One probe per entry in limits.sameAsNode: true when the engine gives what Node gives. The mod
+// relies on these without a fallback, so a fallback cannot hide an engine that lost one.
+const SAME_AS_NODE = {
+  normalize: () =>
+    "cafe\u0301".normalize("NFC") === "caf\u00e9" &&
+    "\u1100\u1161".normalize("NFC") === "\uac00" &&
+    "\ud83d".normalize("NFC") === "\ud83d",
+};
+
 // One sample per entry in limits.unsupportedRegex: a pattern Node accepts and the engine does not.
 const REGEX_SAMPLE = {
   vFlag: ["[\\p{L}--[a-z]]", "v"],
@@ -88,6 +97,12 @@ export function checkLimits(limits, importMetaUrl) {
     const stillDiffers = METHOD_STILL_DIFFERS[name];
     if (!stillDiffers) wrong.push(`no check is written for ${name}`);
     else if (!stillDiffers()) wrong.push(`${name} is listed as different from Node, and here it behaves like Node`);
+  }
+
+  for (const name of Object.keys(limits.sameAsNode ?? {})) {
+    const same = SAME_AS_NODE[name];
+    if (!same) wrong.push(`no check is written for ${name}`);
+    else if (!same()) wrong.push(`${name} is listed as the same as in Node, and here it is not`);
   }
 
   for (const name of Object.keys(limits.unsupportedRegex)) {

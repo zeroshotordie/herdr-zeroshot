@@ -34,7 +34,7 @@ Before 1.1.0 went out, the project attacked its own code in four rounds: the fir
 | RT-17 | Words that name an agent, a model or an effort steered the route from anywhere in the text, a pasted document included. | P3 | Open, narrower since 1.1.0: they count only at the very start or end of your text, so a paste that starts or ends with such words still steers. [Setting words](reference.md#the-dialog). |
 | RT-18 | The rewrite also read your own global Claude Code instructions, so your private rules ended up in prompts. | P3 | Fixed in 1.0.1 |
 | RT-19 | Leftovers in the shipped files: an old prefix on the dialog's element names, and five icon names that looked like missing files. | P3 | Fixed in 1.1.0: the prefix is gone, and the icons are Herdr's own. |
-| RT-20 | The tests did not hold the safety promises: of 90 bugs planted one at a time, 58 passed the whole suite. | P1 | Fixed in 1.1.0: 390 bugs are now planted one at a time, and the tests catch every one. |
+| RT-20 | The tests did not hold the safety promises: of 90 bugs planted one at a time, 58 passed the whole suite. | P1 | Fixed in 1.1.0: 390 bugs were planted one at a time then, 770 since 1.2.0, and the tests catch every one. |
 | RT-21 | When the rewrite failed, whatever its program had printed went into the agent's prompt, with no limit. | P2 | Fixed in 1.1.0 |
 | RT-22 | An empty or nonsense reply from Jev was taken as a routing decision. | P2 | Fixed in 1.1.0 |
 | RT-23 | Rewrite programs that hung could hold one launch for more than four minutes. | P3 | Fixed in 1.1.0: 75 seconds for the whole rewrite. |

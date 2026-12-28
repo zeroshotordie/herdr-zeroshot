@@ -15,6 +15,11 @@ export function modDir(root = REPO_ROOT) {
   return path.join(root, "mods", brand.slug);
 }
 
+/** The text of one of the mod's files, for a test that holds two files against each other. */
+export function readModSource(filename, root = REPO_ROOT) {
+  return fs.readFileSync(path.join(modDir(root), filename), "utf8");
+}
+
 export async function importMod(filename, root = REPO_ROOT) {
   const full = path.join(modDir(root), filename);
   return await import(pathToFileURL(full).href);
