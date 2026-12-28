@@ -1,4 +1,4 @@
-// The strip that offers learning and the Learning card in Settings, through the real dialog.
+// The line that says learning is on, and the Learning card in Settings, through the real dialog.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDialogSandbox, openDialog } from "./dialog-harness.mjs";
@@ -20,7 +20,7 @@ import {
 import { importMod } from "./helpers.mjs";
 
 const core = await importMod("learn-core.js");
-const { LEARN_CARD, LEARN_STRIP } = await importMod("submit-core.js");
+const { LEARN_CARD, LEARN_PASSIVE_NOTICE } = await importMod("submit-core.js");
 const { sharedKey } = await importMod("brand.js");
 const sandbox = createDialogSandbox("dialog-learning");
 test.after(sandbox.cleanup);
@@ -34,6 +34,10 @@ const OPEN = [
   { id: "space-3", name: "flowers", machine: null, folder: MARIGOLD },
   { id: "space-4", name: "far", machine: "made-up-box", folder: HARBOR },
 ];
+/** Both switches turned off by the person, with nothing to look at in the file. */
+const OFF = Object.freeze({ learnPlaces: false, learnHabits: false, learnRules: 2 });
+/** The learned file by itself, for a test that writes the settings file its own way. */
+const filesOf = (store) => ({ [LEARNED_FILE]: filesWith({ store })[LEARNED_FILE] });
 const HAND = (value) => ({ value, source: "hand" });
 const HABITS = habitOf("fixing/large", { agent: HAND("codex"), effort: HAND("high") });
 
@@ -64,62 +68,62 @@ const settingsOf = (dialog) => JSON.parse(dialog.host.files.get(CONFIG_FILE));
 const savedStore = (dialog) => core.readLearned(dialog.host.files.get(LEARNED_FILE) ?? null).store;
 const cardText = (dialog) => dialog.textIn("zs-card-learning");
 
-// ---- the strip ----
+// ---- the line that says learning is on ----
 
-test("the strip is offered when the dialog opens, in the words agreed, and turns nothing on", async () => {
+test("the first time, one line says learning is on, asks nothing, and is no strip", async () => {
   const dialog = await open();
-  const strip = dialog.textIn("zs-learn-strip");
   assert.equal(
-    LEARN_STRIP.text,
-    "ZeroShot can learn which folders you work in and which agent, model and effort you usually pick, so Auto fits you. It saves this in a file on this computer, sends none of it anywhere, and you can forget it in Settings.",
+    LEARN_PASSIVE_NOTICE,
+    "ZeroShot remembers folders you use and picks you repeat, on this computer only. Switch off anytime.",
   );
-  for (const words of [LEARN_STRIP.text, "Choose what to learn", "No thanks"]) assert.ok(strip.includes(words));
-  assert.deepEqual(dialog.shell.calls, []);
-  assert.equal(settingsOf(dialog).learnAsked, undefined, "nothing is written before a button is pressed");
-
-  await dialog.close();
-  assert.equal(settingsOf(dialog).learnAsked, undefined, "closing the dialog is not an answer");
-  assert.ok((await open({ files: Object.fromEntries(dialog.host.files) })).find("zs-learn-strip"), "so it asks again");
+  assert.ok(dialog.textIn("zs-learn-notice").includes(LEARN_PASSIVE_NOTICE));
+  assert.deepEqual([dialog.view.learning.places, dialog.view.learning.habits], [true, true]);
+  assert.equal(dialog.find("zs-learn-strip"), null);
+  assert.equal(settingsOf(dialog).learnNoticeShown, undefined, "looking at it writes nothing");
 });
 
-test("No thanks is kept, says where to find it, and the strip does not come back", async () => {
+test("typing takes the line away, and it is gone for good after a launch, not after a look", async () => {
   const dialog = await open();
-  await dialog.click("zs-learn-decline");
-  assert.equal(dialog.textIn("zs-learn-strip"), LEARN_STRIP.declined);
-  assert.equal(dialog.find("zs-learn-choose"), null);
-  const { learnAsked, learnPlaces, learnHabits, learnStamp } = settingsOf(dialog);
-  assert.deepEqual([learnAsked, learnPlaces, learnHabits, learnStamp], [true, false, false, null]);
+  assert.ok(dialog.find("zs-learn-notice"));
   await dialog.type("fix the typo");
-  assert.equal(dialog.find("zs-learn-strip"), null);
-  assert.equal((await open({ settings: settingsOf(dialog) })).find("zs-learn-strip"), null);
+  assert.equal(dialog.find("zs-learn-notice"), null);
+  await dialog.close();
+  assert.notEqual(settingsOf(dialog).learnNoticeShown, true, "closing the dialog without a launch is no answer");
+
+  const again = await open({ files: Object.fromEntries(dialog.host.files) });
+  assert.ok(again.find("zs-learn-notice"), "so it is there once more");
+  await again.type("fix the typo");
+  again.view.launchMode = "raw";
+  await again.pressEnter();
+  await again.close();
+  assert.equal(settingsOf(again).learnNoticeShown, true);
+  assert.deepEqual([settingsOf(again).learnPlaces, settingsOf(again).learnHabits], [true, true], "learning stays on");
+  const later = await open({ files: Object.fromEntries(again.host.files), settings: settingsOf(again) });
+  assert.equal(later.find("zs-learn-notice"), null);
 });
 
-test("Choose opens the card and turns nothing on", async () => {
-  const dialog = await open();
-  await dialog.click("zs-learn-choose");
-  assert.equal(dialog.view.viewMode, "settings");
-  assert.match(cardText(dialog), /Learning is off/);
-  const at = dialog.find("zs-settings-scroll").kids.findIndex((kid) => kid.id === "zs-card-learning");
-  assert.deepEqual(dialog.view.settingsScroll.shown, [at], "scrolled to the card");
-  assert.deepEqual([settingsOf(dialog).learnAsked, settingsOf(dialog).learnPlaces], [true, false]);
-  await dialog.click("zs-drawer-back");
-  assert.equal(dialog.find("zs-learn-strip"), null);
+test("Settings in the line opens the card, scrolled to, with or without the note about sign-in checks", async () => {
+  for (const settings of [{}, { authBypass: true }]) {
+    const dialog = await open({ settings });
+    await dialog.click("zs-learn-notice-settings");
+    assert.equal(dialog.view.viewMode, "settings");
+    const at = dialog.find("zs-settings-scroll").kids.findIndex((kid) => kid.id === "zs-card-learning");
+    assert.deepEqual(dialog.view.settingsScroll.shown, [at]);
+    assert.deepEqual([dialog.view.learning.places, dialog.view.learning.habits], [true, true], "and switches nothing");
+    assert.equal(settingsOf(dialog).learnNoticeShown, true);
+    await dialog.click("zs-drawer-back");
+    assert.equal(dialog.find("zs-learn-notice"), null, "who has been to Settings is not told again");
+  }
 });
 
-test("the card is scrolled to when the note about sign-in checks is there too", async () => {
-  const dialog = await open({ settings: { authBypass: true } });
-  await dialog.click("zs-learn-choose");
-  const at = dialog.find("zs-settings-scroll").kids.findIndex((kid) => kid.id === "zs-card-learning");
-  assert.deepEqual(dialog.view.settingsScroll.shown, [at]);
-});
-
-test("the strip stays away from other notices, from work under way, and from Windows", async () => {
+test("the line stays away from other notices, from work under way, from Windows and from a no", async () => {
   const draft = (text) => ({ [sharedKey("draft.v1")]: { text, attachments: [], at: Date.now() } });
-  assert.ok((await open({ shared: draft("half an idea") })).find("zs-learn-strip"), "a kept draft is no obstacle");
-  const none = async (options, why) => assert.equal((await open(options)).find("zs-learn-strip"), null, why);
+  assert.ok((await open({ shared: draft("half an idea") })).find("zs-learn-notice"), "a kept draft is no obstacle");
+  const none = async (options, why) => assert.equal((await open(options)).find("zs-learn-notice"), null, why);
   await none({ platform: "windows" }, "Windows");
-  await none({ settings: learningOn() }, "learning is on");
-  await none({ settings: { learnAsked: true } }, "answered before");
+  await none({ settings: learningOn({ learnNoticeShown: true }) }, "seen before");
+  await none({ settings: { learnAsked: true } }, "No thanks in 1.2.0 still counts");
+  await none({ settings: OFF }, "both switches off");
   await none({ shared: draft("word ".repeat(20000)) }, "the long-text line is there");
   const attached = {
     [sharedKey("draft.v1")]: { text: "", attachments: [{ path: "/srv/a.txt", name: "a.txt" }], at: Date.now() },
@@ -128,9 +132,25 @@ test("the strip stays away from other notices, from work under way, and from Win
 
   const later = await open();
   later.view.error = "something else to say";
-  assert.equal(later.find("zs-learn-strip"), null);
-  later.view.error = null;
-  assert.equal(later.find("zs-learn-strip"), null, "and it does not come back in the middle of things");
+  assert.equal(later.find("zs-learn-notice"), null);
+
+  const signedOut = await open();
+  assert.ok(signedOut.find("zs-learn-notice"));
+  signedOut.view.authMap = { claude: { status: "signed_out" }, codex: { status: "signed_out" } };
+  assert.equal(signedOut.find("zs-learn-notice"), null, "signing in comes first");
+});
+
+test("a damaged settings file switches learning off, says so, and is left as it is", async () => {
+  const dialog = await open({ files: { [CONFIG_FILE]: "{ damaged", ...filesOf(storeWith([KESTREL])) } });
+  assert.equal(dialog.find("zs-learn-notice"), null);
+  assert.deepEqual([dialog.view.learning.places, dialog.view.learning.habits], [false, false]);
+  await dialog.click("zs-gear-btn");
+  assert.match(dialog.textIn("zs-learn-damaged"), /settings file could not be read, so learning is off/);
+  assert.equal(dialog.find("zs-learn-places"), null, "no switch that could not be saved");
+  await dialog.click("zs-toggle-focus");
+  assert.equal(dialog.host.files.get(CONFIG_FILE), "{ damaged");
+  await dialog.close();
+  assert.equal(dialog.host.files.get(CONFIG_FILE), "{ damaged");
 });
 
 // ---- the card ----
@@ -174,6 +194,16 @@ test("a switch turned on is stamped with this account, one switch at a time", as
   assert.deepEqual([settingsOf(dialog).learnPlaces, settingsOf(dialog).learnHabits], [true, true]);
 });
 
+test("a switch turned on brings back what was learned before, and the folders of the open spaces", async () => {
+  const store = storeWith([HARBOR], (had) => core.stampLearnedHome(had, HOME));
+  const dialog = await openCard({ settings: { learnAsked: true }, store });
+  assert.equal(dialog.find("zs-learn-places-fold"), null, "nothing was looked at while learning was off");
+  await dialog.click("zs-learn-places");
+  assert.equal(dialog.textIn("zs-learn-places-fold"), "Show 1 place");
+  const paths = dialog.view.activePlacesList.map((place) => place.path);
+  for (const path of [HARBOR, KESTREL, MARIGOLD]) assert.ok(paths.includes(path), path);
+});
+
 test("without a home folder to stamp the yes with, nothing is turned on", async () => {
   const dialog = await openCard({ settings: { learnAsked: true }, shell: shellHost({ slow: ["paths"] }) });
   await dialog.click("zs-learn-places");
@@ -192,13 +222,12 @@ test("a yes that could not be saved is taken back, and the card says so", async 
   assert.match(dialog.textIn("zs-learn-message"), /Could not save settings: disk full/);
 });
 
-test("the start question: ready agents and ZeroShot's suggestions, nothing chosen for the person", async () => {
+test("the default agent: ZeroShot's own choice first and chosen already, then the ready agents", async () => {
   const dialog = await openCard({ settings: { learnAsked: true }, agents: ["claude", "codex", "opencode"] });
-  assert.equal(dialog.find("zs-learn-start-builtin"), null, "not asked while Habits is off");
+  assert.equal(dialog.find("zs-learn-start-builtin"), null, "not there while Habits is off");
   await dialog.click("zs-learn-habits");
-  assert.ok(cardText(dialog).includes("Until it learns my picks, Auto starts from:"));
-  assert.ok(cardText(dialog).includes("ZeroShot's suggestions"));
-  assert.equal(settingsOf(dialog).learnStart, null);
+  assert.match(cardText(dialog), /Default agent \(before habits form\)\s+Auto \(ZeroShot\)\s+Claude/);
+  assert.ok(!settingsOf(dialog).learnStart || settingsOf(dialog).learnStart === "builtin", "nothing was chosen");
   dialog.view.authMap = { codex: { status: "signed_out" } };
   assert.equal(dialog.find("zs-learn-start-codex"), null, "signed out");
   await dialog.click("zs-learn-start-opencode");
@@ -207,34 +236,90 @@ test("the start question: ready agents and ZeroShot's suggestions, nothing chose
   assert.equal(settingsOf(dialog).learnStart, "builtin");
 
   const alone = await openCard({ settings: learningOn({ learnStart: null }), agents: ["claude"] });
-  assert.equal(alone.find("zs-learn-start-builtin"), null, "one agent: nothing to ask");
+  assert.equal(alone.find("zs-learn-start-builtin"), null, "one agent: nothing to choose");
 });
 
-test("Add open spaces: nothing ticked at first, only the ticked ones are saved, by real path", async () => {
-  const link = { [KESTREL]: HARBOR };
+test("Add folder: the folder picked is a place Auto may use, by its real path, wherever it lies", async () => {
+  const asked = [];
+  let picked = "/srv/sandbox/link";
+  const pickFolder = async (options) => {
+    asked.push(options);
+    return picked;
+  };
   const dialog = await openCard({
     settings: learningOn({ learnHabits: false }),
     store: storeWith([MARIGOLD]),
-    shell: shellHost({ links: link }),
+    shell: shellHost({ links: { "/srv/sandbox/link": HARBOR } }),
+    host: { pickFolder },
   });
-  await dialog.click("zs-learn-spaces");
-  assert.match(cardText(dialog), /sandbox.*birds/s);
-  assert.doesNotMatch(cardText(dialog), /flowers|far/, "a place already, or on another machine");
-  assert.equal(dialog.find("zs-learn-spaces-add"), null, "nothing is ticked");
-  await dialog.click("zs-learn-space-0");
-  await dialog.click("zs-learn-space-1");
-  await dialog.click("zs-learn-space-0");
-  assert.equal(dialog.textIn("zs-learn-spaces-add"), "Add 1 place");
-  await dialog.click("zs-learn-spaces-add");
-  const { places } = savedStore(dialog);
+  await dialog.click("zs-learn-add-folder");
+  assert.equal(asked.length, 1);
+  const kept = () => savedStore(dialog).places.map((place) => [place.path, place.approved]);
+  assert.deepEqual(kept(), [
+    [MARIGOLD, true],
+    [HARBOR, true],
+  ]);
+  assert.match(dialog.textIn("zs-learn-message"), /^Added harbor\. Auto may open work there\.$/);
+  picked = "/tmp/pebble";
+  await dialog.click("zs-learn-add-folder");
+  assert.deepEqual(kept()[2], ["/tmp/pebble", true], "picking it is the yes a folder there needs");
+  await dialog.click("zs-drawer-back");
+  await dialog.type("in the harbor repo, fix the typo");
+  assert.equal(dialog.view.target.folder, HARBOR, "and it counts at once");
+});
+
+test("Add folder takes a folder off the Never use list, and says so", async () => {
+  const dialog = await openCard({
+    settings: learningOn(),
+    store: storeWith([MARIGOLD], (had) => ({ ...had, blocked: [HARBOR, KESTREL] })),
+    host: { pickFolder: async () => HARBOR },
+  });
+  await dialog.click("zs-learn-add-folder");
+  const { places, blocked } = savedStore(dialog);
+  assert.deepEqual([places.map((place) => place.path), blocked], [[MARIGOLD, HARBOR], [KESTREL]]);
+  assert.match(dialog.textIn("zs-learn-message"), /no longer on the list of folders never to use/);
+});
+
+test("Add folder: a folder that cannot be checked, or none picked, changes nothing", async () => {
+  const cases = [
+    [async () => null, null],
+    [async () => HARBOR, /could not be checked, so it was not added/],
+    [() => Promise.reject(new Error("no dialog")), /Could not pick a folder: no dialog/],
+  ];
+  for (const [pickFolder, says] of cases) {
+    const shell = shellHost({ gone: [HARBOR] });
+    const dialog = await openCard({
+      settings: learningOn(),
+      store: storeWith([MARIGOLD]),
+      shell,
+      host: { pickFolder },
+    });
+    const before = dialog.host.files.get(LEARNED_FILE);
+    await dialog.click("zs-learn-add-folder");
+    assert.equal(dialog.host.files.get(LEARNED_FILE), before);
+    if (says) assert.match(dialog.textIn("zs-learn-message"), says);
+    else assert.equal(dialog.find("zs-learn-message"), null);
+  }
+});
+
+test("Add folder: a full list is named as the reason, and nothing is dropped to make room", async () => {
+  const folders = Array.from({ length: 300 }, (_, i) => `${HOME}/work/made-up-${i}`);
+  const dialog = await openCard({
+    settings: learningOn(),
+    store: storeWith(folders),
+    host: { pickFolder: async () => HARBOR },
+  });
+  await dialog.click("zs-learn-add-folder");
+  assert.equal(dialog.textIn("zs-learn-message"), "It keeps at most 300 places. Remove one to add another.");
   assert.deepEqual(
-    places.map((place) => [place.path, place.approved]),
-    [
-      [MARIGOLD, true],
-      [HARBOR, true],
-    ],
+    savedStore(dialog).places.map((place) => place.path),
+    folders,
   );
-  assert.equal(dialog.find("zs-learn-spaces-cancel"), null, "the checklist closes");
+});
+
+test("Add folder is there only while Places is on", async () => {
+  const dialog = await openCard({ settings: learningOn({ learnPlaces: false }) });
+  assert.equal(dialog.find("zs-learn-add-folder"), null);
 });
 
 test("lists are folded, show names without paths, and open a row at a time", async () => {
@@ -324,8 +409,10 @@ test("Remove, Never use and the tick do what they say", async () => {
   await dialog.click("zs-learn-place-0");
   await dialog.click("zs-learn-place-never");
   assert.deepEqual([savedStore(dialog).places.length, savedStore(dialog).blocked], [1, [MARIGOLD]]);
-  await dialog.click("zs-learn-spaces");
-  assert.doesNotMatch(cardText(dialog), /flowers/, "a folder never to use is not offered");
+  assert.ok(
+    dialog.view.activePlacesList.every((place) => place.path !== MARIGOLD),
+    "not while a space is open there either",
+  );
 });
 
 test("habits are worded as the person's own picks, and Remove starts them again from nothing", async () => {
@@ -348,32 +435,42 @@ test("a habit too old to follow is listed as what it is, and not counted as a ha
   );
 });
 
-test("turning a switch off works at once, then asks whether to keep what it learned", async () => {
+test("a switch is a pause: off and on at once, with no question, and what was learned is kept", async () => {
   const dialog = await openCard({
     settings: learningOn(),
     store: storeWith([KESTREL], (had) => ({ ...had, habits: HABITS.habits, blocked: [HARBOR] })),
   });
+  const kept = dialog.host.files.get(LEARNED_FILE);
   const before = Date.now();
   await dialog.click("zs-learn-places");
   assert.equal(settingsOf(dialog).learnPlaces, false);
-  assert.ok(settingsOf(dialog).learnForgotAt >= before);
-  assert.match(dialog.textIn("zs-learn-ask-places"), /1 place.*Keep what it learned.*Forget it/s);
-  await dialog.click("zs-learn-keep");
-  assert.equal(dialog.find("zs-learn-ask-places"), null);
-  assert.equal(savedStore(dialog).places.length, 1);
-
-  await dialog.click("zs-learn-places");
-  assert.match(dialog.textIn("zs-learn-ask-places"), /1 place.*Keep what it learned before.*Start fresh/s);
-  await dialog.click("zs-learn-keep");
-  await dialog.click("zs-learn-places");
-  await dialog.click("zs-learn-drop");
-  assert.deepEqual([savedStore(dialog).places, savedStore(dialog).blocked], [[], [HARBOR]], "Never use stays");
-  assert.equal(savedStore(dialog).habits.length, HABITS.habits.length);
-
+  assert.ok(settingsOf(dialog).learnForgotAt >= before, "a launch on its way teaches nothing now");
+  assert.equal(dialog.view.placeIndex, null, "nothing moves any more");
+  assert.equal(dialog.textIn("zs-learn-places-fold"), "Show 1 place", "what is kept is still shown");
   await dialog.click("zs-learn-habits");
-  await dialog.click("zs-learn-drop");
-  assert.deepEqual(savedStore(dialog).habits, []);
-  assert.equal(settingsOf(dialog).learnStart, "builtin", "the start is a setting, not something learned");
+  assert.deepEqual([settingsOf(dialog).learnPlaces, settingsOf(dialog).learnHabits], [false, false]);
+  const asks = dialog.ids().filter((id) => /^zs-learn-(ask|keep|drop)/.test(id));
+  assert.deepEqual(asks, []);
+  assert.equal(dialog.host.files.get(LEARNED_FILE), kept);
+
+  await dialog.click("zs-learn-places");
+  await dialog.click("zs-learn-habits");
+  assert.deepEqual([settingsOf(dialog).learnPlaces, settingsOf(dialog).learnHabits], [true, true]);
+  assert.equal(dialog.host.files.get(LEARNED_FILE), kept);
+  await dialog.click("zs-drawer-back");
+  await dialog.type("in the kestrel repo, fix the typo");
+  assert.equal(dialog.view.target.folder, KESTREL, "and it is used again");
+});
+
+test("switched off without ever having been asked, Settings still shows what was kept", async () => {
+  const store = storeWith([KESTREL], (had) => core.stampLearnedHome(had, HOME));
+  const dialog = await openCard({ settings: {}, store });
+  await dialog.click("zs-learn-places");
+  await dialog.click("zs-learn-habits");
+  const later = await openCard({ files: Object.fromEntries(dialog.host.files), settings: settingsOf(dialog) });
+  assert.match(cardText(later), /Learning is off/);
+  assert.equal(later.textIn("zs-learn-places-fold"), "Show 1 place");
+  assert.ok(later.find("zs-learn-forget"));
 });
 
 test("a launch on its way teaches nothing after a switch-off or a Forget that could not reach the settings", async () => {
@@ -398,12 +495,6 @@ test("a launch on its way teaches nothing after a switch-off or a Forget that co
     );
     assert.equal(taught.reason, "dropped", presses[0]);
   }
-});
-
-test("with nothing learned there is nothing to ask", async () => {
-  const dialog = await openCard({ settings: learningOn() });
-  await dialog.click("zs-learn-places");
-  assert.equal(dialog.find("zs-learn-ask-places"), null);
 });
 
 test("Forget everything asks in place, then the file is gone and both switches are off", async () => {
@@ -454,38 +545,35 @@ test("after Forget everything, Settings starts no program again and has nothing 
   assert.equal(later.find("zs-learn-forget"), null);
 });
 
-test("with no yes that counts, no program runs for a switch that is on and the learned file is not read", async () => {
-  const older = { home: HOME, wording: core.CONSENT_WORDING_VERSION + 1 };
+test("switched off with nothing kept, no program runs and the learned file is not read", async () => {
+  const reads = [];
   const store = storeWith([KESTREL]);
-  const openAndList = async (learnStamp) => {
-    const settings = learningOn({ learnStamp });
-    const files = new Map(Object.entries(filesWith({ settings, store })));
-    const reads = [];
-    const readTextFile = async (file) => {
-      reads.push(file);
-      return files.get(file) ?? null;
-    };
-    const dialog = await openCard({ settings, store, host: { readTextFile } });
-    assert.ok(reads.includes(CONFIG_FILE), "the reads are seen");
-    return { dialog, readIt: reads.includes(LEARNED_FILE) };
+  const files = new Map(Object.entries(filesWith({ settings: OFF, store })));
+  const readTextFile = async (file) => {
+    reads.push(file);
+    return files.get(file) ?? null;
   };
-  assert.equal((await openAndList({ home: HOME, wording: core.CONSENT_WORDING_VERSION })).readIt, true);
-  for (const learnStamp of [null, older]) {
-    const { dialog, readIt } = await openAndList(learnStamp);
-    assert.deepEqual([dialog.shell.calls, readIt], [[], false]);
-    assert.match(cardText(dialog), /Learning is off/);
-    assert.equal(Boolean(dialog.find("zs-learn-forget")), learnStamp !== null, "what an older yes left can be removed");
-  }
-  // Another account's yes: one call finds out whose account this is, and the file stays unread.
-  const { dialog, readIt } = await openAndList({ home: "/srv/harbor", wording: core.CONSENT_WORDING_VERSION });
-  assert.deepEqual([[...new Set(dialog.shell.uses())], readIt], [["paths"], false]);
-  assert.ok(dialog.find("zs-learn-forget"));
+  const dialog = await openCard({ settings: OFF, store, host: { readTextFile } });
+  assert.ok(reads.includes(CONFIG_FILE), "the reads are seen");
+  assert.deepEqual([dialog.shell.calls, reads.includes(LEARNED_FILE)], [[], false]);
+  assert.match(cardText(dialog), /Learning is off/);
 });
 
-test("the button to forget stays while an emptied file is still there", async () => {
+test("a yes to another wording is not acted on, but what it may have left can be forgotten", async () => {
+  const settings = { ...OFF, learnStamp: { ...core.consentStamp(HOME), wording: 99 } };
+  const dialog = await openCard({ settings, store: storeWith([KESTREL]) });
+  assert.deepEqual(dialog.shell.calls, [], "nothing was looked at");
+  await dialog.click("zs-learn-forget");
+  await dialog.click("zs-learn-forget-yes");
+  assert.equal(dialog.host.files.has(LEARNED_FILE), false);
+});
+
+test("the button to forget stays while a file with nothing in it is still there", async () => {
   const dialog = await openCard({ settings: learningOn({ learnHabits: false }), store: storeWith([KESTREL]) });
+  await dialog.click("zs-learn-places-fold");
+  await dialog.click("zs-learn-place-0");
+  await dialog.click("zs-learn-place-remove");
   await dialog.click("zs-learn-places");
-  await dialog.click("zs-learn-drop");
   assert.equal(savedStore(dialog).places.length, 0);
   await dialog.click("zs-learn-forget");
   await dialog.click("zs-learn-forget-yes");
@@ -543,11 +631,11 @@ test("a link in the file's place is left alone, and the card says learning is of
 });
 
 test("a damaged file is left alone until Forget removes it", async () => {
-  const dialog = await openCard({ settings: learningOn(), files: { [LEARNED_FILE]: "{ damaged" } });
+  const files = { [LEARNED_FILE]: "{ damaged" };
+  const dialog = await openCard({ settings: learningOn(), files, host: { pickFolder: async () => HARBOR } });
   assert.match(cardText(dialog), /The learned file is damaged, so learning is paused/);
-  await dialog.click("zs-learn-spaces");
-  await dialog.click("zs-learn-space-0");
-  await dialog.click("zs-learn-spaces-add");
+  assert.deepEqual(dialog.view.activePlacesList, [], "nor do open spaces count: who may be used is not known");
+  await dialog.click("zs-learn-add-folder");
   assert.match(dialog.textIn("zs-learn-message"), /damaged/);
   assert.equal(dialog.host.files.get(LEARNED_FILE), "{ damaged");
   await dialog.click("zs-learn-forget");
@@ -555,25 +643,54 @@ test("a damaged file is left alone until Forget removes it", async () => {
   assert.equal(dialog.host.files.has(LEARNED_FILE), false);
 });
 
-test("what was learned in another account is said, not used, and can be forgotten", async () => {
-  const settings = learningOn({ learnStamp: { home: "/home/harbor", wording: core.CONSENT_WORDING_VERSION } });
-  const dialog = await openCard({ settings, store: storeWith([KESTREL]) });
-  assert.match(cardText(dialog), /Learning is off.*learned in another account/s);
+test("what was learned in another account is said, not used, not changed, and can be forgotten", async () => {
+  const store = storeWith([KESTREL], (had) => core.stampLearnedHome(had, "/home/harbor"));
+  const dialog = await openCard({ settings: {}, store, host: { pickFolder: async () => MARIGOLD } });
+  const before = dialog.host.files.get(LEARNED_FILE);
+  assert.match(cardText(dialog), /learned in another account/);
+  assert.doesNotMatch(cardText(dialog), /Learning is off/, "the switches are on");
   assert.deepEqual([dialog.view.learning.places, dialog.view.learning.habits], [false, false]);
-  assert.ok(dialog.find("zs-learn-forget"));
-  await dialog.click("zs-learn-places");
-  assert.deepEqual(
-    [settingsOf(dialog).learnPlaces, settingsOf(dialog).learnHabits],
-    [true, false],
-    "one yes at a time",
-  );
-  assert.match(dialog.textIn("zs-learn-ask-places"), /Start fresh/);
+  assert.equal(dialog.find("zs-learn-places-fold"), null, "and what it holds is not shown");
+  await dialog.click("zs-learn-add-folder");
+  assert.equal(dialog.host.files.get(LEARNED_FILE), before);
+  assert.equal(dialog.view.card.failed, true);
+  await dialog.click("zs-learn-forget");
+  await dialog.click("zs-learn-forget-yes");
+  assert.equal(dialog.host.files.has(LEARNED_FILE), false);
 });
 
-test("a yes to an older wording is asked for again", async () => {
-  const settings = learningOn({ learnStamp: { home: HOME, wording: core.CONSENT_WORDING_VERSION + 1 } });
-  const dialog = await openCard({ settings });
-  assert.match(cardText(dialog), /Learning is off.*saves other things than you agreed to/s);
+test("a press on a switch does not take over a learned file that says nobody's name: only Forget lets go of it", async () => {
+  for (const settings of [{}, { learnAsked: true }]) {
+    const dialog = await openCard({ settings, store: storeWith([KESTREL]) });
+    const before = dialog.host.files.get(LEARNED_FILE);
+    for (let press = 0; press < 3; press++) await dialog.click("zs-learn-places");
+    if (!settingsOf(dialog).learnPlaces) await dialog.click("zs-learn-places");
+    assert.equal(settingsOf(dialog).learnPlaces, true, "the switch itself is on");
+    assert.equal(settingsOf(dialog).learnStamp ?? null, null);
+    assert.equal(dialog.view.learning.places, false);
+    assert.match(cardText(dialog), /learned in another account/);
+    assert.equal(dialog.host.files.get(LEARNED_FILE), before);
+
+    await dialog.click("zs-learn-forget");
+    await dialog.click("zs-learn-forget-yes");
+    assert.equal(dialog.host.files.has(LEARNED_FILE), false);
+    await dialog.click("zs-learn-places");
+    assert.deepEqual(settingsOf(dialog).learnStamp, core.consentStamp(HOME), "and then it starts anew");
+    assert.equal(dialog.view.learning.places, true);
+  }
+});
+
+test("a file from 1.2.0 with this account's yes is used, and marked at the next change", async () => {
+  const dialog = await openCard({
+    settings: learningOn(),
+    store: storeWith([KESTREL]),
+    host: { pickFolder: async () => HARBOR },
+  });
+  assert.equal(savedStore(dialog).home, null, "the setup");
+  assert.equal(dialog.textIn("zs-learn-places-fold"), "Show 1 place");
+  await dialog.click("zs-learn-add-folder");
+  assert.equal(savedStore(dialog).home, HOME);
+  assert.equal(savedStore(dialog).places.length, 2);
 });
 
 test("all 300 places ticked is said in the card", async () => {
@@ -609,23 +726,6 @@ test("a switch turned on in a window from before a Forget does not bring the oth
   assert.deepEqual([dialog.view.learning.places, dialog.view.learning.habits], [true, false]);
 });
 
-test("a folder that needs a tick can be ticked as an open space, and only while Places is on", async () => {
-  const tmp = "/tmp/pebble";
-  const store = core.learnPlaceFromLaunch(
-    core.emptyLearned(),
-    { folder: tmp, spaceRoot: tmp, home: HOME, tempDirs: ["/tmp"] },
-    core.dayStamp(Date.now()),
-  ).store;
-  const host = { spaces: () => [{ id: "space-1", name: "pebble", active: true, machine: null, folder: tmp }] };
-  const dialog = await openCard({ settings: learningOn(), store, host });
-  await dialog.click("zs-learn-spaces");
-  await dialog.click("zs-learn-space-0");
-  await dialog.click("zs-learn-spaces-add");
-  assert.equal(savedStore(dialog).places[0].approved, true);
-  await dialog.click("zs-learn-places");
-  assert.equal(dialog.find("zs-learn-spaces"), null);
-});
-
 test("a damaged file can be forgotten with learning off", async () => {
   const settings = learningOn({ learnPlaces: false, learnHabits: false });
   const dialog = await openCard({ settings, files: { [LEARNED_FILE]: "{ damaged" } });
@@ -635,11 +735,17 @@ test("a damaged file can be forgotten with learning off", async () => {
 });
 
 test("one press in the card at a time", async () => {
-  const dialog = await openCard({ settings: { learnAsked: true }, shell: shellHost({ slow: ["paths"] }) });
+  let asked = 0;
+  const pickFolder = () => {
+    asked++;
+    return new Promise(() => {});
+  };
+  const dialog = await openCard({ settings: learningOn(), host: { pickFolder } });
+  await dialog.click("zs-learn-add-folder");
+  await dialog.click("zs-learn-add-folder");
   await dialog.click("zs-learn-places");
-  await dialog.click("zs-learn-places");
-  await dialog.click("zs-learn-habits");
-  assert.equal(dialog.shell.uses().filter((use) => use === "paths").length, 1);
+  assert.equal(asked, 1);
+  assert.equal(settingsOf(dialog).learnPlaces, true, "a press meanwhile is dropped, not kept for later");
 });
 
 test("every button and list of learning can be reached with the keyboard, and has an id of its own kind", async () => {
@@ -650,7 +756,6 @@ test("every button and list of learning can be reached with the keyboard, and ha
   await dialog.click("zs-learn-places-fold");
   await dialog.click("zs-learn-habits-fold");
   await dialog.click("zs-learn-place-0");
-  await dialog.click("zs-learn-spaces");
   const walk = (node, inside, out) => {
     if (!node || typeof node !== "object") return out;
     if (node.handlers.click) out.push(node);
@@ -658,7 +763,7 @@ test("every button and list of learning can be reached with the keyboard, and ha
     return out;
   };
   const clickable = walk(dialog.find("zs-card-learning"), true, []);
-  assert.ok(clickable.length >= 12);
+  assert.ok(clickable.length >= 11);
   for (const node of clickable) {
     assert.match(String(node.id), /^zs-learn-/);
     assert.equal(node.tab, 0, node.id);

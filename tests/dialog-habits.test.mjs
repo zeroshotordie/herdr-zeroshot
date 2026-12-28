@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDialogSandbox, openDialog } from "./dialog-harness.mjs";
-import { filesWith, habitOf, LEARNED_FILE, learningOn, START, shellHost } from "./fixtures/learning.mjs";
+import { filesWith, HOME, habitOf, LEARNED_FILE, learningOn, START, shellHost } from "./fixtures/learning.mjs";
 import { importMod } from "./helpers.mjs";
 
 const core = await importMod("learn-core.js");
@@ -35,6 +35,16 @@ async function open({
 }
 const saved = (dialog) => core.readLearned(dialog.host.files.get(LEARNED_FILE) ?? null).store;
 const launch = (dialog) => dialog.host.commands.find((call) => call.name === "tab.new")?.args;
+/** Picks one of the buttons in the Customize tray, which is folded until it is asked for. */
+async function customize(dialog, id) {
+  if (!dialog.find("zs-controls")) await dialog.click("zs-customize-toggle");
+  await dialog.click(id);
+}
+/** Presses Enter, and lets the Undo pill run out: only then is a launch learned from. */
+async function launchAndKeep(dialog) {
+  await dialog.pressEnter();
+  await dialog.letPillsGo();
+}
 const states = (dialog) => Object.fromEntries(saved(dialog).habits.map((state) => [state.part, state]));
 
 async function onDay(offset, body) {
@@ -77,7 +87,9 @@ test("with Habits off a habit in the file changes nothing", async () => {
     store: CODEX,
     settings: { ...learningOn({ learnHabits: false }), defaultLaunchMode: "raw" },
   });
-  const never = await open({ settings: { defaultLaunchMode: "raw" } });
+  const never = await open({
+    settings: { defaultLaunchMode: "raw", learnPlaces: false, learnHabits: false, learnRules: 2 },
+  });
   for (const dialog of [off, never]) await dialog.type(FIX);
   // The time the reading took is the one part of a route that differs between two readings.
   const { jevMeta: _took, ...route } = off.view.routePlan;
@@ -130,8 +142,8 @@ test("hand picks on three days form a habit; the same day counts once", async ()
   const pickCodex = async () => {
     const dialog = await open({ store });
     await dialog.type(FIX);
-    await dialog.click("zs-h-codex");
-    await dialog.pressEnter();
+    await customize(dialog, "zs-h-codex");
+    await launchAndKeep(dialog);
     assert.equal(launch(dialog).argv[0], "codex");
     store = saved(dialog);
     return states(dialog).agent;
@@ -150,8 +162,8 @@ test("hand picks on three days form a habit; the same day counts once", async ()
     for (const expected of ["codex", null]) {
       const other = await open({ store });
       await other.type(FIX);
-      await other.click("zs-h-claude");
-      await other.pressEnter();
+      await customize(other, "zs-h-claude");
+      await launchAndKeep(other);
       store = saved(other);
       assert.equal(states(other).agent.active, expected);
     }
@@ -169,44 +181,47 @@ test("a pick Auto made and the person left alone clears the count", async () => 
   ).store;
   const dialog = await open({ store });
   await dialog.type(FIX);
-  await dialog.pressEnter();
+  await launchAndKeep(dialog);
   assert.deepEqual(saved(dialog).habits, []);
 });
 
 test("a hand pick made because the usual agent is missing counts for nothing", async () => {
   const dialog = await open({ store: CODEX, agents: ["claude", "opencode"] });
   await dialog.type(FIX);
-  await dialog.click("zs-h-claude");
-  await dialog.pressEnter();
+  await customize(dialog, "zs-h-claude");
+  await launchAndKeep(dialog);
   assert.deepEqual([states(dialog).agent.active, states(dialog).agent.against], ["codex", 0]);
 });
 
 test("with one agent there is no agent habit, only model and effort", async () => {
   const dialog = await open({ agents: ["claude"] });
   await dialog.type(FIX);
-  await dialog.click("zs-h-claude");
-  await dialog.click("zs-eff-high");
-  await dialog.pressEnter();
+  await customize(dialog, "zs-h-claude");
+  await customize(dialog, "zs-eff-high");
+  await launchAndKeep(dialog);
   assert.deepEqual(Object.keys(states(dialog)), ["effort"]);
 });
 
 test("an effort counts as it was clicked", async () => {
   const dialog = await open();
   await dialog.type(FIX);
-  await dialog.click("zs-eff-low");
-  await dialog.pressEnter();
+  await customize(dialog, "zs-eff-low");
+  await launchAndKeep(dialog);
   assert.equal(states(dialog).effort.trying, "low");
 });
 
 test("with only Habits on the file holds no folder names or paths", async () => {
   const dialog = await open();
   await dialog.type(FIX);
-  await dialog.click("zs-h-codex");
-  await dialog.pressEnter();
+  await customize(dialog, "zs-h-codex");
+  await launchAndKeep(dialog);
   const text = dialog.host.files.get(LEARNED_FILE);
   assert.ok(saved(dialog).habits.length > 0);
   assert.deepEqual([saved(dialog).places, saved(dialog).blocked], [[], []]);
-  assert.ok(!text.replaceAll(KIND, "").includes("/") && !text.includes("sandbox"));
+  // The home folder is the one path in it: it says whose file this is.
+  assert.equal(JSON.parse(text).home, HOME);
+  const rest = text.replaceAll(HOME, "").replaceAll(KIND, "");
+  assert.ok(!rest.includes("/") && !rest.includes("sandbox"));
 });
 
 test("with Jev on, a habit and a typed word are honoured as they are with it off", async () => {
@@ -242,11 +257,12 @@ test("with Jev on, a habit and a typed word are honoured as they are with it off
 test("the corner runner records the picks its job carries", async () => {
   const maker = await open();
   await maker.type(FIX);
-  await maker.click("zs-h-codex");
+  await customize(maker, "zs-h-codex");
   const job = { ...maker.view.buildJob(true), id: "job-of-the-runner" };
   assert.equal(job.folder, START);
   const runner = await open({ props: { role: "runner", jobId: "j1", job } });
   await runner.advance(10);
+  await runner.letPillsGo();
   assert.equal(launch(runner).argv[0], "codex");
   assert.equal(states(runner).agent.trying, "codex");
 });

@@ -2,7 +2,7 @@
 // Final Jev/Local Route) to authenticated local CLIs, Herdr's tab.new / space.new commands,
 // privacy-safe routing history, and toast notifications.
 
-import { checking, exec, home, notify, run, window as win } from "herdr";
+import { checking, exec, home, notify, run, spaces, window as win } from "herdr";
 import { DISPLAY_NAME } from "./brand.js";
 import {
   acceptRewriteFolder,
@@ -23,12 +23,14 @@ import {
 import { resolveSlotModelForHarness } from "./discovery-core.js";
 import { appendRoutingHistory } from "./history.js";
 import { queryJevInterrogation, queryJevRouting } from "./jev.js";
+import { LEARN_LIMITS } from "./learn-core.js";
 import {
   extractStructured,
   parseJsonLoose,
   REWRITE_SCHEMA,
   registerHomePath,
   sanitizeForNetwork,
+  uniqueTabTitle,
 } from "./rewrite-core.js";
 import { REWRITE_MIN_STEP_MS, runLaunchPipeline, toastReason } from "./rewrite-pipeline.js";
 
@@ -151,13 +153,23 @@ async function removeTranslatorFolder(folder, machine) {
   } catch {}
 }
 
-async function runTranslatorCli(providerId, systemPrompt, payload, folder, model, effort, machine, timeoutMs) {
+async function runTranslatorCli(
+  providerId,
+  systemPrompt,
+  payload,
+  folder,
+  model,
+  effort,
+  machine,
+  timeoutMs,
+  schema = REWRITE_SCHEMA,
+) {
   const spec = buildTranslatorCommand(providerId, {
     systemPrompt,
     payload,
     model,
     effort,
-    schema: REWRITE_SCHEMA,
+    schema,
   });
   if (!spec) throw new Error(`${providerId} cannot do the rewrite`);
 
@@ -206,7 +218,7 @@ async function runTranslatorCli(providerId, systemPrompt, payload, folder, model
  * the host `sleep` when one is given.
  */
 async function invokeTranslator(
-  { systemPrompt, userPayload, translatorSpec, timeoutMs },
+  { systemPrompt, userPayload, translatorSpec, timeoutMs, schema = REWRITE_SCHEMA },
   { slots, extraModels, discoveredModels, machine = null, isCancelled, sleep = null },
 ) {
   if (isCancelled?.()) return { ok: false, error: "Cancelled" };
@@ -237,7 +249,7 @@ async function invokeTranslator(
   try {
     const left = deadline - t0;
     if (left < REWRITE_MIN_STEP_MS) return { ok: false, error: OUT_OF_TIME };
-    const ran = runTranslatorCli(id, systemPrompt, userPayload, folder, model, effort, machine, left);
+    const ran = runTranslatorCli(id, systemPrompt, userPayload, folder, model, effort, machine, left, schema);
     const structured = await endsWithin(ran, left, sleep);
     return {
       ok: true,
@@ -261,18 +273,145 @@ async function invokeTranslator(
   }
 }
 
+// ---- Where the launch goes, and what was open before it ----
+
+/** @typedef {import("./submit-core.js").Target} Target */
+/**
+ * @typedef {object} PlaceHooks
+ * @property {((path: string) => Promise<"there" | "gone" | "unknown">) | null} [confirmPlace] the
+ *   last check of the folder
+ * @property {((shown: { place: any, fromName: string, ms: number }) => Promise<"proceed" | "stay" | "cancel">) | null}
+ *   [onPreviewPostEnterMove] shows where the work is about to open and settles with what the person
+ *   chose, or "proceed" when they let it pass
+ * @property {((place: any) => Target | null) | null} [resolveTargetForPlace] null when the target is
+ *   in that place already
+ * @property {() => any[]} getSpaces
+ * @property {() => boolean} isCancelled
+ */
+
+// How long the person is shown a folder they have not seen yet, before the agent starts in it.
+const MOVE_PREVIEW_MS = LEARN_LIMITS.rewritePreviewMs;
+
+/**
+ * The spaces open now, or null when Herdr could not say. Never throws: a launch does not hang on it.
+ * @param {() => any[]} getSpaces
+ * @returns {any[] | null}
+ */
+function openSpaces(getSpaces) {
+  try {
+    const open = getSpaces();
+    return Array.isArray(open) ? open : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The ids of what is open now. Undo closes only what was not there before, so both are null, never
+ * empty, when Herdr could not say: an empty list would make every open tab look new.
+ * @param {() => any[]} getSpaces
+ * @returns {{ beforeSpaces: Set<string> | null, beforeTabs: Set<string> | null }}
+ */
+function snapshotOpen(getSpaces) {
+  const open = openSpaces(getSpaces);
+  if (!open) return { beforeSpaces: null, beforeTabs: null };
+  return {
+    beforeSpaces: new Set(open.map((space) => space?.id)),
+    beforeTabs: new Set(open.flatMap((space) => (space?.tabs ?? []).map((/** @type {any} */ tab) => tab?.id))),
+  };
+}
+
+/**
+ * The job for the place the rewrite step chose.
+ * @param {any} job
+ * @param {any} place
+ * @param {any} target what resolveTargetForPlace() gave
+ * @param {() => any[]} getSpaces
+ */
+function jobForPlace(job, place, target, getSpaces) {
+  const createNewSpace = Boolean(target.createNewSpace || !target.spaceId);
+  const open = createNewSpace ? null : openSpaces(getSpaces)?.find((space) => space?.id === target.spaceId);
+  const tabNames = (open?.tabs ?? []).map((/** @type {any} */ tab) => tab?.name).filter(Boolean);
+  return {
+    ...job,
+    spaceId: createNewSpace ? null : target.spaceId,
+    spaceName: target.spaceName,
+    machine: target.machine ?? null,
+    folder: target.folder,
+    createNewSpace,
+    newSpaceName: createNewSpace ? (target.newSpaceName ?? target.auto?.label ?? target.spaceName) : undefined,
+    placeRealPath: place.path,
+    targetOrigin: "auto",
+    existingTabNames: target.existingTabNames ?? tabNames,
+  };
+}
+
+/**
+ * Takes the launch to the place the rewrite step chose after Enter, once the folder is known to be
+ * there (D56) and the person has been shown it and had time to say no (W2). Any doubt about the
+ * folder ends the launch; any doubt about the answer, and a move that cannot be shown (D88), leaves
+ * the target where the person saw it.
+ * @param {any} job
+ * @param {any} result what the pipeline returned
+ * @param {PlaceHooks} hooks
+ * @returns {Promise<{ job?: any, result?: any, stopped?: any }>} the job and result to launch, or
+ *   what to return instead of launching
+ */
+async function followJudgedPlace(
+  job,
+  result,
+  { confirmPlace, onPreviewPostEnterMove, resolveTargetForPlace, getSpaces, isCancelled },
+) {
+  const place = result.judgedPlace;
+  const asked = { job, result };
+  if (!place || job.targetOrigin === "hand" || job.targetOrigin === "auto") return asked;
+  if (confirmPlace) {
+    let found = "unknown";
+    try {
+      found = await confirmPlace(place.path);
+    } catch {}
+    if (found !== "there") return { stopped: { cancelled: true, placeMissing: true, place, found } };
+  }
+  if (isCancelled()) return { stopped: { cancelled: true } };
+  const target = resolveTargetForPlace?.(place) ?? null;
+  if (!target) return asked;
+
+  const movedJob = jobForPlace(job, place, target, getSpaces);
+  const moved = {
+    job: movedJob,
+    result: { ...result, tabTitle: uniqueTabTitle(result.cleanTitle, result.plan.mode, movedJob.existingTabNames) },
+  };
+  if (!onPreviewPostEnterMove) return asked;
+  let decision = "stay";
+  try {
+    decision = await onPreviewPostEnterMove({ place, fromName: job.spaceName, ms: MOVE_PREVIEW_MS });
+  } catch {}
+  if (decision === "cancel") return { stopped: { cancelled: true } };
+  return decision === "proceed" ? moved : asked;
+}
+
 /**
  * Execute the full dispatch flow and open a Herdr tab or space.
  * Supports `isCancelled()` so a "Launch Raw" click inside the floating corner runner aborts
  * cleanly before launching a second tab, and optional `sleep` for QuickJS-native fetch timeouts.
- * `onLaunched()` fires synchronously the moment the tab opens. The promise resolves only after the
- * history line is on disk (or the bounded wait is over), so a caller may close its overlay as soon
- * as this returns.
+ * `onLaunched({ finalJob, tabTitle, launch, plan, beforeSpaces, beforeTabs })` fires synchronously
+ * the moment the tab opens: `finalJob` is the job as it launched, which is another one than `job`
+ * when the rewrite step moved it, and the two sets hold the ids open just before. The promise
+ * resolves only after the history line is on disk (or the bounded wait is over), so a caller may
+ * close its overlay as soon as this returns.
  */
 export async function executeDispatch(
   job,
   onStage = () => {},
-  { isCancelled = () => false, sleep = null, onLaunched = null } = {},
+  {
+    isCancelled = () => false,
+    sleep = null,
+    onLaunched = null,
+    confirmPlace = /** @type {PlaceHooks["confirmPlace"]} */ (null),
+    onPreviewPostEnterMove = /** @type {PlaceHooks["onPreviewPostEnterMove"]} */ (null),
+    resolveTargetForPlace = /** @type {PlaceHooks["resolveTargetForPlace"]} */ (null),
+    getSpaces = spaces,
+  } = {},
 ) {
   if (checking()) return null;
   try {
@@ -314,6 +453,26 @@ export async function executeDispatch(
     return { cancelled: true };
   }
 
+  const going = await followJudgedPlace(job, result, {
+    confirmPlace,
+    onPreviewPostEnterMove,
+    resolveTargetForPlace,
+    getSpaces,
+    isCancelled,
+  });
+  if (going.stopped) return going.stopped;
+  // "Launch Raw Now" and Cancel can come while the folder is checked or shown.
+  if (isCancelled()) return { cancelled: true };
+  return await openLaunch(going.job, going.result, { sleep, onLaunched, getSpaces });
+}
+
+/**
+ * Opens the tab or space of a finished plan, says so, and writes the History line.
+ * @param {any} job the job as it launches
+ * @param {Awaited<ReturnType<typeof runLaunchPipeline>>} result
+ * @param {{ sleep: HostSleep | null, onLaunched: ((launched: any) => void) | null, getSpaces: () => any[] }} host
+ */
+async function openLaunch(job, result, { sleep, onLaunched, getSpaces }) {
   const { plan, finalPrompt, jevResult } = result;
   const tabTitle = cleanLabel(result.tabTitle) || DISPLAY_NAME;
   const launch = buildLaunchCommand({
@@ -334,6 +493,7 @@ export async function executeDispatch(
   // Claimed here, with nothing awaited before the launch call, and not on arrival: "Launch Raw
   // Now" sends the same job a second time while the first is still being cancelled.
   if (!claimLaunch(job.id)) return { ...result, launch: null, duplicate: true };
+  const { beforeSpaces, beforeTabs } = snapshotOpen(getSpaces);
   try {
     if (job.createNewSpace || !job.spaceId) {
       const args = {
@@ -366,7 +526,7 @@ export async function executeDispatch(
   // The tab is open. Tell the caller now, before the awaited write below, so it can lock its own
   // Raw / Cancel controls and never launch the same job twice.
   try {
-    onLaunched?.();
+    onLaunched?.({ finalJob: job, tabTitle, launch, plan, beforeSpaces, beforeTabs });
   } catch {}
 
   // Privacy-safe history write. It never fails the launch and never holds it for long (bounded
@@ -429,5 +589,5 @@ export async function executeDispatch(
       timeout: 5500,
     });
   }
-  return { ...result, launch };
+  return { ...result, launch, finalJob: job, tabTitle };
 }

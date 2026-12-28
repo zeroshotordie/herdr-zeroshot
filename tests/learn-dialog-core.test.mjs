@@ -177,18 +177,7 @@ test("what the habit rules are told of a launch", () => {
   assert.equal(told({ usable: ["claude"], kind: "tests/small" }, usual).forced, false, "another kind of job");
 });
 
-// ---- the strip and the card ----
-
-test("the strip is offered once, and only where nothing else is going on", () => {
-  const calm = { platform: "macos", otherNotice: false, inUse: false };
-  assert.equal(dialog.offersLearning({}, calm), true);
-  for (const config of [{ learnAsked: true }, { learnPlaces: true }, { learnHabits: true }]) {
-    assert.equal(dialog.offersLearning(config, calm), false, JSON.stringify(config));
-  }
-  for (const busy of [{ platform: "windows" }, { otherNotice: true }, { inUse: true }]) {
-    assert.equal(dialog.offersLearning({}, { ...calm, ...busy }), false, JSON.stringify(busy));
-  }
-});
+// ---- the card ----
 
 test("a pick on its way is listed, after the habits, and not called one", () => {
   const picks = { agent: { value: "codex", source: "hand" } };
@@ -237,7 +226,6 @@ test("only what Auto still follows is called a habit, in the list, its button an
   assert.equal(dialog.habitCountText(rows), "1 habit and 2 saved picks");
   assert.equal(dialog.habitCountText(rows.slice(2)), "1 saved pick");
   assert.equal(dialog.habitCountText(rows.slice(0, 1)), "1 habit");
-  assert.equal(dialog.learnSwitchQuestion("habits", false, store, today()).text.includes("1 habit and 2 saved"), true);
   assert.match(dialog.forgetQuestion(store, today(), null), /^This forgets 1 habit and 2 saved picks\. /);
 });
 

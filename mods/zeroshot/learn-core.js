@@ -18,6 +18,7 @@ import {
   STAY_POINTERS,
   STAY_WORDS,
 } from "./place-words.js";
+import { AUTO_QA_AMBIGUITY_THRESHOLD, AUTO_QA_SCOPE_THRESHOLD, AUTO_QA_TIMEOUT_MS } from "./rewrite-core.js";
 
 /**
  * A folder the person works in.
@@ -30,6 +31,16 @@ import {
  *   Auto never uses it
  * @property {string} used the month it was last used, "YYYY-MM"
  * @property {string | null} agedOn the day it was first found too old, "YYYY-MM-DD"
+ * @property {boolean} [liveSpace] a space that is open now, not a learned place: it is never in a
+ *   store and never written
+ */
+/**
+ * A space that is open in Herdr, as mergeLiveOpenSpaces() takes it.
+ * @typedef {object} OpenSpace
+ * @property {string} [folder] its folder as Herdr names it; never used as a place
+ * @property {string | null} [realPath] that folder's real path; null when it was not resolved
+ * @property {string} [name]
+ * @property {unknown} [machine] the paired machine it is on, if any
  */
 /**
  * What is kept for one kind of job and one part of the pick.
@@ -53,6 +64,8 @@ import {
  * @property {LearnedPlace[]} places
  * @property {string[]} blocked real paths the person said never to use
  * @property {HabitState[]} habits
+ * @property {string | null} home the real home folder of the account it was learned in; null in a
+ *   file from before 1.3.0
  */
 /**
  * The real paths one check for "needs your tick" takes. The caller resolves them.
@@ -126,6 +139,23 @@ export const LEARN_LIMITS = Object.freeze({
   pathMaxBytes: 1024,
   maxHabitStates: 400,
   fileMaxBytes: 1000000,
+  // Finding every place a draft names, for a judge: how much of the draft is read, and how many
+  // places may be asked about.
+  placeScanChars: 4096,
+  placeJudgeMaxCandidates: 5,
+  // The dialog: how long Enter waits for Jev's answer, how long a move decided after Enter is shown
+  // before it happens, and how long the Undo pill stays, with how often and how many times it looks
+  // for the tab it would close.
+  jevEnterWaitMs: 600,
+  rewritePreviewMs: 2000,
+  undoPillMs: 8000,
+  undoPollMs: 100,
+  undoPollMax: 30,
+  // Jev's review of a rewrite, unasked: from which scope or ambiguity on, and how long it may take.
+  // rewrite-core.js holds these three: this file loads that one, so it cannot take them from here.
+  autoQaScope: AUTO_QA_SCOPE_THRESHOLD,
+  autoQaAmbiguity: AUTO_QA_AMBIGUITY_THRESHOLD,
+  autoQaTimeoutMs: AUTO_QA_TIMEOUT_MS,
 });
 
 export const LEARNED_VERSION = 1;
@@ -474,7 +504,7 @@ export function tickNeeded(folder, real) {
 
 /** @returns {LearnedStore} */
 export function emptyLearned() {
-  return { version: LEARNED_VERSION, written: null, places: [], blocked: [], habits: [] };
+  return { version: LEARNED_VERSION, written: null, places: [], blocked: [], habits: [], home: null };
 }
 
 /**
@@ -632,6 +662,9 @@ function normalizeLearned(doc) {
   const store = emptyLearned();
   let dropped = 0;
   store.written = dayOrNull(own(doc, "written"));
+  const home = own(doc, "home");
+  store.home = cleanPath(home);
+  if (home !== undefined && home !== null && !store.home) dropped += 1;
 
   // Paths and names come from outside: they are looked up in a Set and a Map, never as the keys
   // of a plain object.
@@ -727,6 +760,8 @@ export function serializeLearned(store, today) {
     places: clean.places.map(({ agedOn, ...place }) => (agedOn ? { ...place, agedOn } : place)),
     blocked: clean.blocked,
     habits: clean.habits.map(({ agedOn, ...state }) => (agedOn ? { ...state, agedOn } : state)),
+    // Left out while it is not known. 1.2.0 reads past it, so the version stays the same.
+    ...(clean.home ? { home: clean.home } : {}),
   };
   const text = `${JSON.stringify(doc, null, 1)}\n`;
   return utf8Bytes(text) <= LEARN_LIMITS.fileMaxBytes ? text : null;
@@ -749,7 +784,42 @@ function copyStore(store) {
     habits: listOf(from.habits, LEARN_LIMITS.maxHabitStates).map((state) => ({
       .../** @type {HabitState} */ (state),
     })),
+    home: from.home ?? null,
   };
+}
+
+// ---- whose file it is ----
+
+/**
+ * Whether what was learned belongs to this account. A file that holds nothing belongs to whoever
+ * writes to it first. One with entries has to carry this account's home folder; a file from before
+ * 1.3.0 carries none, and then the stamp in the settings has to name it.
+ * @param {LearnedStore} store
+ * @param {unknown} configStamp the `learnStamp` of the settings
+ * @param {unknown} realHome this account's real home folder; null while it is not known
+ * @returns {{ ok: true, adopt: boolean } | { ok: false, reason: "no-home" | "other-home" }} with
+ *   `adopt` the next write stamps the file: see stampLearnedHome()
+ */
+export function checkLearnedHome(store, configStamp, realHome) {
+  const home = cleanPath(realHome);
+  if (!home) return { ok: false, reason: "no-home" };
+  const { places, habits, blocked, home: stamped } = copyStore(store);
+  if (places.length === 0 && habits.length === 0 && blocked.length === 0) return { ok: true, adopt: true };
+  if (stamped) return stamped === home ? { ok: true, adopt: false } : { ok: false, reason: "other-home" };
+  const yesFrom = isObject(configStamp) ? cleanPath(own(configStamp, "home")) : null;
+  return yesFrom === home ? { ok: true, adopt: true } : { ok: false, reason: "other-home" };
+}
+
+/**
+ * Notes whose file it is. It asks nothing: checkLearnedHome() comes first.
+ * @param {LearnedStore} store
+ * @param {unknown} realHome
+ * @returns {LearnedStore} the same store when it says so already, or when the home folder is not
+ *   known: a guess is never written
+ */
+export function stampLearnedHome(store, realHome) {
+  const home = cleanPath(realHome);
+  return !home || store.home === home ? store : { ...copyStore(store), home };
 }
 
 // ---- places ----
@@ -872,6 +942,23 @@ export function learnPlaceFromTick(store, folder, today) {
 }
 
 /**
+ * Adds a folder the person picked in Settings. Picking it is the yes, wherever the folder lies, so
+ * it comes off the "Never use" list and is approved. When it cannot be saved, nothing changes.
+ * @param {LearnedStore} store
+ * @param {unknown} realPath the folder's real path
+ * @param {string} today "YYYY-MM-DD"
+ * @returns {{ store: LearnedStore, added: boolean, unblocked: boolean, why: "invalid" | "full" | null }}
+ *   `added` is true when the folder is an approved place now, a new one or one that was there;
+ *   `unblocked` when it was on the "Never use" list; `why` says what kept it out
+ */
+export function addFolderPlace(store, realPath, today) {
+  const { store: open, allowed } = allowPlaceAgain(store, cleanPath(realPath));
+  const { store: next, place, outcome } = learnPlaceFromTick(open, realPath, today);
+  if (!place) return { store, added: false, unblocked: false, why: outcome === "full" ? "full" : "invalid" };
+  return { store: next, added: true, unblocked: allowed, why: null };
+}
+
+/**
  * Remove: the place goes, and may be learned again by launching there.
  * @param {LearnedStore} store
  * @param {string} path
@@ -950,6 +1037,42 @@ export function usablePlaces(store, today) {
   if (!isObject(store) || !Array.isArray(store.places) || !isDay(today)) return [];
   const blocked = new Set(Array.isArray(store.blocked) ? store.blocked : []);
   return store.places.filter((place) => placeStatus(place, today) === "usable" && !blocked.has(place.path));
+}
+
+/**
+ * The places Auto may use, with the folders of the spaces that are open now added to them. They are
+ * added in memory only: having a space open teaches nothing. A space counts when it is on this
+ * computer, its folder's real path was resolved, that path takes no tick to trust, and the person
+ * did not say never to use it. What the space's folder is called without being resolved is never
+ * used, because a link there could lead anywhere.
+ * @param {LearnedPlace[]} learnedPlaces
+ * @param {OpenSpace[]} openSpaces
+ * @param {{ blocked?: string[], realPaths?: RealPaths | null }} [known]
+ * @returns {LearnedPlace[]} the list that was given when there is nothing to add to it
+ */
+export function mergeLiveOpenSpaces(learnedPlaces, openSpaces, { blocked = [], realPaths = null } = {}) {
+  const learned = Array.isArray(learnedPlaces) ? learnedPlaces : [];
+  const taken = new Set([...learned.map((place) => place.path), ...(Array.isArray(blocked) ? blocked : [])]);
+  /** @type {LearnedPlace[]} */
+  const live = [];
+  for (const space of Array.isArray(openSpaces) ? openSpaces : []) {
+    if (!isObject(space) || space.machine) continue;
+    const path = cleanPath(space.realPath);
+    if (!path || taken.has(path) || tickNeeded(path, realPaths) !== null) continue;
+    taken.add(path);
+    const name = lastPart(path);
+    live.push({
+      path,
+      name,
+      nicknames: [],
+      approved: false,
+      needsTick: false,
+      used: "",
+      agedOn: null,
+      liveSpace: true,
+    });
+  }
+  return live.length > 0 ? [...learned, ...live] : learned;
 }
 
 /**

@@ -17,24 +17,27 @@ It launches Claude Code, Codex, Gemini (Antigravity), Pi or OpenCode. Use Jev, T
 Paste into any agent in Herdr:
 
 ```text
-Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.2.0: https://github.com/zeroshotordie/herdr-zeroshot
+Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.3.0: https://github.com/zeroshotordie/herdr-zeroshot
 ```
 
 ## Use
 
 1. Press `⌘I`.
-2. Type the idea. A fragment is fine.
-3. Press Enter. It rewrites the idea, picks agent, model and effort, and opens the session.
+2. Type the idea. A fragment is fine. Name the folder if you like: "fix the build in kestrel".
+3. Press Enter. It rewrites the idea, picks folder, agent, model and effort, and opens the session.
 
-Big jobs go to a team lead, briefed to bring helpers. Or pick the agent, model and effort yourself.
+- **Undo.** After each launch a small pill sits in the corner for 8 seconds and says where the work opened. **Undo** closes that session and brings your text back. Files the agent already changed stay changed.
+- **Choose yourself.** **Customize** (`⌘;`, or `Ctrl+;` on Linux) opens agent, model, effort and mode. What you pick is never overridden.
+- **Big jobs** go to a team lead, briefed to bring helpers.
 
 The mod is free. The rewrite and every session use your own agent accounts.
 
 ## Learning
 
-Off until you turn it on in Settings. Nothing is saved before that.
+On from the start on a Mac and on Linux, saved in one file on this computer. Turn it off any time in Settings. If you said no in 1.2.0, turned it off or pressed Forget, it stays off.
 
-- **Places.** It saves the folders you launch into or tick. Start a draft with one and Auto opens the work there: "kestrel: fix the build", "in kestrel, fix the build" (mind the comma), or the same with a nickname you gave it. A place named later in the draft moves nothing. The **Launch** button says where before you press Enter.
+- **Places.** It remembers the folders you launch into or add in Settings. While the dialog is open, the folders of your open spaces count too, and that is not saved. Name one anywhere in a draft and Auto can open the work there. When the draft starts with it ("kestrel: fix the build"), that happens at once. Anywhere else, Jev or the agent that rewrites your text is asked whether you mean it. With neither, you get a line to click.
+- **Shown first.** The **Launch** button says where before you press Enter. When the rewrite decides, a pill shows the folder for 2 seconds before anything starts, with a button to stay.
 - **Habits.** Pick the same agent, model or effort by hand on three days running for one kind of job (large fixes, for example), and Auto picks it too, until you pick differently twice.
 - **Forget.** Settings shows what it remembers. Remove any line, or press **Forget everything**.
 
@@ -45,8 +48,9 @@ It is one plain file on this computer. Not on Windows yet. [How it works and its
 - **Translate sends your text to a model.** Only Claude Code or Pi rewrites: the one you picked, or on Auto the first signed in. No second try if it fails. On Enter it gets your text and attached file names.
 - **Raw skips the rewrite.** With Jev off, your words go only to the agent you launch.
 - **Secrets are blanked, best effort.** Some get through.
-- **Jev (TypeSafe's router) is off.** On, your draft goes to TypeSafe as you type.
-- **What it learns is sent nowhere.** Places and habits stay in a file on this computer. What you type still goes to the rewrite as before, project names you typed included.
+- **Jev (TypeSafe's router) is off.** On, your draft goes to TypeSafe as you type, and Jev also checks the rewrite of a large or unclear task.
+- **When your draft names one of your folders,** Jev or your rewrite agent is told which word of your draft that is, and asked whether you want to work there. It never gets the folder's path or your other folders. A short clear prompt, which is not rewritten, is sent for that one question too.
+- **The rest of what it learns is sent nowhere.** A draft that names none of your folders goes out exactly as it would with learning off.
 
 [Full list](docs/reference.md)
 

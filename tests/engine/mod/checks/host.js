@@ -22,6 +22,8 @@ export const checking = () => false;
 export const home = () => (onWindows() ? "C:\\Users\\sandbox-user" : "/srv/sandbox/person");
 export const appHome = () => (onWindows() ? "C:\\Users\\sandbox-user\\AppData\\Roaming\\app" : "/srv/sandbox/app");
 export const window = () => ({ platform: scene.platform });
+/** No space is open on it: a launch reads the list only to know what was there before. */
+export const spaces = () => [];
 
 export function run(name, args) {
   scene.asked.push({ call: "run", name, args });

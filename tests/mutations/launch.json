@@ -40,7 +40,7 @@
       "file": "triage.js",
       "find": "if (!result || result.cancelled || isCancelled()) {",
       "replace": "if (!result || result.cancelled) {",
-      "what": "a cancel that lands during the last routing step no longer stops the launch"
+      "what": "a cancel that lands during the last routing step no longer ends the launch before the chosen folder is looked at"
     },
     {
       "id": "L07",
@@ -307,6 +307,139 @@
       "find": "if (learned) fields.learned = learned;",
       "replace": "if (learned && learned.mainAgent) fields.learned = learned;",
       "what": "a job with habits and no start loses what was learned on the way to the worker"
+    },
+    {
+      "id": "LU01",
+      "file": "triage.js",
+      "find": "    if (found !== \"there\") return { stopped: { cancelled: true, placeMissing: true, place, found } };\n",
+      "replace": "    if (found !== \"there\") return asked;\n",
+      "what": "with the named folder gone the work opens in the old one"
+    },
+    {
+      "id": "LU02",
+      "file": "triage.js",
+      "find": "    let found = \"unknown\";\n",
+      "replace": "    let found = \"there\";\n",
+      "what": "a folder check that fails counts as a folder that is there"
+    },
+    {
+      "id": "LU03",
+      "file": "triage.js",
+      "find": "  let decision = \"stay\";\n",
+      "replace": "  let decision = \"proceed\";\n",
+      "what": "a preview that could not be shown moves the work all the same"
+    },
+    {
+      "id": "LU04",
+      "file": "triage.js",
+      "find": "  return decision === \"proceed\" ? moved : asked;",
+      "replace": "  return moved;",
+      "what": "Stay in the preview does not stay"
+    },
+    {
+      "id": "LU05",
+      "file": "triage.js",
+      "find": "  if (decision === \"cancel\") return { stopped: { cancelled: true } };\n",
+      "replace": "",
+      "what": "Cancel in the preview launches in the old folder"
+    },
+    {
+      "id": "LU06",
+      "file": "triage.js",
+      "find": "const MOVE_PREVIEW_MS = LEARN_LIMITS.rewritePreviewMs;",
+      "replace": "const MOVE_PREVIEW_MS = LEARN_LIMITS.rewritePreviewMs / 10;",
+      "what": "the preview is gone before anybody can read it"
+    },
+    {
+      "id": "LU08",
+      "file": "triage.js",
+      "find": "  if (!open) return { beforeSpaces: null, beforeTabs: null };",
+      "replace": "  if (!open) return { beforeSpaces: new Set(), beforeTabs: new Set() };",
+      "what": "when Herdr cannot list its tabs, every open one looks new to Undo"
+    },
+    {
+      "id": "LU09",
+      "file": "triage.js",
+      "find": "result: { ...result, tabTitle: uniqueTabTitle(result.cleanTitle, result.plan.mode, movedJob.existingTabNames) },",
+      "replace": "result,",
+      "what": "a moved launch repeats a tab name in the space it opens in"
+    },
+    {
+      "id": "LU10",
+      "file": "submit-core.js",
+      "find": "  return matches.length === 1 ? { ...matches[0]",
+      "replace": "  return matches.length > 0 ? { ...matches[0]",
+      "what": "Undo picks the first of two tabs that could be it"
+    },
+    {
+      "id": "LU11",
+      "file": "submit-core.js",
+      "find": "if (!tab.id || beforeTabs.has(tab.id) || claimedTabIds?.has(tab.id)) continue;",
+      "replace": "if (!tab.id || claimedTabIds?.has(tab.id)) continue;",
+      "what": "Undo may close a tab that was open before the launch"
+    },
+    {
+      "id": "LU12",
+      "file": "submit-core.js",
+      "find": "if (!tab.id || beforeTabs.has(tab.id) || claimedTabIds?.has(tab.id)) continue;",
+      "replace": "if (!tab.id || beforeTabs.has(tab.id)) continue;",
+      "what": "two Undo pills may take the same tab"
+    },
+    {
+      "id": "LU13",
+      "file": "submit-core.js",
+      "find": "      if (tab.name === tabTitle) matches.push({ tabId: tab.id, spaceId: space.id });",
+      "replace": "      matches.push({ tabId: tab.id, spaceId: space.id });",
+      "what": "Undo takes any new tab for the one it launched"
+    },
+    {
+      "id": "LU14",
+      "file": "submit-core.js",
+      "find": "const expected = createNewSpace ? !beforeSpaces.has(space.id) : space.id === targetSpaceId;",
+      "replace": "const expected = true;",
+      "what": "Undo looks for its tab in every space"
+    },
+    {
+      "id": "LU15",
+      "file": "submit-core.js",
+      "find": "const wholeSpace = Boolean(wasNewSpace) && createdTabs.length === 1 && createdTabs[0].id === createdTabId;",
+      "replace": "const wholeSpace = Boolean(wasNewSpace) && createdTabs.length > 0;",
+      "what": "Undo closes a new space with a second tab somebody opened in it"
+    },
+    {
+      "id": "LU16",
+      "file": "submit-core.js",
+      "find": "const wholeSpace = Boolean(wasNewSpace) && createdTabs",
+      "replace": "const wholeSpace = createdTabs",
+      "what": "Undo closes a space that was there before, with its last tab"
+    },
+    {
+      "id": "LU17",
+      "file": "submit-core.js",
+      "find": "    !wasBackground && looking && previousSpaceId ?",
+      "replace": "    !wasBackground && previousSpaceId ?",
+      "what": "Undo pulls the person away from what they are looking at"
+    },
+    {
+      "id": "LU18",
+      "file": "submit-core.js",
+      "find": "    !wasBackground && looking && previousSpaceId ?",
+      "replace": "    looking && previousSpaceId ?",
+      "what": "Undo of a background launch moves the person"
+    },
+    {
+      "id": "LU19",
+      "file": "submit-core.js",
+      "find": "  if (typeof createdTab.panes === \"number\" && createdTab.panes > 1) return nothing;\n",
+      "replace": "",
+      "what": "Undo closes a tab somebody split a pane into"
+    },
+    {
+      "id": "LU20",
+      "file": "triage.js",
+      "find": "if (!onPreviewPostEnterMove) return asked;",
+      "replace": "if (!onPreviewPostEnterMove) return moved;",
+      "what": "a move that cannot be shown is made all the same"
     }
   ],
   "equivalent": [
@@ -317,6 +450,14 @@
       "replace": "",
       "what": "the launch step no longer asks about a cancel before it starts the rewrite program",
       "reason": "The pipeline asks the same question in the same turn, right before each of its two calls into this function, and nothing can pause between the two checks: a cancel is never seen by one and missed by the other. The bug this id first named (a cancel did not stop the second program after the first failed) cannot be planted any more: since D36 there is no second program."
+    },
+    {
+      "id": "LU07",
+      "file": "triage.js",
+      "find": "if (!place || job.targetOrigin === \"hand\" || job.targetOrigin === \"auto\") return asked;",
+      "replace": "if (!place || job.targetOrigin === \"auto\") return asked;",
+      "what": "a folder picked by hand is moved by the rewrite",
+      "reason": "The pipeline refuses first: for a job whose folder was picked by hand it asks the rewrite for no folder and returns none, so this line never sees one. It is a second lock. PJ03 plants the same bug in the first lock, and tests/place-move-launch.test.mjs holds the behaviour through both."
     }
   ]
 }

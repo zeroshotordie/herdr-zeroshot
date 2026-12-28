@@ -1,6 +1,32 @@
 // What the Settings page offers and says. Pure: no host calls.
 
-import { harnessById, REWRITE_AGENT_IDS } from "./catalog.js";
+import { harnessById, normalizeLaunchMode, REWRITE_AGENT_IDS } from "./catalog.js";
+
+// ---- How a launch treats the text ----
+
+/** The modes the dialog itself offers. The third one is set in Settings only. */
+export const COMPOSE_MODE_IDS = Object.freeze(["translate", "raw"]);
+
+/** What Settings > Launch Defaults calls each mode, by the mode's id. */
+export const SETTINGS_MODE_LABELS = Object.freeze({
+  translate: "Translate",
+  raw: "Raw",
+  jev_qa: "Always QA (needs Jev)",
+});
+
+const SETTINGS_MODE_NOTES = Object.freeze({
+  translate:
+    "Rewrites a rough prompt before launch and sends a short, clear one as typed. With Jev on, Jev also checks the rewrite of a large or unclear task.",
+  raw: "Launches your words exactly as typed.",
+  jev_qa: "Jev checks every rewrite, not only those of large or unclear tasks. With Jev off this works as Translate.",
+});
+
+/**
+ * The line under the default mode in Settings.
+ * @param {unknown} mode a saved setting; an older name of a mode counts as that mode
+ * @returns {string}
+ */
+export const settingsModeNote = (mode) => SETTINGS_MODE_NOTES[normalizeLaunchMode(mode)];
 
 export const REWRITE_CHOICE_LABEL = "Who does the rewrite";
 export const SAME_AS_AGENT_LABEL = "Same as the agent";

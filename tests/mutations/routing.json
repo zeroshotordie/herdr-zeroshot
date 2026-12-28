@@ -101,8 +101,8 @@
     {
       "id": "R16",
       "file": "triage.js",
-      "find": "runTranslatorCli(id, systemPrompt, userPayload, folder, model, effort, machine, left);",
-      "replace": "runTranslatorCli(id, systemPrompt, userPayload, home(), model, effort, machine, left);",
+      "find": "runTranslatorCli(id, systemPrompt, userPayload, folder, model, effort, machine, left, schema);",
+      "replace": "runTranslatorCli(id, systemPrompt, userPayload, home(), model, effort, machine, left, schema);",
       "what": "translator started in the home folder instead of its own empty one"
     },
     {
@@ -538,6 +538,90 @@
       "find": "const TAB_NAMES_COMPARED = 200;",
       "replace": "const TAB_NAMES_COMPARED = 2000;",
       "what": "more than 200 open tab names are compared"
+    },
+    {
+      "id": "JP01",
+      "file": "jev-core.js",
+      "find": "cutAtWhitespace(sanitizeForNetwork(String(rawPrompt ?? \"\").trim()), JEV_PLACE_DRAFT_CHARS)",
+      "replace": "sanitizeForNetwork(cutAtWhitespace(String(rawPrompt ?? \"\").trim(), JEV_PLACE_DRAFT_CHARS))",
+      "what": "the draft is cut before it is scrubbed, and half a secret goes to Jev"
+    },
+    {
+      "id": "JP02",
+      "file": "jev-core.js",
+      "find": "(candidate) => typeof candidate?.surface === \"string\" && hasWords(draft, candidate.surface),",
+      "replace": "(candidate) => typeof candidate?.surface === \"string\",",
+      "what": "Jev is told a folder name that was scrubbed or cut out of the draft"
+    },
+    {
+      "id": "JP03",
+      "file": "jev-core.js",
+      "find": "const surfaces = keptCandidates.map((candidate) => candidate.surface);",
+      "replace": "const surfaces = keptCandidates.map((candidate) => candidate.place.path);",
+      "what": "Jev is sent the folder's path"
+    },
+    {
+      "id": "JP04",
+      "file": "jev-core.js",
+      "find": "  if (keptCandidates.every((candidate) => candidate.isCurrent)) return null;\n",
+      "replace": "",
+      "what": "Jev is asked about the folder the person is in already"
+    },
+    {
+      "id": "JP05",
+      "file": "jev-core.js",
+      "find": "JEV_PLACE_DEST_THRESHOLD = 0.75;",
+      "replace": "JEV_PLACE_DEST_THRESHOLD = 0.5;",
+      "what": "a guess of one in two moves the work"
+    },
+    {
+      "id": "JP06",
+      "file": "jev-core.js",
+      "find": "JEV_PLACE_CHOICE_THRESHOLD = 0.55;",
+      "replace": "JEV_PLACE_CHOICE_THRESHOLD = 0.25;",
+      "what": "a weak pick among several folders moves the work"
+    },
+    {
+      "id": "JP07",
+      "file": "jev-core.js",
+      "find": "const veto = likely <= JEV_PLACE_VETO_THRESHOLD;",
+      "replace": "const veto = false;",
+      "what": "a message to a person whose name is a folder's opens that folder though Jev is sure it should not"
+    },
+    {
+      "id": "JP08",
+      "file": "jev-core.js",
+      "find": "JEV_PLACE_VETO_THRESHOLD = 0.3;",
+      "replace": "JEV_PLACE_VETO_THRESHOLD = 0.7;",
+      "what": "an unsure Jev takes back a folder the draft starts with"
+    },
+    {
+      "id": "JP09",
+      "file": "jev-core.js",
+      "find": "const sure = likely >= JEV_PLACE_DEST_THRESHOLD && chance >= JEV_PLACE_CHOICE_THRESHOLD;",
+      "replace": "const sure = chance >= JEV_PLACE_CHOICE_THRESHOLD;",
+      "what": "one of several folders is opened though none is meant"
+    },
+    {
+      "id": "JP10",
+      "file": "jev-core.js",
+      "find": "  if (!inUnitRange(likely)) return stay(false, \"invalid\");\n",
+      "replace": "",
+      "what": "a reply out of range decides where the work opens"
+    },
+    {
+      "id": "JP11",
+      "file": "jev-core.js",
+      "find": "  if (!inUnitRange(chance)) return stay(false, \"invalid\");\n",
+      "replace": "",
+      "what": "a pick with no usable number counts as an answer"
+    },
+    {
+      "id": "JP12",
+      "file": "jev-core.js",
+      "find": "state: { context: { what: single ? JEV_PLACE_SINGLE_CONTEXT : JEV_PLACE_MULTI_CONTEXT }, item },",
+      "replace": "state: { item },",
+      "what": "Jev is asked without the setting its answers were measured with"
     }
   ],
   "equivalent": [

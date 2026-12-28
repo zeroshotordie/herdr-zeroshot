@@ -169,3 +169,17 @@ test("a usual model filed under an agent named like a built-in method is carried
   assert.deepEqual(Object.entries(stored.learned.habit.models), Object.entries(models));
   assert.equal(stored.learned.mainAgent, "constructor");
 });
+
+test("the places a draft names, and their paths, never reach the queue", () => {
+  const place = { path: "/srv/sandbox/private-area/kestrel", name: "kestrel", nicknames: ["birdhouse"] };
+  const placeCandidates = [{ surface: "kestrel", place, isCurrent: false }];
+  const extras = { placeCandidates, judgedPlace: place, canJudgePlaceWithRewrite: true };
+  for (const job of [PLAIN_JOB, { ...PLAIN_JOB, ...LEARNING }]) {
+    const { id: _a, ...stored } = queued({ ...job, ...extras });
+    const { id: _b, ...without } = queued(job);
+    assert.deepEqual(stored, without);
+    for (const secret of ["placeCandidates", "private-area", "birdhouse"]) {
+      assert.equal(JSON.stringify(stored).includes(secret), false, secret);
+    }
+  }
+});

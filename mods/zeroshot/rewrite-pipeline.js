@@ -33,16 +33,23 @@ import {
   TRANSLATION_GATE_THRESHOLD,
 } from "./jev-core.js";
 import {
+  AUTO_QA_TIMEOUT_MS,
   assembleFinalPrompt,
   buildInterrogationPayload,
   buildRevisionUserPayload,
   buildTranslatorUserPayload,
   compileInterrogationFindings,
   deriveFallbackTitle,
+  placeSurfacesToSend,
   REVISION_SYSTEM_PROMPT,
+  REWRITE_SCHEMA,
+  REWRITE_SCHEMA_WITH_PLACE,
   SCRUB_MAX_CHARS,
   sanitizeForNetwork,
   scrubString,
+  shouldAutoRunJevQa,
+  surfaceKey,
+  TRANSLATOR_PLACE_RULE,
   TRANSLATOR_SYSTEM_PROMPT,
   TRIVIAL_SCOPE_THRESHOLD,
   uniqueTabTitle,
@@ -110,14 +117,67 @@ function normalizeStructured(structured, rawPrompt) {
     if (room < 0) break;
     workstreams.push(track);
   }
-  return { title, rewritten_prompt: rewritten, workstreams };
+  const named = structured.destination_place;
+  return {
+    title,
+    rewritten_prompt: rewritten,
+    workstreams,
+    destination_place: typeof named === "string" ? named : null,
+  };
+}
+
+/** @typedef {import("./rewrite-core.js").PlaceCandidate} PlaceCandidate */
+
+/** @type {PlaceCandidate["place"] | null} */
+const NO_PLACE = null;
+
+/**
+ * Whether a candidate is a place the target is not in already.
+ * @param {PlaceCandidate | null | undefined} candidate
+ */
+const isElsewhere = (candidate) => Boolean(candidate) && candidate.isCurrent !== true;
+
+/**
+ * The place the rewrite step chose, held to the places the draft names. What a model answers is
+ * never a folder: it counts only as the exact name of one candidate.
+ * @param {unknown} rawDestination
+ * @param {PlaceCandidate[] | null | undefined} placeCandidates
+ * @returns {any} the candidate's place; null when the answer is no candidate, is where the target
+ *   is already, or is a name that two places share
+ */
+export function validateJudgedPlace(rawDestination, placeCandidates) {
+  const key = surfaceKey(rawDestination);
+  if (!key || !Array.isArray(placeCandidates)) return null;
+  const named = placeCandidates.filter((candidate) => surfaceKey(candidate?.surface) === key);
+  const place = named[0]?.place ?? null;
+  const single = named.every((candidate) => isElsewhere(candidate) && candidate.place?.path === place?.path);
+  return single ? place : null;
 }
 
 /**
  * Shared pre-gate helper used by BOTH the compose UI (honest `Est.` footer & runner handoff)
  * and `runLaunchPipeline` so both always agree on whether translation will run.
+ *
+ * A clear short prompt needs no rewrite. When it names a place and the rewrite step is the only one
+ * who can say whether the work belongs there, the step runs all the same, for that answer alone:
+ * `destinationOnly` is then true and the text launches as typed.
+ * @param {unknown} rawPrompt
+ * @param {{ launchMode?: string, cachedJev?: any, hasImages?: boolean, attachmentCount?: number,
+ *   placeCandidates?: PlaceCandidate[] | null, canJudgePlaceWithRewrite?: boolean }} [opts]
+ * @returns {{ translate: boolean, reason: string, p: number, destinationOnly?: boolean }}
  */
-export function shouldTranslatePrompt(
+export function shouldTranslatePrompt(rawPrompt, opts = {}) {
+  const gate = rewriteGate(rawPrompt, opts);
+  if (gate.translate) return { ...gate, destinationOnly: false };
+  const { canJudgePlaceWithRewrite = false, placeCandidates = null } = opts;
+  const judges =
+    canJudgePlaceWithRewrite === true && Array.isArray(placeCandidates) && placeCandidates.some(isElsewhere);
+  if (!judges || gate.reason === "raw_mode" || gate.reason === "empty") return gate;
+  return { translate: true, reason: "place_candidate_judge", destinationOnly: true, p: 0.7 };
+}
+
+/** Whether the text itself wants a rewrite. */
+function rewriteGate(
   rawPrompt,
   { launchMode = "translate", cachedJev = null, hasImages = false, attachmentCount = 0 } = {},
 ) {
@@ -482,6 +542,8 @@ export async function runLaunchPipeline(job, deps = {}) {
       launchMode: requestedLaunchMode,
       usedRewrite: false,
       translationBypassed: false,
+      judgedPlace: NO_PLACE,
+      autoQaRan: false,
       findings: null,
       cleanTitle,
       tabTitle,
@@ -499,11 +561,25 @@ export async function runLaunchPipeline(job, deps = {}) {
     sentPrePlan = routeOpts === sentOpts ? prePlan : routeAgain(sentOpts);
   }
 
+  // The rewrite step is asked about the place only when nothing has settled it: the person did not
+  // pick a target, Auto did not move it before Enter, the target is on this computer, where the
+  // places are, and a name is left in the text that is sent.
+  const canJudgePlace =
+    typeof callTranslator === "function" &&
+    job?.targetOrigin !== "hand" &&
+    job?.targetOrigin !== "auto" &&
+    !job?.machine &&
+    Array.isArray(job?.placeCandidates) &&
+    placeSurfacesToSend(rawPrompt, job.placeCandidates.filter(isElsewhere)).length > 0;
+  const placeCandidates = canJudgePlace ? job.placeCandidates : null;
+
   const gate = shouldTranslatePrompt(rawPrompt, {
     launchMode: requestedLaunchMode,
     cachedJev: jevResult,
     hasImages,
     attachmentCount: attachments.length,
+    placeCandidates,
+    canJudgePlaceWithRewrite: canJudgePlace,
   });
 
   if (!gate.translate || typeof callTranslator !== "function") {
@@ -531,6 +607,8 @@ export async function runLaunchPipeline(job, deps = {}) {
       usedRewrite: false,
       translationBypassed: true,
       bypassReason,
+      judgedPlace: NO_PLACE,
+      autoQaRan: false,
       findings: null,
       cleanTitle,
       tabTitle,
@@ -566,6 +644,9 @@ export async function runLaunchPipeline(job, deps = {}) {
   let usedRewrite = false;
   let rewriteFailure = null;
   let findings = null;
+  // Taken from the draft step alone: a revision answers the review, not the question of where.
+  let judgedPlace = NO_PLACE;
+  let autoQaRan = false;
 
   // With nothing of the typed text left to send, the translator would be asked to rewrite an empty
   // request and its answer would stand in for what the person wrote. It is not asked.
@@ -578,7 +659,7 @@ export async function runLaunchPipeline(job, deps = {}) {
     const effLabel =
       (translatorSpec?.effort || translatorEffort).slice(0, 1).toUpperCase() +
       (translatorSpec?.effort || translatorEffort).slice(1);
-    onStage(`Translating brief (${modelLabel} · ${effLabel})…`);
+    onStage(gate.destinationOnly ? "Checking the folder…" : `Translating brief (${modelLabel} · ${effLabel})…`);
 
     const tDraft = nowFn();
     const timeLeft = () => tDraft + REWRITE_BUDGET_MS - nowFn();
@@ -602,12 +683,16 @@ export async function runLaunchPipeline(job, deps = {}) {
           prePlan: sentPrePlan,
           jevActive: jevActiveForTranslator,
           fleetHarnesses,
+          placeCandidates,
         }),
         PROMPT_BYTE_LIMIT,
       );
       const draftRes = await callTranslator({
         stage: "draft",
-        systemPrompt: TRANSLATOR_SYSTEM_PROMPT,
+        systemPrompt: canJudgePlace
+          ? `${TRANSLATOR_SYSTEM_PROMPT}\n${TRANSLATOR_PLACE_RULE}`
+          : TRANSLATOR_SYSTEM_PROMPT,
+        schema: canJudgePlace ? REWRITE_SCHEMA_WITH_PLACE : REWRITE_SCHEMA,
         userPayload,
         availableHarnesses,
         translatorSpec,
@@ -616,7 +701,15 @@ export async function runLaunchPipeline(job, deps = {}) {
       if (isCancelled()) return { cancelled: true, stages, totalLatencyMs: Math.max(0, nowFn() - tStart) };
 
       const normDraft = draftRes?.ok ? normalizeStructured(draftRes.structured, rawPrompt) : null;
-      if (!normDraft) {
+      judgedPlace = validateJudgedPlace(normDraft?.destination_place, placeCandidates);
+      if (gate.destinationOnly) {
+        stages.push({
+          stage: "place_judge",
+          status: normDraft ? "ok" : "skipped",
+          moved: Boolean(judgedPlace),
+          latency_ms: nowFn() - tDraft,
+        });
+      } else if (!normDraft) {
         rewriteFailure = toastReason(draftRes?.error || "no usable rewrite came back", draftRes?.whatToDo);
         stages.push({ stage: "translate", status: "fallback", latency_ms: nowFn() - tDraft, reason: rewriteFailure });
         notices.push(NOT_REWRITTEN_NOTICE);
@@ -633,8 +726,17 @@ export async function runLaunchPipeline(job, deps = {}) {
         });
 
         // ---- Optional Stage 1b: Jev Adversarial QA (13 Questions + Targeted Revision) ----
+        // Always in "jev_qa" mode; in "translate" mode for work that reads as large or unclear, by
+        // Jev's own answers where there are any and this machine's reading of the text otherwise.
+        const autoQa =
+          requestedLaunchMode === "translate" &&
+          shouldAutoRunJevQa(
+            jevResult?.answers
+              ? extractSignalsFromJevAnswers(jevResult.answers)
+              : extractLocalSignals(rawPrompt, { hasImages, attachmentCount: attachments.length }),
+          );
         const reviewWanted =
-          requestedLaunchMode === "jev_qa" &&
+          (requestedLaunchMode === "jev_qa" || autoQa) &&
           typeof deps.queryInterrogationJev === "function" &&
           !jevOffline &&
           job?.jevAvailable !== false &&
@@ -649,10 +751,11 @@ export async function runLaunchPipeline(job, deps = {}) {
             const jevResp = await deps.queryInterrogationJev(req.payload, {
               folder: job?.folder,
               useLongContext: req.useLongContext,
-              timeoutMs: timeLeft(),
+              timeoutMs: Math.min(AUTO_QA_TIMEOUT_MS, timeLeft()),
             });
             const check = validateInterrogationAnswers(jevResp?.answers);
             if (check.ok) {
+              autoQaRan = autoQa;
               findings = compileInterrogationFindings(jevResp);
               stages.push({
                 stage: "jev_interrogation",
@@ -732,6 +835,13 @@ export async function runLaunchPipeline(job, deps = {}) {
     }
   }
 
+  // Asked only where the work belongs, a step that failed is no failed rewrite: none was wanted. The
+  // text launches as typed, where the target is, and the agent and the person are told nothing.
+  if (gate.destinationOnly) {
+    rewriteFailure = null;
+    notices.length = 0;
+  }
+
   if (isCancelled()) {
     return { cancelled: true, stages, totalLatencyMs: Math.max(0, nowFn() - tStart) };
   }
@@ -779,7 +889,11 @@ export async function runLaunchPipeline(job, deps = {}) {
     launchMode: requestedLaunchMode,
     usedRewrite,
     rewriteFailure: usedRewrite ? null : rewriteFailure,
-    translationBypassed: false,
+    translationBypassed: gate.destinationOnly === true,
+    bypassReason: gate.destinationOnly ? gate.reason : undefined,
+    judgedPlace,
+    destinationJudged: Boolean(judgedPlace),
+    autoQaRan,
     findings,
     cleanTitle,
     tabTitle,

@@ -20,6 +20,7 @@ export const appHome = () => host().appHome;
 export const window = () => ({ platform: host().platform });
 export const exec = (...args) => host().exec(...args);
 export const run = (...args) => host().run(...args);
+export const spaces = () => host().spaces?.() ?? [];
 export const notify = (...args) => host().notify(...args);
 export const readTextFile = (...args) => host().readTextFile(...args);
 export const writeTextFile = (...args) => host().writeTextFile(...args);
@@ -306,6 +307,44 @@ test("L06: a cancel that lands during the last routing step stops the launch", a
     const res = await dispatch(job({ launchMode: "raw", jevAvailable: true }), { isCancelled: () => cancelled });
     assert.equal(res.cancelled, true);
     assert.equal(host.launches.length, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    jev.clearJevKeyCache();
+  }
+});
+
+test("L06: after such a cancel the folder the rewrite chose is not even looked at", async () => {
+  jev.clearJevKeyCache();
+  const host = installHost({
+    envFile: KEY_FILE,
+    translator: () => okReply({ ...GOOD, destination_place: "kestrel" }),
+  });
+  const realFetch = globalThis.fetch;
+  let cancelled = false;
+  globalThis.fetch = async () => {
+    if (host.translatorCalls.length > 0) cancelled = true;
+    return routerReply({ ...honestAnswers(), needs_prompt_translation: { noul: 0.95 } });
+  };
+  const checked = [];
+  const place = { path: "/srv/sandbox/kestrel", name: "kestrel", nicknames: [] };
+  try {
+    const res = await dispatch(
+      job({
+        rawPrompt: `${MESSY}, the one in kestrel`,
+        jevAvailable: true,
+        targetOrigin: "start",
+        placeCandidates: [{ surface: "kestrel", place, isCurrent: false }],
+      }),
+      {
+        isCancelled: () => cancelled,
+        confirmPlace: async (path) => {
+          checked.push(path);
+          return "gone";
+        },
+      },
+    );
+    assert.equal(cancelled, true, "the setup: the cancel came after the rewrite");
+    assert.deepEqual([res, checked, host.launches.length], [{ cancelled: true }, [], 0]);
   } finally {
     globalThis.fetch = realFetch;
     jev.clearJevKeyCache();

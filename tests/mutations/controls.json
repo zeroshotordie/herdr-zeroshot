@@ -24,6 +24,14 @@
       "replace": "  const age = -(at - now);",
       "what": "the same subtraction written the other way round",
       "reason": "Control. Both forms give the same number for every pair of times."
+    },
+    {
+      "id": "Z04",
+      "file": "place-core.js",
+      "find": "  const nonCurrent = candidates.filter((candidate) => !candidate.isCurrent);\n  return { candidates, nonCurrent,",
+      "replace": "  const nonCurrent = candidates.filter((candidate) => candidate.isCurrent === false);\n  return { candidates, nonCurrent,",
+      "what": "the same yes-or-no asked the other way round",
+      "reason": "Control. The field is always true or false there, so both forms keep the same places."
     }
   ]
 }

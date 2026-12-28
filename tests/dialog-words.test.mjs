@@ -17,7 +17,7 @@ test("the empty box says what the mod does and how to use it", async () => {
   const dialog = await openDialog(sandbox, Dialog, {});
   try {
     const [what, keys] = dialog.view.editor.placeholder.split("\n\n");
-    assert.equal(what, `Type half an idea. ${DISPLAY_NAME} rewrites it into a real prompt and starts an agent on it.`);
+    assert.equal(what, `Type half an idea. ${DISPLAY_NAME} picks the folder, agent and rewrite automatically.`);
     assert.equal(keys, "Enter launches · Shift+Enter adds a line · Paste or drop screenshots or files.");
   } finally {
     await dialog.close();

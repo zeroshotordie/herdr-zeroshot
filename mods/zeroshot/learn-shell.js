@@ -20,6 +20,9 @@ import { settledWithin } from "./time-core.js";
  */
 
 const SHELL_TIMEOUT_MS = 4000;
+// Looked up in the background while the dialog is open. A folder on a drive that does not answer
+// must not keep the others waiting for long.
+export const REAL_PATHS_TIMEOUT_MS = 2000;
 
 // One line for each path: the real path of a folder, or an empty line. The first argument is the
 // downloads folder. It is not entered unless it is a link: only the folder that holds it is.
@@ -120,7 +123,7 @@ export async function resolveRealPaths(paths, sleep) {
   if (!accountHome) return null;
   const downloads = await downloadsFolder(accountHome);
   const asked = [accountHome, ...paths.map(absoluteOrBlank)];
-  const said = await runScript(REAL_PATHS_SCRIPT, [downloads, ...asked], SHELL_TIMEOUT_MS, sleep);
+  const said = await runScript(REAL_PATHS_SCRIPT, [downloads, ...asked], REAL_PATHS_TIMEOUT_MS, sleep);
   const lines = said?.split("\n") ?? [];
   if (lines.length !== FIXED_LINES + asked.length + 1 || lines.at(-1) !== "") return null;
   const found = lines.slice(0, -1).map((line) => (line.startsWith("/") ? line : null));

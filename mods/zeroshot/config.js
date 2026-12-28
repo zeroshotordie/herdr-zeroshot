@@ -6,17 +6,16 @@ import { appHome, checking, exec, home, readTextFile, window as win, writeTextFi
 import { CONFIG_FILENAME, DATA_SUBDIR, SHARED_PREFIX } from "./brand.js";
 import { REWRITE_BASE_NAME } from "./catalog.js";
 import {
-  DEFAULT_CONFIG,
   draftRecord,
   LEARN_KEYS,
   launchMayLearn,
   learningState,
   normalizeConfig,
   readDraftRecord,
+  resolveConfigOnLoad,
   SHARED_ENTRY_NAMES,
 } from "./config-core.js";
-import { DEFAULT_SLOTS } from "./discovery-core.js";
-import { emptyLearned, readLearned, serializeLearned } from "./learn-core.js";
+import { checkLearnedHome, emptyLearned, readLearned, serializeLearned, stampLearnedHome } from "./learn-core.js";
 import { registerHomePath, sanitizeForNetwork } from "./rewrite-core.js";
 import { isFresh } from "./time-core.js";
 
@@ -83,7 +82,7 @@ export function writtenPlaces() {
     {
       place: learnedPath(),
       holds:
-        "Only while learning is on: the folders you launched into or ticked, the ones never to use, and the agent, model and effort you pick for each kind of job. Never what you typed. Forget everything in Settings removes it.",
+        "Learning is on until you switch it off in Settings: the folders you launch into or add, the ones never to use, the agent, model and effort you pick for each kind of job, and which home folder the file belongs to. Never what you typed. Forget everything in Settings removes it.",
     },
     { place: `${pastedDir()}/`, holds: "Screenshots pasted into the box. Removed after 7 days." },
     {
@@ -124,55 +123,92 @@ export async function restrictToOwner() {
   );
 }
 
-export async function loadConfig() {
-  if (checking()) return { ...DEFAULT_CONFIG, slots: { ...DEFAULT_SLOTS } };
+/** @typedef {import("./config-core.js").Config} Config */
+/** @typedef {import("./learn-core.js").LearnedStore} LearnedStore */
+/** @typedef {ReturnType<typeof resolveConfigOnLoad>} LoadedConfig */
+
+/** What saveConfig() says instead of writing over a settings file it cannot read. */
+export const SETTINGS_DAMAGED_ERROR = "Your settings file could not be read, so it was left as it is.";
+
+/**
+ * The settings in the text of a settings file. Only a file that is not there is a fresh start:
+ * anything else that does not hold settings is damaged, and turns nothing on. So is a blank one:
+ * it may have been cut off, and have held a "no".
+ * @param {string | null | undefined} text null when there is no file
+ * @returns {LoadedConfig}
+ */
+function settingsIn(text) {
+  const platform = win()?.platform;
+  if (text === null || text === undefined) return resolveConfigOnLoad(null, "absent", platform);
+  try {
+    return resolveConfigOnLoad(JSON.parse(text), "parsed", platform);
+  } catch {
+    return resolveConfigOnLoad(null, "damaged", platform);
+  }
+}
+
+/**
+ * The settings, and whether the file they come from is damaged: then nothing is learned and nothing
+ * is written over it. Never throws.
+ * @returns {Promise<LoadedConfig>}
+ */
+export async function loadConfigWithState() {
+  if (checking()) return { config: normalizeConfig(null), learningBlockedByDamage: false };
   // Teach the outbound sanitizer this user's exact home folder (catches names with spaces).
   try {
     registerHomePath(home());
   } catch {}
   try {
-    const raw = await readTextFile(configPath());
-    if (!raw?.trim()) return { ...DEFAULT_CONFIG, slots: { ...DEFAULT_SLOTS } };
-    return normalizeConfig(JSON.parse(raw));
+    return settingsIn(await readTextFile(configPath()));
   } catch {
-    return { ...DEFAULT_CONFIG, slots: { ...DEFAULT_SLOTS } };
+    return resolveConfigOnLoad(null, "damaged", win()?.platform);
   }
 }
 
-/** @typedef {import("./config-core.js").Config} Config */
-/** @typedef {import("./learn-core.js").LearnedStore} LearnedStore */
+/** @returns {Promise<Config>} */
+export async function loadConfig() {
+  return (await loadConfigWithState()).config;
+}
 
 /**
- * The learning settings in a settings file's text; the ones of a fresh start when it holds none.
- * @param {string | null} text
+ * The learning settings among the ones a settings file gave.
+ * @param {LoadedConfig} saved
  * @returns {Partial<Config>}
  */
-function learnSettingsIn(text) {
-  /** @type {unknown} */
-  let saved = null;
-  try {
-    saved = JSON.parse(text ?? "null");
-  } catch {}
-  const config = Object.entries(normalizeConfig(saved));
-  return Object.fromEntries(config.filter(([key]) => LEARN_KEYS.includes(key)));
+function learnSettingsIn({ config }) {
+  return Object.fromEntries(Object.entries(config).filter(([key]) => LEARN_KEYS.includes(key)));
 }
 
 /**
  * Saves the settings. With `learnPatch` (an empty one included) the learning settings are the ones
  * now in the file with that change on top, whatever `nextConfig` says about them: a window opened
- * before a Forget must not switch learning back on when something else is changed in it.
+ * before a Forget must not switch learning back on when something else is changed in it. Without
+ * it, a learning setting that `nextConfig` leaves out stays as the file has it.
+ *
+ * A damaged settings file is never written over: it may hold a "no" that cannot be read.
  * @param {unknown} nextConfig
- * @param {{ learnPatch?: Partial<Config> | null }} [how]
+ * @param {{ learnPatch?: Partial<Config> | null, learningBlockedByDamage?: boolean }} [how]
+ *   `learningBlockedByDamage` is what loadConfigWithState() said when `nextConfig` was read: those
+ *   settings are then not the person's own, and are not saved even if the file was repaired since
  * @returns {Promise<{ ok: boolean, config?: Config, error?: string }>}
  */
-export async function saveConfig(nextConfig, { learnPatch = null } = {}) {
+export async function saveConfig(nextConfig, { learnPatch = null, learningBlockedByDamage = false } = {}) {
   if (checking()) return { ok: false, error: "Skipped during check" };
+  if (learningBlockedByDamage) return { ok: false, error: SETTINGS_DAMAGED_ERROR };
   const target = configPath();
   for (let tries = 3; tries > 0; tries--) {
-    const before = await readTextFile(target).catch(() => null);
-    const clean = normalizeConfig(
-      learnPatch ? { .../** @type {object} */ (nextConfig), ...learnSettingsIn(before), ...learnPatch } : nextConfig,
-    );
+    /** @type {string | null} */
+    let before;
+    try {
+      before = await readTextFile(target);
+    } catch {
+      return { ok: false, error: SETTINGS_DAMAGED_ERROR };
+    }
+    const saved = settingsIn(before);
+    if (saved.learningBlockedByDamage) return { ok: false, error: SETTINGS_DAMAGED_ERROR };
+    const next = /** @type {object} */ (nextConfig);
+    const inFile = learnSettingsIn(saved);
+    const clean = normalizeConfig(learnPatch ? { ...next, ...inFile, ...learnPatch } : { ...inFile, ...next });
     const text = `${JSON.stringify(clean, null, 2)}\n`;
     if ((before ?? "") === text) return { ok: true, config: clean };
     try {
@@ -375,14 +411,17 @@ export async function loadLearned(plainFile) {
  * change. It runs again on the newest copy when another window wrote in between, so both changes
  * land. Never throws.
  * @param {(store: LearnedStore, may: MayLearn) => LearnedStore} change
- * @param {{ plainFile: FileTest, today: string, launch?: { startedAt: unknown, realHome: unknown } | null }} how
- *   `plainFile`; `today` ("YYYY-MM-DD"); and for a change that comes from a launch
+ * @param {{ plainFile: FileTest, today: string, realHome?: unknown,
+ *   launch?: { startedAt: unknown, realHome: unknown } | null }} how
+ *   `plainFile`; `today` ("YYYY-MM-DD"); for a change made in Settings `realHome`, this account's
+ *   real home folder or null while it is not known; and for a change that comes from a launch
  *   `launch`: the settings are then read again first, `may` says which of
  *   the two parts are still switched on, and a launch that started before the last Forget or
- *   switch-off changes nothing
+ *   switch-off changes nothing. With either, a file that holds what another account learned is
+ *   left as it is, and the reason is then "other-home" or "no-home"
  * @returns {Promise<LearnedChange>}
  */
-export function changeLearned(change, { plainFile, today, launch = null }) {
+export function changeLearned(change, { plainFile, today, realHome, launch = null }) {
   if (checking()) return Promise.resolve({ ok: false, reason: "checking", changed: false });
   return queueLearned(async (moved) => {
     let error = "";
@@ -390,16 +429,20 @@ export function changeLearned(change, { plainFile, today, launch = null }) {
       moved();
       /** @type {MayLearn} */
       let may = { places: true, habits: true };
+      const owner = launch ? launch.realHome : realHome;
+      const { config: saved, learningBlockedByDamage: damaged } = await loadConfigWithState();
       if (launch) {
-        const saved = await loadConfig();
-        may = learningState(saved, launch.realHome, win()?.platform);
+        may = learningState(saved, owner, win()?.platform, { damaged });
         const mayLearn = launchMayLearn(launch.startedAt, [saved.learnForgotAt], Date.now());
         if (!mayLearn || (!may.places && !may.habits)) return { ok: true, reason: "dropped", changed: false };
       }
       const now = await readLearnedFile(plainFile);
       if (!now.ok) return { ok: false, reason: now.reason, changed: false };
-      const next = change(now.store, may);
-      if (next === now.store) return { ok: true, reason: "same", changed: false, store: next };
+      const whose = owner === undefined ? null : checkLearnedHome(now.store, saved.learnStamp, owner);
+      if (whose?.ok === false) return { ok: false, reason: whose.reason, changed: false };
+      const changed = change(now.store, may);
+      if (changed === now.store) return { ok: true, reason: "same", changed: false, store: changed };
+      const next = whose?.adopt ? stampLearnedHome(changed, owner) : changed;
       const text = serializeLearned(next, today);
       if (text === null) return { ok: false, reason: "too-large", changed: false };
       // The folder is closed to other accounts before the file is first there.

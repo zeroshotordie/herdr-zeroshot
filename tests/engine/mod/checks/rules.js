@@ -76,6 +76,12 @@ function placeAnswer(mods, text) {
   return { action, place: place ? place.name : null, reason };
 }
 
+function candidatesIn(mods, text) {
+  const { candidates, nonCurrent, reason } = mods.extractPlaceCandidates(text, PLACES, { current: PLACES[0].path });
+  const shown = ({ place, surface, isCurrent }) => [place.name, surface, isCurrent];
+  return { candidates: candidates.map(shown), nonCurrent: nonCurrent.map(shown), reason };
+}
+
 // A learned file with the text in every place a file can carry text, as a key too.
 function learnedFile(text) {
   return JSON.stringify({
@@ -208,6 +214,36 @@ export const RULES = {
     expect(later.action !== "move", "a draft that starts with a bullet moved the target");
   },
 
+  "the places a draft names are at most five, each by words that stand in the draft, and none is pasted": (
+    mods,
+    text,
+  ) => {
+    const { candidates, nonCurrent, reason } = candidatesIn(mods, text);
+    const reasons = [...Object.values(mods.PLACE_REASONS), mods.OVERFLOW_REASON];
+    expect(reasons.includes(reason), `unknown reason ${reason}`);
+    expect(candidates.length <= mods.LEARN_LIMITS.placeJudgeMaxCandidates, `${candidates.length} places`);
+    for (const [name, surface, isCurrent] of candidates) {
+      const place = PLACES.find((one) => one.name === name);
+      expect(text.includes(surface), `${JSON.stringify(surface)} is not in the draft`);
+      const keys = [place.name, ...place.nicknames].map(mods.nameKey);
+      expect(keys.includes(mods.nameKey(surface)), `${JSON.stringify(surface)} does not name ${name}`);
+      expect(isCurrent === (name === PLACES[0].name), `${name} is called the current place: ${isCurrent}`);
+    }
+    expect(
+      nonCurrent.every(([name]) => name !== PLACES[0].name),
+      "the current place is one to move to",
+    );
+    const pasted = [
+      `\`\`\`\n${text}`,
+      `"${text.replace(/"/g, "")}"`,
+      text
+        .split(/[\n\r\v\f\u2028\u2029]/)
+        .map((line) => `> ${line}`)
+        .join("\n"),
+    ];
+    for (const paste of pasted) expect(candidatesIn(mods, paste).candidates.length === 0, "a pasted name was listed");
+  },
+
   "a name key holds letters and digits only, and a name of one character has no match": (mods, text) => {
     const key = mods.nameKey(text);
     expect(/^[\p{L}\p{N}]*$/u.test(key), `a key with ${JSON.stringify(key)}`);
@@ -271,6 +307,7 @@ export function answers(mods, text) {
     press: press(mods, text),
     longText: mods.longTextNotice(text),
     place: placeAnswer(mods, text),
+    candidates: candidatesIn(mods, text),
     nameKey: mods.nameKey(text),
     commonName: mods.isCommonName(text),
     nickname: mods.nicknameProblem(text.slice(0, 48), PLACES[1].path, PLACES),
@@ -309,6 +346,29 @@ function habitStory(mods) {
     ];
   });
   return { after, file: mods.serializeLearned(store, "2026-12-06") };
+}
+
+// Whose learned file it is, and the open spaces that count as places.
+function homeStory(mods) {
+  const home = "/made-up-home";
+  const store = mods.addFolderPlace(mods.emptyLearned(), `${WORK}/kestrel`, DAY).store;
+  const stamped = mods.stampLearnedHome(store, home);
+  const open = [`${WORK}/marigold`, `${WORK}/kestrel`, `${home}/.cache/pebble`, home, null].map((realPath) => ({
+    folder: `${WORK}/lantern`,
+    realPath,
+  }));
+  return {
+    checks: [
+      mods.checkLearnedHome(mods.emptyLearned(), null, home),
+      mods.checkLearnedHome(store, null, home),
+      mods.checkLearnedHome(store, mods.consentStamp(home), home),
+      mods.checkLearnedHome(stamped, null, home),
+      mods.checkLearnedHome(stamped, null, "/another-home"),
+      mods.checkLearnedHome(stamped, null, null),
+    ],
+    file: mods.serializeLearned(stamped, DAY),
+    live: mods.mergeLiveOpenSpaces(stamped.places, open, { realPaths: { home } }),
+  };
 }
 
 // A place from a launch, a tick, a nickname, a year and a half going by on two different days.
@@ -424,6 +484,7 @@ export function fixedAnswers(mods) {
     ].map((signals) => mods.jobKind(signals).id),
     habits: habitStory(mods),
     places: placeStory(mods),
+    home: homeStory(mods),
     consent: [
       mods.consentStamp("/made-up-home"),
       mods.checkConsent(mods.consentStamp("/made-up-home"), "/made-up-home"),

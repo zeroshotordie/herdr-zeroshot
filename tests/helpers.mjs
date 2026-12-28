@@ -82,6 +82,7 @@ export function copyModBesideHost(hostKey, standIns = {}) {
       "export const home = () => host().home;",
       "export const appHome = () => host().appHome;",
       "export const window = () => ({ platform: host().platform });",
+      "export const spaces = () => host().spaces?.() ?? [];",
       ...HOST_CALLS.map((name) => `export const ${name} = (...args) => host().${name}(...args);`),
       "",
     ].join("\n"),

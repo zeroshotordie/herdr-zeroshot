@@ -87,6 +87,16 @@ test("every number the learning rules use is in one block, with the value the pl
     pathMaxBytes: 1024,
     maxHabitStates: 400,
     fileMaxBytes: 1000000,
+    placeScanChars: 4096,
+    placeJudgeMaxCandidates: 5,
+    jevEnterWaitMs: 600,
+    rewritePreviewMs: 2000,
+    undoPillMs: 8000,
+    undoPollMs: 100,
+    undoPollMax: 30,
+    autoQaScope: 1.75,
+    autoQaAmbiguity: 0.65,
+    autoQaTimeoutMs: 12000,
   });
   assert.ok(Object.isFrozen(LEARN_LIMITS));
   assert.equal(learn.LEARNED_VERSION, 1);
@@ -185,7 +195,7 @@ test("a folder or a home that is no real path trusts nothing", () => {
 });
 
 test("the learned file starts empty, at version 1", () => {
-  assert.deepEqual(emptyLearned(), { version: 1, written: null, places: [], blocked: [], habits: [] });
+  assert.deepEqual(emptyLearned(), { version: 1, written: null, places: [], blocked: [], habits: [], home: null });
   assert.notEqual(emptyLearned().places, emptyLearned().places);
 });
 
@@ -251,6 +261,7 @@ test("the reader keeps what the rules allow and nothing else", () => {
     ],
     blocked: [`${WORK}/pebble`],
     habits: [],
+    home: null,
   });
   assert.equal(readLearned(fileOf({ written: "2031-02-30" })).store.written, null);
 });
@@ -419,7 +430,9 @@ test("the writer writes nothing the reader would drop, and keeps the last day wh
   assert.deepEqual(doc.blocked, [`${WORK}/pebble`]);
   assert.equal("typed" in doc, false);
   for (const bad of [null, undefined, 7, "store", []]) {
-    assert.deepEqual(JSON.parse(serializeLearned(bad, TODAY)), { ...emptyLearned(), written: TODAY });
+    // The home folder is left out while it is not known.
+    const { home: _home, ...nothing } = { ...emptyLearned(), written: TODAY };
+    assert.deepEqual(JSON.parse(serializeLearned(bad, TODAY)), nothing);
   }
 });
 

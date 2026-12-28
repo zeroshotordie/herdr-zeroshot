@@ -2,7 +2,7 @@
 // imports). main.js asks these questions and acts on the answers; it holds no rule of its own.
 
 import { DISPLAY_NAME } from "./brand.js";
-import { cleanLabel } from "./catalog.js";
+import { cleanLabel, normalizeLaunchMode } from "./catalog.js";
 import { LEARN_START_BUILTIN } from "./config-core.js";
 import { activeHabit, HABIT_PARTS, habitStatus, LEARN_LIMITS, nameKey, placeLabel, placeStatus } from "./learn-core.js";
 import { SCRUB_MAX_CHARS } from "./rewrite-core.js";
@@ -14,7 +14,7 @@ import { SCRUB_MAX_CHARS } from "./rewrite-core.js";
 // line below in front of them. A key found on the machine is never taken as that yes.
 
 export const CLOUD_ROUTING_NOTICE =
-  "With Jev on, your draft is sent to TypeSafe as you type, before you launch. It stays off until you turn it on here.";
+  "With Jev on, your draft is sent to TypeSafe as you type, before you launch. Jev also checks the rewrite of a large or unclear task. When your draft names one of your folders, Jev is asked whether you mean to work there: it sees the word you typed, never the folder's path or your other folders. It stays off until you turn it on here.";
 
 /**
  * The two settings behind cloud routing. Callers hand over whatever was read from the settings
@@ -362,6 +362,195 @@ export function placeCheckFailure(auto, found) {
       };
 }
 
+/**
+ * A place the draft names, as the footer is handed it: the candidate, with the place under it.
+ * @typedef {{ place: LearnedPlace }} NamedPlace
+ */
+/**
+ * The footer's second line.
+ * @typedef {object} FooterHint
+ * @property {"chip" | "rewrite-hint" | "habit"} kind only a "chip" can be clicked
+ * @property {string} text
+ * @property {LearnedPlace} [place] what a click on the chip picks
+ */
+
+const FOOTER_NAME_WIDTH = 160;
+
+/**
+ * The one thing the footer's second line says, the most useful first: a place to click when nobody
+ * can judge whether the draft means it, a place the rewrite will judge, or the habit in use.
+ * @param {object} footer
+ * @param {string} footer.mode the launch mode. A raw launch has no rewrite, so none is promised.
+ * @param {NamedPlace | null} [footer.rawNoJudgeCandidate] named, and no judge can run
+ * @param {NamedPlace | null} [footer.rewriteJudgeCandidate] named, and the rewrite will judge it
+ * @param {string | null} [footer.habitLine] what learnFooterLine() gave
+ * @returns {FooterHint | null}
+ */
+export function footerPlaceHint({ mode, rawNoJudgeCandidate = null, rewriteJudgeCandidate = null, habitLine = null }) {
+  /** @param {NamedPlace} candidate */
+  const name = ({ place }) => shortenMiddle(placeLabel(place) || NAMELESS_PLACE, FOOTER_NAME_WIDTH);
+  if (rawNoJudgeCandidate) {
+    return { kind: "chip", place: rawNoJudgeCandidate.place, text: `Open in ${name(rawNoJudgeCandidate)}?` };
+  }
+  if (rewriteJudgeCandidate && normalizeLaunchMode(mode) !== "raw") {
+    return { kind: "rewrite-hint", text: `May open in ${name(rewriteJudgeCandidate)}, checked during rewrite` };
+  }
+  return habitLine ? { kind: "habit", text: habitLine } : null;
+}
+
+// ---- What the person set by hand ----
+
+/**
+ * How many settings of this launch are not on Auto or on their default: the number on the
+ * Customize button.
+ * @param {object} picks
+ * @param {string | null} [picks.harness]
+ * @param {string | null} [picks.model]
+ * @param {string | null} [picks.effort]
+ * @param {string} [picks.launchMode]
+ * @param {string} [picks.defaultLaunchMode]
+ * @param {boolean} [picks.focusOnLaunch]
+ * @param {boolean} [picks.defaultFocusOnLaunch]
+ * @param {string} [picks.targetOrigin]
+ * @param {boolean} [picks.placesOn] with Places off Auto never moves the target, so a target picked
+ *   by hand holds nothing back and does not count
+ * @returns {number}
+ */
+export function countActiveOverrides({
+  harness,
+  model,
+  effort,
+  launchMode,
+  defaultLaunchMode,
+  focusOnLaunch,
+  defaultFocusOnLaunch,
+  targetOrigin,
+  placesOn,
+}) {
+  /** @param {string | null | undefined} pick */
+  const byHand = (pick) => Boolean(pick) && pick !== "auto";
+  return [
+    byHand(harness),
+    byHand(model),
+    byHand(effort),
+    normalizeLaunchMode(launchMode ?? defaultLaunchMode) !== normalizeLaunchMode(defaultLaunchMode),
+    (focusOnLaunch ?? defaultFocusOnLaunch) !== defaultFocusOnLaunch,
+    placesOn === true && targetOrigin === "hand",
+  ].filter(Boolean).length;
+}
+
+// ---- Undo ----
+//
+// Closing a tab ends the agent in it without asking, so Undo closes only what is certain to be the
+// tab this launch opened. Herdr does not say which one that is: it is told from what was open just
+// before, by its space and its title, and any doubt means there is no Undo.
+
+export const UNDO_TOOLTIP =
+  "Closes this session and brings your text back. Files the agent already changed stay changed.";
+
+/**
+ * The parts of Herdr's open spaces that Undo reads.
+ * @typedef {{ id: string, tabs?: { id: string, name?: string, panes?: number }[] }} SpaceWithTabs
+ */
+
+/**
+ * The tab a launch opened.
+ * @param {object} launch
+ * @param {Set<string> | null} launch.beforeSpaces the ids of the spaces open just before; null when
+ *   Herdr could not say
+ * @param {Set<string> | null} launch.beforeTabs the same for the tabs
+ * @param {SpaceWithTabs[]} launch.afterSpaces
+ * @param {string | null} launch.targetSpaceId
+ * @param {boolean} launch.createNewSpace
+ * @param {string} launch.tabTitle the title the tab was opened with
+ * @param {Set<string> | null} [launch.claimedTabIds] the tabs other launches took for theirs
+ * @returns {{ tabId: string, spaceId: string, wasNewSpace: boolean } | null} null unless exactly one
+ *   tab can be it
+ */
+export function matchLaunchedTab({
+  beforeSpaces,
+  beforeTabs,
+  afterSpaces,
+  targetSpaceId,
+  createNewSpace,
+  tabTitle,
+  claimedTabIds,
+}) {
+  if (!beforeSpaces || !beforeTabs || !tabTitle || !Array.isArray(afterSpaces)) return null;
+  const matches = [];
+  for (const space of afterSpaces) {
+    const expected = createNewSpace ? !beforeSpaces.has(space.id) : space.id === targetSpaceId;
+    if (!expected) continue;
+    for (const tab of space.tabs ?? []) {
+      if (!tab.id || beforeTabs.has(tab.id) || claimedTabIds?.has(tab.id)) continue;
+      if (tab.name === tabTitle) matches.push({ tabId: tab.id, spaceId: space.id });
+    }
+  }
+  return matches.length === 1 ? { ...matches[0], wasNewSpace: Boolean(createNewSpace) } : null;
+}
+
+/**
+ * What a click on Undo closes, and where the person is taken back to.
+ * @typedef {object} UndoPlan
+ * @property {"space" | "tab" | "none"} closeKind
+ * @property {string | null} closeId
+ * @property {boolean} restoreFocus
+ * @property {string | null} restoreSpaceId
+ * @property {string | null} restoreTabId
+ */
+
+/**
+ * Worked out at the click, from what is open then. The new space goes only while the launched tab
+ * is all it holds; otherwise only that tab does, and nothing goes once the tab holds a second pane.
+ * The person is moved only when what closes is what they are looking at.
+ * @param {object} now
+ * @param {SpaceWithTabs[]} now.afterSpaces
+ * @param {string | null} now.createdTabId
+ * @param {string | null} now.createdSpaceId
+ * @param {boolean} now.wasNewSpace
+ * @param {string | null} now.focusedSpaceId
+ * @param {string | null} now.focusedTabId
+ * @param {string | null} now.previousSpaceId
+ * @param {string | null} now.previousTabId
+ * @param {boolean} now.wasBackground
+ * @returns {UndoPlan}
+ */
+export function planUndoClose({
+  afterSpaces,
+  createdTabId,
+  createdSpaceId,
+  wasNewSpace,
+  focusedSpaceId,
+  focusedTabId,
+  previousSpaceId,
+  previousTabId,
+  wasBackground,
+}) {
+  const open = Array.isArray(afterSpaces) ? afterSpaces : [];
+  /** @type {UndoPlan} */
+  const nothing = { closeKind: "none", closeId: null, restoreFocus: false, restoreSpaceId: null, restoreTabId: null };
+  const createdTab = createdTabId
+    ? open.flatMap((space) => space.tabs ?? []).find((tab) => tab.id === createdTabId)
+    : undefined;
+  if (!createdTab) return nothing;
+  // Somebody split a pane of their own into it: closing the tab would end what runs there too.
+  if (typeof createdTab.panes === "number" && createdTab.panes > 1) return nothing;
+
+  const createdTabs = open.find((space) => space.id === createdSpaceId)?.tabs ?? [];
+  const wholeSpace = Boolean(wasNewSpace) && createdTabs.length === 1 && createdTabs[0].id === createdTabId;
+  const looking = focusedTabId === createdTabId || (wholeSpace && focusedSpaceId === createdSpaceId);
+  const back =
+    !wasBackground && looking && previousSpaceId ? open.find((space) => space.id === previousSpaceId) : undefined;
+  const backTab = (back?.tabs ?? []).find((tab) => tab.id === previousTabId && tab.id !== createdTabId);
+  return {
+    closeKind: wholeSpace ? "space" : "tab",
+    closeId: wholeSpace ? createdSpaceId : createdTabId,
+    restoreFocus: Boolean(back),
+    restoreSpaceId: back?.id ?? null,
+    restoreTabId: backTab?.id ?? null,
+  };
+}
+
 // ---- Habits ----
 
 /**
@@ -477,27 +666,9 @@ export function habitLaunch({ kind, sources, launch, handEffort, typedEffort, us
   };
 }
 
-// ---- The strip that offers learning ----
+// ---- The line that says learning is on ----
 
-export const LEARN_STRIP = Object.freeze({
-  text: `${DISPLAY_NAME} can learn which folders you work in and which agent, model and effort you usually pick, so Auto fits you. It saves this in a file on this computer, sends none of it anywhere, and you can forget it in Settings.`,
-  choose: "Choose what to learn",
-  decline: "No thanks",
-  declined: "It is in Settings if you change your mind.",
-});
-
-/**
- * Whether the strip is shown when the dialog opens. It is asked once, as soon as the settings are
- * read, and never again while that dialog is open.
- * @param {Partial<import("./config-core.js").LearnSettings>} config
- * @param {{ platform: unknown, otherNotice: boolean, inUse: boolean }} dialog `otherNotice` when
- *   another line or strip is on screen; `inUse` when the person has started on something
- * @returns {boolean}
- */
-export function offersLearning(config, { platform, otherNotice, inUse }) {
-  const answered = config.learnAsked === true || config.learnPlaces === true || config.learnHabits === true;
-  return !answered && platform !== "windows" && !otherNotice && !inUse;
-}
+export const LEARN_PASSIVE_NOTICE = `${DISPLAY_NAME} remembers folders you use and picks you repeat, on this computer only. Switch off anytime.`;
 
 // ---- The Learning card ----
 
@@ -506,14 +677,15 @@ export const LEARN_CARD = Object.freeze({
   off: "Learning is off",
   windows: "Not available on Windows yet",
   places:
-    'Saves the folders you launch into or tick here, and the month you last used each, on this computer. Start a draft with one, like "kestrel: fix the footer" or "In kestrel, fix the footer", and Auto opens the work there, in its space or a new one. You can remove any of them below.',
+    'Saves the folders you launch into or add here, and the month you last used each, on this computer. Name one in a draft, like "kestrel: fix the footer" or "fix the footer in kestrel", and Auto opens the work there, in its space or a new one. You can remove any of them below.',
   habits:
     "Saves the agent, model and effort you pick by hand for each kind of job, and the day, on this computer. After the same pick on three days running, Auto picks it too, until you pick differently twice. You can remove any of them below.",
   habitsOff: `Off: Auto uses ${DISPLAY_NAME}'s built-in suggestions`,
-  start: "Until it learns my picks, Auto starts from:",
-  startBuiltin: `${DISPLAY_NAME}'s suggestions`,
-  addSpaces: "Add open spaces",
-  noSpaces: "Every space open on this computer is here already.",
+  privacy:
+    "What it saves stays in one file on this computer. When your draft names one of these folders, Jev (if it is on) or the agent that rewrites your text is asked whether you mean to work there. It is told the word you typed, and never the folder's path, your other folders or your usual picks.",
+  addFolder: "Add folder\u2026",
+  defaultAgent: "Default agent (before habits form)",
+  defaultAgentBuiltin: `Auto (${DISPLAY_NAME})`,
   forget: "Forget everything",
   forgotten: "Forgotten. The file is gone from this computer, and learning is off.",
   startStays: "Your starting agent setting stays.",
@@ -590,23 +762,6 @@ function habitCounts(rows) {
  * @returns {string} "1 habit and 2 saved picks"
  */
 export const habitCountText = (rows) => inWords(habitCounts(rows));
-
-/**
- * The question asked in place after a switch is pressed, when something was learned before.
- * @param {"places" | "habits"} which
- * @param {boolean} on the switch was just turned on
- * @param {LearnedStore} store
- * @param {string} today "YYYY-MM-DD"
- * @returns {{ text: string, keep: string, drop: string } | null} null when there is nothing to ask
- */
-export function learnSwitchQuestion(which, on, store, today) {
-  const places = store.places.length > 0 ? countOf(store.places.length, "place") : "";
-  const count = which === "places" ? places : habitCountText(habitRows(store, today));
-  if (!count) return null;
-  return on
-    ? { text: `It still has ${count} from before.`, keep: "Keep what it learned before", drop: "Start fresh" }
-    : { text: `It is off. It still has ${count}.`, keep: "Keep what it learned", drop: "Forget it" };
-}
 
 /**
  * What is said beside Forget everything when the person chose an agent Auto starts from.

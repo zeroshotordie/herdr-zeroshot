@@ -1211,8 +1211,13 @@ export function buildTranslatorCommand(providerId, { systemPrompt, payload, mode
     return { bin: "claude", args };
   }
 
+  const jsonKeys =
+    typeof schema === "string" && schema.includes('"destination_place"')
+      ? "title, rewritten_prompt, workstreams, destination_place"
+      : "title, rewritten_prompt, workstreams";
+
   if (id === "codex") {
-    const combined = `${sys}\n\nReturn ONLY a single JSON object with keys: title, rewritten_prompt, workstreams.\n\n${body}`;
+    const combined = `${sys}\n\nReturn ONLY a single JSON object with keys: ${jsonKeys}.\n\n${body}`;
     const args = ["exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check"];
     if (model && !model.isDefault) args.push("--model", model.id);
     const clamped = clampEffortForModel(model, effort) || effort || "medium";
@@ -1222,7 +1227,7 @@ export function buildTranslatorCommand(providerId, { systemPrompt, payload, mode
   }
 
   if (id === "pi") {
-    const combined = `${sys}\n\nReturn ONLY a single JSON object with keys: title, rewritten_prompt, workstreams.\n\n${body}`;
+    const combined = `${sys}\n\nReturn ONLY a single JSON object with keys: ${jsonKeys}.\n\n${body}`;
     const args = ["--no-tools", "--no-mcp", "--no-extensions", "--no-skills", "--no-context-files", "--no-session"];
     if (model && !model.isDefault) args.push("--model", model.id);
     const clamped = clampEffortForModel(model, effort);

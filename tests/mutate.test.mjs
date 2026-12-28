@@ -4,13 +4,22 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  bestCatchers,
+  catchHolds,
+  coverageMap,
   FIT_TEST,
   failingFiles,
+  findCatch,
   findProblems,
   loadMutations,
   plant,
+  searchSteps,
+  showsFailure,
+  showsTimeout,
+  slowFiles,
   suiteArgs,
   summarize,
+  unlockFolders,
   verdict,
 } from "../scripts/mutate.mjs";
 import { modDir, REPO_ROOT } from "./helpers.mjs";
@@ -109,6 +118,147 @@ test("mutation replay: the files to run again are read from the closing list of 
   ].join("\n");
   assert.deepEqual(failingFiles(output), ["tests/launch.test.mjs", "tests\\could not load.test.mjs"]);
   assert.deepEqual(failingFiles("the run was stopped at its time limit"), []);
+});
+
+test("mutation replay: a run stopped at its first failure has already named the file", () => {
+  const passing = ["ok 1 - fine", "  ---", "  duration_ms: 0.4", "  type: 'test'", "  ...", ""].join("\n");
+  const failed = `${passing}not ok 2 - broken\n  ---\n  location: '/scratch/copy-1/tests/launch.test.mjs:12:1'\n  failureType: 'testCodeFailure'\n`;
+
+  assert.equal(showsFailure(passing), false);
+  // Half a line has not named the file yet.
+  assert.equal(showsFailure(failed.slice(0, -8)), false);
+  assert.equal(showsFailure(failed), true);
+  assert.equal(showsFailure(failed), true, "asking twice gives the same answer");
+  assert.deepEqual(failingFiles(failed, "/scratch/copy-1"), [path.join("tests", "launch.test.mjs")]);
+  assert.equal(showsTimeout(failed), false);
+  assert.equal(showsTimeout(failed.replace("testCodeFailure", "testTimeoutFailure")), true);
+  assert.equal(showsTimeout("✖ ran out of time: a test that waits. If this run does not end\n"), true);
+  assert.equal(showsFailure("✖ ran out of time: a test that waits. If this run does not end\n"), true);
+});
+
+// a.test loads one.js by an import. b.test hands the name two.js to a helper, and two.js imports
+// one.js. c.test starts a script that names one.js. d.test touches nothing of the mod.
+const SCRIPTS = new Map([
+  ["mods/demo/one.js", "export const one = 1;"],
+  ["mods/demo/two.js", 'import { one } from "./one.js";\nexport const two = one + one;'],
+  ["mods/demo/alone.js", "export {};"],
+  ["tests/helpers.mjs", 'import fs from "node:fs";'],
+  ["tests/engine/runner.mjs", 'export const ENTRY = "one.js";'],
+  ["tests/a.test.mjs", 'import { one } from "../mods/demo/one.js";'],
+  ["tests/b.test.mjs", 'import { load } from "./helpers.mjs";\nawait load("two.js");'],
+  ["tests/c.test.mjs", 'const RUNNER = path.join(HERE, "engine", "runner.mjs");'],
+  ["tests/d.test.mjs", 'import "./helpers.mjs";\n// one.js is only talked about here'],
+]);
+
+test("mutation coverage: imports, names handed to a helper and started scripts lead to a mod file", () => {
+  const map = coverageMap(SCRIPTS, "mods/demo");
+  assert.deepEqual(map.tests, ["tests/a.test.mjs", "tests/b.test.mjs", "tests/c.test.mjs", "tests/d.test.mjs"]);
+  assert.deepEqual(map.direct("one.js"), ["tests/a.test.mjs", "tests/c.test.mjs"]);
+  assert.deepEqual(map.covering("one.js"), ["tests/a.test.mjs", "tests/b.test.mjs", "tests/c.test.mjs"]);
+  assert.deepEqual(map.direct("two.js"), ["tests/b.test.mjs"]);
+  assert.deepEqual(map.covering("alone.js"), []);
+});
+
+test("mutation coverage: files that import each other do not trap the search", () => {
+  const circle = new Map([
+    ["mods/demo/one.js", 'import "./two.js";'],
+    ["mods/demo/two.js", 'import "./one.js";'],
+    ["tests/a.test.mjs", 'import "../mods/demo/one.js";'],
+  ]);
+  assert.deepEqual(coverageMap(circle, "mods/demo").covering("two.js"), ["tests/a.test.mjs"]);
+});
+
+test("mutation search: the narrow lists come first and the whole suite is always last", () => {
+  const map = coverageMap(SCRIPTS, "mods/demo");
+  const [a, b, c] = map.tests;
+  const one = bug({ file: "one.js" });
+  assert.deepEqual(searchSteps(map, one), [[a, c], [a, b, c], []]);
+  assert.deepEqual(searchSteps(map, one, { likely: [c] }), [[c], [a, c], [a, b, c], []]);
+  assert.deepEqual(searchSteps(map, one, { slow: new Set([a]) }), [[c], [a, c], [a, b, c], []]);
+  assert.deepEqual(searchSteps(map, one, { slow: new Set([a, c]) }), [[a, c], [a, b, c], []]);
+  // The same list twice, no list at all, and a list as long as the suite add no run.
+  assert.deepEqual(searchSteps(map, bug({ file: "two.js" })), [[b], []]);
+  assert.deepEqual(searchSteps(map, bug({ file: "alone.js" })), [[]]);
+  assert.deepEqual(searchSteps({ ...map, covering: () => map.tests }, one), [[a, c], []]);
+  assert.deepEqual(searchSteps(map, { ...one, equivalent: true }), [[]]);
+
+  const tally = new Map([
+    ["w", 1],
+    ["x", 4],
+    ["y", 2],
+    ["z", 3],
+  ]);
+  assert.deepEqual(bestCatchers(tally), ["x", "z", "y"]);
+  assert.deepEqual(bestCatchers(tally, new Set(["x"])), ["z", "y", "w"]);
+  assert.deepEqual(bestCatchers(new Map()), []);
+});
+
+test("mutation search: a file is slow when its tests take more than a second together", () => {
+  const root = path.resolve("scratch");
+  const line = (file, seconds) =>
+    `<testcase name="n" time="${seconds}" classname="test" file="${path.join(root, "tests", file)}"/>`;
+  const report = [line("a.test.mjs", 0.7), line("b.test.mjs", 0.7), line("a.test.mjs", 0.6)].join("\n");
+  assert.deepEqual([...slowFiles(report, root)], ["tests/a.test.mjs"]);
+  assert.deepEqual([...slowFiles("", root)], []);
+});
+
+// A stand-in for the runs: `fails` says which lists of files fail, and `ran` keeps what was asked.
+function fakeRuns(fails, more = {}) {
+  const ran = [];
+  const run = async (files) => {
+    ran.push(files);
+    return { passed: !fails(files), failing: [], hung: false, ...more };
+  };
+  return { ran, run };
+}
+
+test("mutation search: it stops at the first failure, and only the whole suite lets a bug survive", async () => {
+  const steps = [["a"], ["a", "b"], []];
+
+  const early = fakeRuns((files) => files.includes("b"), { failing: ["b"] });
+  assert.deepEqual(await findCatch(steps, early.run), { caught: true, suspects: ["b"], hung: false });
+  assert.deepEqual(early.ran, [["a"], ["a", "b"]]);
+
+  const missedByTheMap = fakeRuns((files) => files.length === 0, { failing: ["z"] });
+  assert.deepEqual(await findCatch(steps, missedByTheMap.run), { caught: true, suspects: ["z"], hung: false });
+  assert.deepEqual(missedByTheMap.ran, steps);
+
+  const survivor = fakeRuns(() => false);
+  assert.deepEqual(await findCatch(steps, survivor.run), { caught: false, suspects: [], hung: false });
+  assert.deepEqual(survivor.ran, steps);
+
+  const cutShort = fakeRuns(() => true, { hung: true });
+  assert.deepEqual(await findCatch(steps, cutShort.run), { caught: true, suspects: ["a"], hung: true });
+});
+
+test("mutation search: a catch that does not repeat still meets the whole suite before it counts as survived", async () => {
+  const repeats = fakeRuns((files) => files.includes("a"));
+  assert.equal(await catchHolds(["a"], repeats.run), true);
+  assert.deepEqual(repeats.ran, [["a"]]);
+
+  const caughtElsewhere = fakeRuns((files) => files.length === 0);
+  assert.equal(await catchHolds(["a"], caughtElsewhere.run), true);
+  assert.deepEqual(caughtElsewhere.ran, [["a"], []]);
+
+  const chance = fakeRuns(() => false);
+  assert.equal(await catchHolds(["a"], chance.run), false);
+  assert.deepEqual(chance.ran, [["a"], []]);
+
+  const nothingNamed = fakeRuns(() => false);
+  assert.equal(await catchHolds([], nothingNamed.run), false);
+  assert.deepEqual(nothingNamed.ran, [[]]);
+});
+
+test("mutation replay: a folder that a stopped test left locked can still be removed", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mutate-locked-"));
+  const locked = path.join(dir, "outer", "locked");
+  fs.mkdirSync(locked, { recursive: true });
+  fs.writeFileSync(path.join(locked, "left.json"), "{}");
+  fs.chmodSync(locked, 0o000);
+
+  unlockFolders(dir);
+  fs.rmSync(dir, { recursive: true });
+  assert.equal(fs.existsSync(dir), false);
 });
 
 test("mutation replay: a bug is planted as written, and only a run with a bug leaves the fit test out", () => {

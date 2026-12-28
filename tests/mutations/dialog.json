@@ -374,16 +374,16 @@
     {
       "id": "DL07",
       "file": "config-core.js",
-      "find": "...(why === \"other-home\" ? { learnStart: null } : {})",
+      "find": "    ...(why === \"other-home\" || foreignStamp ? { learnStart: null } : {}),\n",
       "replace": "",
       "what": "a start chosen in another account is kept"
     },
     {
       "id": "DL08",
       "file": "config-core.js",
-      "find": "if (!learnStamp) return null;",
-      "replace": "",
-      "what": "a switch is turned on with nobody to stamp the yes with"
+      "find": "...(learnStamp && !foreignStamp ? { learnStamp } : {}),",
+      "replace": "...(learnStamp ? { learnStamp } : {}),",
+      "what": "a press writes this account's stamp over another account's, and its learned file is taken over"
     },
     {
       "id": "DL09",
@@ -458,8 +458,8 @@
     {
       "id": "DL19",
       "file": "config.js",
-      "find": "learnPatch ? { .../** @type {object} */ (nextConfig), ...learnSettingsIn(before), ...learnPatch } : nextConfig,",
-      "replace": "learnPatch ? { .../** @type {object} */ (nextConfig), ...learnPatch } : nextConfig,",
+      "find": "learnPatch ? { ...next, ...inFile, ...learnPatch }",
+      "replace": "learnPatch ? { ...next, ...learnPatch }",
       "what": "a window opened before a Forget switches learning back on"
     },
     {
@@ -598,8 +598,8 @@
     {
       "id": "DL39",
       "file": "main.js",
-      "find": "if (this.closed || this.placeCheck !== check) return;",
-      "replace": "if (this.closed) return;",
+      "find": "const found = await confirmPlace(auto.path, /** @param {number} ms */ (ms) => cx.sleep(ms));\n      if (this.closed || this.placeCheck !== check) return;",
+      "replace": "const found = await confirmPlace(auto.path, /** @param {number} ms */ (ms) => cx.sleep(ms));\n      if (this.closed) return;",
       "what": "a check taken back with Esc launches after all"
     },
     {
@@ -612,15 +612,15 @@
     {
       "id": "DL41",
       "file": "main.js",
-      "find": "if (this.targetOrigin === \"auto\" && !this.submitting) this.checkPlaceThenLaunch(job, cx);\n    else this.launchJob(job, cx);",
+      "find": "if (this.target.auto && !this.submitting) this.checkPlaceThenLaunch(job, cx);\n    else this.launchJob(job, cx);",
       "replace": "this.launchJob(job, cx);",
       "what": "a place Auto picked is not checked before the launch"
     },
     {
       "id": "DL42",
       "file": "main.js",
-      "find": "if (this.submitting || this.targetOrigin === \"hand\") return;",
-      "replace": "if (this.submitting) return;",
+      "find": "    this.placeCandidates = NO_CANDIDATES;\n    if (this.targetOrigin === \"hand\") return;\n",
+      "replace": "    this.placeCandidates = NO_CANDIDATES;\n",
       "what": "Auto moves a target that was chosen by hand"
     },
     {
@@ -654,8 +654,8 @@
     {
       "id": "DL47",
       "file": "main.js",
-      "find": "existingTabNames: this.target.createNewSpace ? [] : tabNamesIn(this.target.spaceId),",
-      "replace": "",
+      "find": "existingTabNames: createNewSpace ? [] : tabNamesIn(spaceId),",
+      "replace": "existingTabNames: [],",
       "what": "a new tab may repeat the name of one that is open"
     },
     {
@@ -664,34 +664,6 @@
       "find": "const habitNote = plan.habitNote ? ` · ${plan.habitNote}` : \"\";",
       "replace": "const habitNote = \"\";",
       "what": "the toast does not say a habit chose the launch"
-    },
-    {
-      "id": "DL49",
-      "file": "submit-core.js",
-      "find": "return !answered && platform !== \"windows\" && !otherNotice && !inUse;",
-      "replace": "return platform !== \"windows\" && !otherNotice && !inUse;",
-      "what": "the strip comes back after an answer"
-    },
-    {
-      "id": "DL50",
-      "file": "submit-core.js",
-      "find": "return !answered && platform !== \"windows\" && !otherNotice && !inUse;",
-      "replace": "return !answered && !otherNotice && !inUse;",
-      "what": "the strip offers learning on Windows"
-    },
-    {
-      "id": "DL51",
-      "file": "submit-core.js",
-      "find": "return !answered && platform !== \"windows\" && !otherNotice && !inUse;",
-      "replace": "return !answered && platform !== \"windows\" && !inUse;",
-      "what": "the strip stands beside another notice"
-    },
-    {
-      "id": "DL52",
-      "file": "submit-core.js",
-      "find": "return !answered && platform !== \"windows\" && !otherNotice && !inUse;",
-      "replace": "return !answered && platform !== \"windows\" && !otherNotice;",
-      "what": "the strip interrupts work under way"
     },
     {
       "id": "DL53",
@@ -708,13 +680,6 @@
       "what": "the card does not say this was learned in another account"
     },
     {
-      "id": "DL55",
-      "file": "submit-core.js",
-      "find": "if (why === \"other-wording\") {",
-      "replace": "if (false) {",
-      "what": "the card does not say why the yes no longer counts"
-    },
-    {
       "id": "DL56",
       "file": "submit-core.js",
       "find": "const paused = read.ok ? null : PAUSED.get(read.reason);",
@@ -727,13 +692,6 @@
       "find": "places.length >= LEARN_LIMITS.maxPlaces && places.every",
       "replace": "places.length > LEARN_LIMITS.maxPlaces && places.every",
       "what": "the card does not say it is full"
-    },
-    {
-      "id": "DL58",
-      "file": "submit-core.js",
-      "find": "  if (!count) return null;\n",
-      "replace": "",
-      "what": "a switch asks about 0 places"
     },
     {
       "id": "DL59",
@@ -794,16 +752,9 @@
     {
       "id": "DL67",
       "file": "main.js",
-      "find": "this.saveLearnSettings({ learnAsked: true }, cx);",
+      "find": "      this.saveLearnSettings({ learnNoticeShown: true }, cx);\n",
       "replace": "",
-      "what": "the strip comes back at the next opening"
-    },
-    {
-      "id": "DL68",
-      "file": "main.js",
-      "find": "this.saveLearnSettings({ learnAsked: true }, cx);",
-      "replace": "this.saveLearnSettings({ learnAsked: true, learnPlaces: choose }, cx);",
-      "what": "Choose what to learn turns a switch on by itself"
+      "what": "the line that says learning is on comes back after its Settings link was followed"
     },
     {
       "id": "DL69",
@@ -815,9 +766,9 @@
     {
       "id": "DL70",
       "file": "main.js",
-      "find": "if (this.learnStrip === \"declined\") this.learnStrip = null;",
-      "replace": "",
-      "what": "the answer to No thanks stays while the person types"
+      "find": "      !this.dirty &&\n      !this.submitting &&\n      this.attachments",
+      "replace": "      !this.submitting &&\n      this.attachments",
+      "what": "the line that says learning is on stays while the person types"
     },
     {
       "id": "DL71",
@@ -843,22 +794,22 @@
     {
       "id": "DL74",
       "file": "main.js",
-      "find": "const saved = await saveConfig(this.config, { learnPatch: patch });",
-      "replace": "const saved = await saveConfig(this.config);",
-      "what": "a learning switch is not written"
+      "find": "saveConfig(this.config, { learnPatch: patch, learningBlockedByDamage });",
+      "replace": "saveConfig(this.config, { learningBlockedByDamage });",
+      "what": "a change to the learning settings writes over what another window saved"
     },
     {
       "id": "DL75",
       "file": "main.js",
-      "find": "if (!patch) return this.tellCard(LEARN_CARD.noHome, cx);",
-      "replace": "if (!patch) return;",
+      "find": "if (!this.realHome) return this.tellCard(LEARN_CARD.noHome, cx);",
+      "replace": "if (!this.realHome) return;",
       "what": "a switch that could not be turned on says nothing"
     },
     {
       "id": "DL76",
       "file": "main.js",
-      "find": "        markForgotten(now);\n        if",
-      "replace": "        if",
+      "find": "        markForgotten(now);\n        // The stamp says",
+      "replace": "        // The stamp says",
       "what": "a launch on its way still teaches after the switch is off"
     },
     {
@@ -878,14 +829,14 @@
     {
       "id": "DL79",
       "file": "main.js",
-      "find": "which === \"places\" ? forgetPlaces : forgetHabits",
-      "replace": "forgetPlaces",
-      "what": "Forget it, for habits, forgets the places"
+      "find": "await this.saveLearnSettings({ ...learnOffPatch(which, now), learnStamp }, cx);",
+      "replace": "await this.saveLearnSettings({ ...learnOffPatch(which, now), learnStamp }, cx);\n        await this.changeInCard(() => emptyLearned(), cx);",
+      "what": "turning a switch off throws away what was learned"
     },
     {
       "id": "DL80",
       "file": "main.js",
-      "find": "if (removed.ok) this.learned = { ok: true, reason: \"absent\", store: emptyLearned(), dropped: 0 };",
+      "find": "        this.learned = { ok: true, reason: \"absent\", store: emptyLearned(), dropped: 0 };\n",
       "replace": "",
       "what": "the window goes on using what was forgotten"
     },
@@ -899,37 +850,30 @@
     {
       "id": "DL82",
       "file": "main.js",
-      "find": "places.filter((place) => place.approved).map((place) => place.path)",
-      "replace": "places.map((place) => place.path)",
-      "what": "a place that needs a tick cannot be ticked as an open space"
+      "find": "const path = real?.paths[0] ?? null;",
+      "replace": "const path = picked;",
+      "what": "a folder that is added is saved by the name it was picked under, not by its real path"
     },
     {
       "id": "DL83",
       "file": "main.js",
-      "find": ".map((place) => place.path), ...blocked]);",
-      "replace": ".map((place) => place.path)]);",
-      "what": "a folder never to use is offered as an open space"
+      "find": "if (this.closed || !picked) return;\n      const real",
+      "replace": "if (this.closed) return;\n      const real",
+      "what": "closing the folder picker without a choice is told as a failure"
     },
     {
       "id": "DL84",
       "file": "main.js",
-      "find": "if (!space.machine && real && !known.has(real))",
-      "replace": "if (real && !known.has(real))",
-      "what": "a space on a paired machine is offered as a place"
+      "find": "if (done.why === \"full\") {",
+      "replace": "if (false) {",
+      "what": "a full list is not named as the reason a folder was not added"
     },
     {
       "id": "DL85",
       "file": "main.js",
-      "find": "this.card.ticked = new Set();",
-      "replace": "this.card.ticked = new Set(this.card.spaces.map((row) => row.folder));",
-      "what": "Add open spaces starts with everything ticked"
-    },
-    {
-      "id": "DL86",
-      "file": "main.js",
-      "find": "(had, path) => learnPlaceFromTick",
-      "replace": "(had, path) => had.places.length > 0 ? had : learnPlaceFromTick",
-      "what": "only the first of the ticked spaces is saved"
+      "find": "const allowed = done.unblocked ? \" It is no longer on the list of folders never to use.\" : \"\";",
+      "replace": "const allowed = \"\";",
+      "what": "adding a folder takes it off the never list without a word"
     },
     {
       "id": "DL87",
@@ -962,16 +906,16 @@
     {
       "id": "DL91",
       "file": "main.js",
-      "find": "if (this.learning.places) rows.push(...this.spaceChecklist(t));",
-      "replace": "rows.push(...this.spaceChecklist(t));",
-      "what": "open spaces can be added with Places off"
+      "find": "    if (this.config.learnPlaces) {\n      rows.push(",
+      "replace": "    if (true) {\n      rows.push(",
+      "what": "folders can be added with Places off"
     },
     {
       "id": "DL92",
       "file": "main.js",
-      "find": "if (this.learning.habits) rows.push(...this.startQuestion(t));",
-      "replace": "rows.push(...this.startQuestion(t));",
-      "what": "the start question is asked with Habits off"
+      "find": "if (this.config.learnHabits) rows.push(...this.defaultAgentRow(t));",
+      "replace": "rows.push(...this.defaultAgentRow(t));",
+      "what": "the default agent is offered with Habits off"
     },
     {
       "id": "DL93",
@@ -990,9 +934,9 @@
     {
       "id": "DL95",
       "file": "main.js",
-      "find": "if (this.learnStrip && (authBanner || longText || this.error)) this.learnStrip = null;",
+      "find": "      !this.signedOutEverywhere() &&\n",
       "replace": "",
-      "what": "the strip stays beside a notice that came later"
+      "what": "the line that says learning is on stands beside the sign-in notice"
     },
     {
       "id": "DL96",
@@ -1016,24 +960,17 @@
       "what": "a file behind a linked folder counts as plain, and is removed"
     },
     {
-      "id": "DL99",
-      "file": "main.js",
-      "find": "if (this.isCheck || !yesMayCount(this.config) || (!this",
-      "replace": "if (this.isCheck || (!this",
-      "what": "a switch that is on with no yes that counts starts a program when the dialog opens"
-    },
-    {
       "id": "DL100",
       "file": "main.js",
-      "find": "if (saidYes || checkConsent(this.config.learnStamp, this.realHome).agreed) {",
-      "replace": "if (this.realHome || saidYes) {",
-      "what": "the learned file is read for a yes another account gave"
+      "find": "this.learned = whose.ok ? read : { ...read, store: emptyLearned() };",
+      "replace": "this.learned = read;",
+      "what": "what another account learned is used and shown"
     },
     {
       "id": "DL101",
       "file": "main.js",
-      "find": "if (saidYes || checkConsent(",
-      "replace": "if (checkConsent(",
+      "find": "if (await this.saveLearnSettings(patch, cx)) await this.readLearning(cx);",
+      "replace": "await this.saveLearnSettings(patch, cx);",
       "what": "what was learned before is not read when a switch is turned on"
     },
     {
@@ -1053,9 +990,9 @@
     {
       "id": "DL104",
       "file": "main.js",
-      "find": "} else if (found || unseen || this.learning",
-      "replace": "} else if (found || this.learning",
-      "what": "a file of an older yes cannot be forgotten"
+      "find": "} else if (found || unseen || anyOn) {",
+      "replace": "} else if (found || anyOn) {",
+      "what": "a file the settings speak of cannot be forgotten when it was not looked at"
     },
     {
       "id": "DL105",
@@ -1140,6 +1077,433 @@
       "find": "rows.push(\n        h_flex().child(\n          smallButton(t, \"zs-learn-forget\"",
       "replace": "rows.unshift(\n        h_flex().child(\n          smallButton(t, \"zs-learn-forget\"",
       "what": "Forget everything stands above the lists"
+    },
+    {
+      "id": "DU01",
+      "file": "main.js",
+      "find": "    if (this.undone || this.learnStarted) return Promise.resolve();",
+      "replace": "    if (this.learnStarted) return Promise.resolve();",
+      "what": "an undone launch still teaches"
+    },
+    {
+      "id": "DU02",
+      "file": "main.js",
+      "find": "      claimedUndoTabIds.add(found.tabId);\n",
+      "replace": "",
+      "what": "two launches may take one tab"
+    },
+    {
+      "id": "DU03",
+      "file": "main.js",
+      "find": "  if (activeModalView) {\n    activeModalView.handBack(restore);\n    return;\n  }\n",
+      "replace": "",
+      "what": "Undo toggles an open dialog closed"
+    },
+    {
+      "id": "DU04",
+      "file": "main.js",
+      "find": "    if (this.boxIsBlank() && !this.submitting) this.putBack(restore, cx);",
+      "replace": "    if (!this.submitting) this.putBack(restore, cx);",
+      "what": "Undo writes over a new draft"
+    },
+    {
+      "id": "DU05",
+      "file": "main.js",
+      "find": "      if (this.hovered && held < UNDO_HOVER_MAX_MS) held += UNDO_TICK_MS;",
+      "replace": "      if (this.hovered) held += UNDO_TICK_MS;",
+      "what": "a pointer keeps the pill for ever"
+    },
+    {
+      "id": "DU06",
+      "file": "main.js",
+      "find": "      if (this.undoData) await this.keepLearning(cx);",
+      "replace": "",
+      "what": "a pill closed by Herdr loses what was learned"
+    },
+    {
+      "id": "DU07",
+      "file": "main.js",
+      "find": "    if (this.undoClaimed || this.leaving || !this.launchedTab) return;\n    this.undoClaimed = true;",
+      "replace": "    if (this.leaving || !this.launchedTab) return;\n    this.undoClaimed = true;",
+      "what": "Undo runs twice"
+    },
+    {
+      "id": "DU08",
+      "file": "main.js",
+      "find": "    learn: (result, cx) => (pill ? Promise.resolve() : saveLearning(result?.finalJob ?? job, result, cx)),",
+      "replace": "    learn: (result, cx) => saveLearning(result?.finalJob ?? job, result, cx),",
+      "what": "learning does not wait for the pill"
+    },
+    {
+      "id": "DU09",
+      "file": "main.js",
+      "find": "this.undoOffer = this.boxIsBlank() ? shiftUndoRestore() : this.currentRestore();",
+      "replace": "this.undoOffer = null;",
+      "what": "restoring loses the other draft"
+    },
+    {
+      "id": "DU10",
+      "file": "main.js",
+      "find": "  if (!waiting || waiting.text.trim() === restore.draft.trim()) {",
+      "replace": "  if (true) {",
+      "what": "Undo writes over a stored draft"
+    },
+    {
+      "id": "DP01",
+      "file": "main.js",
+      "find": "    else if (said?.veto === true) place = null;",
+      "replace": "    else if (said?.action === \"stay\") place = null;",
+      "what": "any stay takes a leading place back"
+    },
+    {
+      "id": "DP02",
+      "file": "main.js",
+      "find": "    else if (said?.veto === true) place = null;\n",
+      "replace": "",
+      "what": "a sure no is not followed"
+    },
+    {
+      "id": "DP03",
+      "file": "main.js",
+      "find": "    if (this.placeJevPending && !this.submitting) this.waitForPlace(asked, cx);\n    else this.sendJob(asked, cx);",
+      "replace": "    this.sendJob(asked, cx);",
+      "what": "Enter does not wait for Jev"
+    },
+    {
+      "id": "DP04",
+      "file": "main.js",
+      "find": "      if (inTime) {\n        this.followDraft(asked.rawPrompt);",
+      "replace": "      if (true) {\n        this.followDraft(asked.rawPrompt);",
+      "what": "an answer after the 600 ms wait still moves the launch"
+    },
+    {
+      "id": "DP05",
+      "file": "main.js",
+      "find": "    const [candidate = null] = this.placeJevPending ? [] : this.openCandidates();",
+      "replace": "    const [candidate = null] = this.openCandidates();",
+      "what": "the chip flashes while Jev is asked"
+    },
+    {
+      "id": "DP06",
+      "file": "main.js",
+      "find": "      if (seq === this.placeJevSeq) settle(verdict);",
+      "replace": "      settle(verdict);",
+      "what": "an old answer is used for a new draft"
+    },
+    {
+      "id": "DP07",
+      "file": "main.js",
+      "find": "    if (this.isCheck || !cloudRoutingOn(this.config, this.jevKeyStatus)) return;\n    if (this.placeCandidates",
+      "replace": "    if (this.isCheck) return;\n    if (this.placeCandidates",
+      "what": "places are sent to Jev without a yes"
+    },
+    {
+      "id": "DP08",
+      "file": "main.js",
+      "find": "        preview.choose(\"proceed\", cx);",
+      "replace": "        preview.choose(\"stay\", cx);",
+      "what": "the two seconds end in Stay"
+    },
+    {
+      "id": "DP09",
+      "file": "main.js",
+      "find": "      if (this.movePreview) {\n        this.movePreview.choose(\"cancel\", cx);\n        cx.stop_propagation();\n        return;\n      }\n",
+      "replace": "",
+      "what": "Esc does not stop a move"
+    },
+    {
+      "id": "DP10",
+      "file": "main.js",
+      "find": "        if (res?.placeMissing) {\n          this.runnerPlaceMissing(res);\n          return;\n        }\n",
+      "replace": "",
+      "what": "a missing folder is not told"
+    },
+    {
+      "id": "DP11",
+      "file": "main.js",
+      "find": "      !this.placeIsSettled(rawPrompt) &&\n",
+      "replace": "",
+      "what": "the rewrite judges again after Jev"
+    },
+    {
+      "id": "DT01",
+      "file": "main.js",
+      "find": "(mac ? platform && !control : control && !platform)",
+      "replace": "(platform || control)",
+      "what": "either modifier opens the tray"
+    },
+    {
+      "id": "DT02",
+      "file": "main.js",
+      "find": "      this.config.learnNoticeShown !== true &&\n      this.viewMode",
+      "replace": "      this.viewMode",
+      "what": "the notice never goes"
+    },
+    {
+      "id": "DT03",
+      "file": "main.js",
+      "find": "const noticeSeen = this.launchedHere && this.noticeDrawn",
+      "replace": "const noticeSeen = this.noticeDrawn",
+      "what": "a look counts as seen"
+    },
+    {
+      "id": "DS01",
+      "file": "main.js",
+      "find": "realPath: this.resolvedSpacePaths.get(s.folder) ?? null }",
+      "replace": "realPath: this.resolvedSpacePaths.get(s.folder) ?? s.folder }",
+      "what": "an unresolved folder counts"
+    },
+    {
+      "id": "DS02",
+      "file": "main.js",
+      "find": "      blocked: store.blocked,\n",
+      "replace": "",
+      "what": "an open folder never to use counts"
+    },
+    {
+      "id": "DS03",
+      "file": "main.js",
+      "find": "    if (!this.learning.places || !this.learnedLoaded || !this.learned.ok) return [];",
+      "replace": "    if (!this.learning.places || !this.learnedLoaded) return [];",
+      "what": "open spaces count beside a damaged file"
+    },
+    {
+      "id": "DS04",
+      "file": "main.js",
+      "find": "      return resolveRealPaths([], sleep);\n",
+      "replace": "      return null;\n",
+      "what": "one dead drive stops all of learning"
+    },
+    {
+      "id": "DS05",
+      "file": "learn-shell.js",
+      "find": "REAL_PATHS_TIMEOUT_MS = 2000",
+      "replace": "REAL_PATHS_TIMEOUT_MS = 4000",
+      "what": "the lookup waits longer"
+    },
+    {
+      "id": "DF01",
+      "file": "config.js",
+      "find": "      if (whose?.ok === false) return { ok: false, reason: whose.reason, changed: false };\n",
+      "replace": "",
+      "what": "another account's file is written to"
+    },
+    {
+      "id": "DT04",
+      "file": "main.js",
+      "find": "if (e.key === \";\" && !alt",
+      "replace": "if (e.key === \"/\" && !alt",
+      "what": "the tray listens to a key Herdr keeps for its own help"
+    },
+    {
+      "id": "DT05",
+      "file": "main.js",
+      "find": "    this.focusOnLaunch = this.config.focusOnLaunch;\n    this.modelMenuOpen = false;",
+      "replace": "    this.modelMenuOpen = false;",
+      "what": "Reset leaves Focus or Background as it was"
+    },
+    {
+      "id": "DL117",
+      "file": "submit-core.js",
+      "find": "if (rewriteJudgeCandidate && normalizeLaunchMode(mode) !== \"raw\") {",
+      "replace": "if (rewriteJudgeCandidate) {",
+      "what": "the footer promises a check during a rewrite that Raw never makes"
+    },
+    {
+      "id": "DL118",
+      "file": "submit-core.js",
+      "find": "    byHand(effort),\n    normalizeLaunchMode",
+      "replace": "    normalizeLaunchMode",
+      "what": "an effort picked by hand is not counted on Customize"
+    },
+    {
+      "id": "DL119",
+      "file": "submit-core.js",
+      "find": "placesOn === true && targetOrigin === \"hand\",",
+      "replace": "targetOrigin === \"hand\",",
+      "what": "a target picked by hand counts as held with Places off"
+    },
+    {
+      "id": "DL120",
+      "file": "config.js",
+      "find": "      const next = whose?.adopt ? stampLearnedHome(changed, owner) : changed;",
+      "replace": "      const next = changed;",
+      "what": "the learned file never says whose it is"
+    },
+    {
+      "id": "DL121",
+      "file": "config.js",
+      "find": "    if (saved.learningBlockedByDamage) return { ok: false, error: SETTINGS_DAMAGED_ERROR };\n",
+      "replace": "",
+      "what": "a damaged settings file is written over"
+    },
+    {
+      "id": "DU11",
+      "file": "main.js",
+      "find": "    if (occupiedCornerSlots.has(slot)) continue;\n",
+      "replace": "",
+      "what": "small windows open on top of each other"
+    },
+    {
+      "id": "DU12",
+      "file": "main.js",
+      "find": "    this.letGoOfShared();\n    if (this.role === \"undo\") {",
+      "replace": "    if (this.role === \"undo\") {",
+      "what": "a pill Herdr closes keeps its corner for ever"
+    },
+    {
+      "id": "DU13",
+      "file": "main.js",
+      "find": "    this.letGoOfShared();\n    const id = props()?.overlay;",
+      "replace": "    const id = props()?.overlay;",
+      "what": "a pill that closes itself keeps its corner until Herdr has closed it"
+    },
+    {
+      "id": "DU14",
+      "file": "main.js",
+      "find": "    this.cornerSlot = null;\n    this.stopPolling();",
+      "replace": "    this.stopPolling();",
+      "what": "a pill that closes twice gives another one's corner away"
+    },
+    {
+      "id": "DU15",
+      "file": "main.js",
+      "find": "  } catch {\n    releaseCornerSlot(cornerSlot);\n    return false;",
+      "replace": "  } catch {\n    return false;",
+      "what": "an Undo pill that could not open keeps a corner"
+    },
+    {
+      "id": "DU16",
+      "file": "main.js",
+      "find": "          releaseCornerSlot(cornerSlot);\n          throw err;",
+      "replace": "          throw err;",
+      "what": "a rewrite pill that could not open keeps a corner"
+    },
+    {
+      "id": "DU17",
+      "file": "main.js",
+      "find": "  pendingUndoRestores.unshift(restore);",
+      "replace": "  pendingUndoRestores.splice(0, 1, restore);",
+      "what": "a second Undo erases the draft of the first while the dialog is closed"
+    },
+    {
+      "id": "DU18",
+      "file": "main.js",
+      "find": "      if (this.undoOffer) pushUndoRestore(this.undoOffer);\n",
+      "replace": "",
+      "what": "a second Undo erases the draft the open dialog offers"
+    },
+    {
+      "id": "DU19",
+      "file": "main.js",
+      "find": "    if (this.launchedHere || !this.boxIsBlank()) {\n      pushUndoRestore(offer);",
+      "replace": "    if (this.launchedHere || !this.boxIsBlank()) {",
+      "what": "an undone draft is lost when the dialog closes with another one in it"
+    },
+    {
+      "id": "DU20",
+      "file": "main.js",
+      "find": "    if (this.launchedHere || !this.boxIsBlank()) {",
+      "replace": "    if (!this.boxIsBlank()) {",
+      "what": "after a launch the undone draft comes back without its picks"
+    },
+    {
+      "id": "DU21",
+      "file": "main.js",
+      "find": "    this.keepUndoOffer();\n    this.jevTimer?.cancel();",
+      "replace": "    this.jevTimer?.cancel();",
+      "what": "a dialog opened while the last one closes does not offer the undone draft"
+    },
+    {
+      "id": "DU22",
+      "file": "main.js",
+      "find": "    this.undoOffer = shiftUndoRestore();\n    cx.notify();",
+      "replace": "    this.undoOffer = null;\n    cx.notify();",
+      "what": "Dismiss throws away the older drafts with the newest"
+    },
+    {
+      "id": "DU23",
+      "file": "main.js",
+      "find": "    this.undoOffer = restore ? shiftUndoRestore() : undone;",
+      "replace": "    this.undoOffer = restore ? null : undone;",
+      "what": "of two undone drafts a dialog shows only one"
+    },
+    {
+      "id": "DU24",
+      "file": "main.js",
+      "find": "pendingUndoRestores.splice(Math.max(same, 0), 1)",
+      "replace": "pendingUndoRestores.splice(0, 1)",
+      "what": "the draft in the box comes back without its picks when another was undone after it"
+    },
+    {
+      "id": "DU25",
+      "file": "main.js",
+      "find": "const UNDO_RESTORES_KEPT = 5;",
+      "replace": "const UNDO_RESTORES_KEPT = 50;",
+      "what": "undone drafts pile up"
+    },
+    {
+      "id": "DU26",
+      "file": "main.js",
+      "find": "      if (mine.mixedUp) continue;\n",
+      "replace": "",
+      "what": "of two launches with one title, a pill may close the other's tab"
+    },
+    {
+      "id": "DU27",
+      "file": "main.js",
+      "find": "    this.stopPolling();\n  }\n\n  /**\n   * On every way out",
+      "replace": "  }\n\n  /**\n   * On every way out",
+      "what": "a pill that is gone takes Undo from the next launch of that title"
+    },
+    {
+      "id": "DU28",
+      "file": "main.js",
+      "find": "    this.setTarget({ ...(gone ? this.target : target) }, \"hand\");",
+      "replace": "    if (!gone) this.setTarget({ ...target }, \"hand\");",
+      "what": "with its space gone, a restored draft is moved again"
+    },
+    {
+      "id": "DU29",
+      "file": "main.js",
+      "find": "this.undoOffer = this.boxIsBlank() ? shiftUndoRestore() : this.currentRestore();",
+      "replace": "this.undoOffer = this.currentRestore();",
+      "what": "an empty draft is offered"
+    },
+    {
+      "id": "DU30",
+      "file": "main.js",
+      "find": "    if (this.closed) {\n      pushUndoRestore(restore);\n      return;",
+      "replace": "    if (this.closed) {\n      return;",
+      "what": "an Undo that arrives while the dialog closes loses its draft"
+    },
+    {
+      "id": "DU31",
+      "file": "main.js",
+      "find": "        for (const restore of handed.splice(0)) this.takeBack(restore, cx);",
+      "replace": "        this.takeBack(handed.splice(0)[0], cx);",
+      "what": "of two Undos at once one draft is lost"
+    },
+    {
+      "id": "DL122",
+      "file": "main.js",
+      "find": "      if (this.learnedHomeError === \"other-home\") delete patch.learnStamp;\n",
+      "replace": "",
+      "what": "a press on a switch takes over a learned file that does not say whose it is"
+    },
+    {
+      "id": "DL123",
+      "file": "config.js",
+      "find": "if (text === null || text === undefined) return",
+      "replace": "if (!text?.trim()) return",
+      "what": "an empty settings file, perhaps cut off, switches learning on"
+    },
+    {
+      "id": "DL124",
+      "file": "main.js",
+      "find": "      this.targetOrigin === \"hand\" ? shortenMiddle(",
+      "replace": "      this.targetOrigin === \"never\" ? shortenMiddle(",
+      "what": "the folded footer does not name a target picked by hand"
     }
   ]
 }

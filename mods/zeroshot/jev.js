@@ -10,19 +10,31 @@
 
 import { checking, exec, home, readTextFile, window as win } from "herdr";
 import { appBaseDir } from "./config.js";
-import { buildJevRequestPayload, checkJevAnswers, JEV_API_URL, JEV_MODEL, parseEnvForKeys } from "./jev-core.js";
+import {
+  buildJevPlacePayload,
+  buildJevRequestPayload,
+  checkJevAnswers,
+  interpretJevPlaceReply,
+  JEV_API_URL,
+  JEV_MODEL,
+  parseEnvForKeys,
+} from "./jev-core.js";
 import { registerHomePath, sanitizeForNetwork } from "./rewrite-core.js";
 import { isFresh } from "./time-core.js";
 
 export {
   AFFINITY_MARGIN,
+  buildJevPlacePayload,
   buildJevRequestPayload,
   decideRouteFromJev,
   decideRouteFromSignals,
   formatRouteDiagnostics,
+  interpretJevPlaceReply,
   JEV_API_URL,
   JEV_KEY_NAMES,
   JEV_MODEL,
+  JEV_PLACE_CHOICE_THRESHOLD,
+  JEV_PLACE_DEST_THRESHOLD,
   JEV_QUESTIONS,
   JEV_SIGNAL_KEYS,
   NOUL_NO,
@@ -225,6 +237,26 @@ export async function queryJevRouting(
   // callers plan locally when this throws.
   if (payload.state.entry.prompt === "") throw new Error("none of this text can be sent safely to Jev");
   return await postSystemOne(payload, { folder, sleep });
+}
+
+/**
+ * Asks Jev which of the places a draft names, if any, it asks to work in. A request of its own:
+ * the routing questions and their answers have no part in it. Like the other queries it throws
+ * when Jev cannot be reached or answers out of shape; that counts as no answer.
+ * @param {unknown} rawPrompt
+ * @param {import("./place-core.js").PlaceCandidate[]} candidates what extractPlaceCandidates() found
+ * @param {{ sleep?: ((ms: number) => Promise<unknown>) | null }} [how] the host's wait, for the timeout
+ * @returns {Promise<import("./jev-core.js").JevPlaceVerdict>}
+ */
+export async function queryJevPlaceDestination(rawPrompt, candidates, { sleep = null } = {}) {
+  // The home folder has to be known before the first scrub, or a name with a blank in it is cut in two.
+  try {
+    registerHomePath(home());
+  } catch {}
+  const question = buildJevPlacePayload(rawPrompt, candidates);
+  if (!question) return { ok: true, action: "stay", place: null, reason: "empty" };
+  const { answers } = await postSystemOne(question.payload, { sleep });
+  return interpretJevPlaceReply(answers, question.keptCandidates);
 }
 
 export async function queryJevInterrogation(payload, { folder, useLongContext = false, sleep = null } = {}) {

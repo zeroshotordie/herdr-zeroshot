@@ -27,7 +27,7 @@ body:
     id: version
     attributes:
       label: Version of the mod
-      description: The release tag you installed, for example v1.2.0.
+      description: The release tag you installed, for example v1.3.0.
     validations:
       required: true
   - type: input

@@ -20,8 +20,8 @@ import { isFresh } from "./time-core.js";
  * @property {import("./discovery-core.js").SlotPins} slots
  * @property {import("./catalog.js").ModelEntry[]} extraModels at most 32, as written by the
  *   person: each is checked where it is used
- * @property {boolean} learnPlaces the Places switch; counts only with a matching `learnStamp`
- * @property {boolean} learnHabits the Habits switch; counts only with a matching `learnStamp`
+ * @property {boolean} learnPlaces the Places switch; counts as learningState() says
+ * @property {boolean} learnHabits the Habits switch; counts as learningState() says
  * @property {string | null} learnStart what Auto starts from: an agent's id, LEARN_START_BUILTIN
  *   for ZeroShot's own suggestions, null while the person has not said
  * @property {{ home: string, wording: number } | null} learnStamp whose yes the switches are, and
@@ -29,6 +29,9 @@ import { isFresh } from "./time-core.js";
  * @property {boolean} learnAsked the person answered the strip that offers learning
  * @property {number} learnForgotAt when the person last pressed Forget or turned a switch off, in
  *   milliseconds; 0 for never
+ * @property {number} learnRules which release's rules the two switches were last settled under: 0
+ *   before 1.3.0, LEARN_RULES_VERSION from there on
+ * @property {boolean} learnNoticeShown the one line that says learning is on was shown
  */
 
 /**
@@ -62,13 +65,16 @@ export const DEFAULT_CONFIG = Object.freeze({
   authBypass: false, // Escape hatch ("Test & Continue") for custom API-key/proxy setups
   slots: Object.freeze({ ...DEFAULT_SLOTS }),
   extraModels: Object.freeze([]),
-  // Learning stays off until the person turns a switch on. The stamp says whose yes that was.
+  // Off here, so that anything that falls back to these defaults learns nothing. A first start turns
+  // both on, and only resolveConfigOnLoad() does that.
   learnPlaces: false,
   learnHabits: false,
   learnStart: null,
   learnStamp: null,
   learnAsked: false,
   learnForgotAt: 0,
+  learnRules: 0,
+  learnNoticeShown: false,
 });
 
 /** The settings that belong to learning. They are saved apart from the others: see saveConfig(). */
@@ -79,7 +85,11 @@ export const LEARN_KEYS = Object.freeze([
   "learnStamp",
   "learnAsked",
   "learnForgotAt",
+  "learnRules",
+  "learnNoticeShown",
 ]);
+/** The rules of 1.3.0: learning is on from the start, and a switch counts as it is written. */
+export const LEARN_RULES_VERSION = 2;
 /** The answer "ZeroShot's suggestions" to the start question. */
 export const LEARN_START_BUILTIN = "builtin";
 
@@ -179,12 +189,89 @@ export function normalizeConfig(raw) {
       obj.learnForgotAt > 0
         ? obj.learnForgotAt
         : 0,
+    learnRules:
+      has("learnRules") && typeof obj.learnRules === "number" && Number.isInteger(obj.learnRules) && obj.learnRules > 0
+        ? obj.learnRules
+        : 0,
+    learnNoticeShown: has("learnNoticeShown") && obj.learnNoticeShown === true,
   };
+}
+
+/**
+ * Whether a settings file holds a learning entry of the wrong type. Read before it is cleaned up:
+ * afterwards a broken "no" looks like no answer at all.
+ * @param {Record<string, unknown>} raw
+ * @returns {boolean}
+ */
+function learningIsMalformed(raw) {
+  /** @param {string} key */
+  const oddSwitch = (key) => Object.hasOwn(raw, key) && typeof raw[key] !== "boolean";
+  if (["learnPlaces", "learnHabits", "learnAsked"].some(oddSwitch)) return true;
+  // A number too large for the file's format is read as infinity.
+  return Object.hasOwn(raw, "learnForgotAt") && !Number.isFinite(raw.learnForgotAt);
+}
+
+/**
+ * Whether nobody has answered yet: a file from before learning existed, or one of 1.2.0 whose
+ * switches were never touched. Any trace of an answer makes it false.
+ * @param {Record<string, unknown>} raw
+ * @returns {boolean}
+ */
+function neverAnswered(raw) {
+  /** @param {string} key */
+  const has = (key) => Object.hasOwn(raw, key);
+  if (!LEARN_KEYS.some(has)) return true;
+  return (
+    !has("learnRules") &&
+    has("learnPlaces") &&
+    raw.learnPlaces === false &&
+    has("learnHabits") &&
+    raw.learnHabits === false &&
+    !(has("learnAsked") && raw.learnAsked) &&
+    (!has("learnForgotAt") || raw.learnForgotAt === 0) &&
+    !(has("learnStamp") && raw.learnStamp)
+  );
+}
+
+/**
+ * The settings a start goes by, from what the file held. This is the one place that turns learning
+ * on without a press, and it does so only for someone who has never answered. Every "no", every
+ * Forget and every single switch stays as it was. A file that cannot be read, or whose learning
+ * entries are not of their type, turns nothing on.
+ * @param {unknown} raw the settings file as parsed; not looked at unless `fileState` is "parsed"
+ * @param {"absent" | "parsed" | "damaged"} fileState "damaged" for a file that could not be read or
+ *   parsed
+ * @param {unknown} platform "macos", "linux" or "windows", where nothing is ever turned on
+ * @returns {{ config: Config, learningBlockedByDamage: boolean }} with `learningBlockedByDamage`
+ *   the file must be left as it is: nothing may be written over it
+ */
+export function resolveConfigOnLoad(raw, fileState, platform) {
+  const file = fileState === "parsed" && raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+  const saved = /** @type {Record<string, unknown> | null} */ (file);
+  const damaged = !saved && fileState !== "absent";
+  const config = normalizeConfig(saved);
+  const off = { ...config, learnPlaces: false, learnHabits: false };
+  if (damaged || platform === "windows") return { config: off, learningBlockedByDamage: damaged };
+
+  const learnRules = Math.max(config.learnRules, LEARN_RULES_VERSION);
+  /** @param {Config} settled */
+  const loaded = (settled) => ({ config: { ...settled, learnRules }, learningBlockedByDamage: false });
+  if (saved && learningIsMalformed(saved)) return loaded(off);
+  if (!saved || neverAnswered(saved)) {
+    const learnStart = saved && Object.hasOwn(saved, "learnPlaces") ? config.learnStart : LEARN_START_BUILTIN;
+    return loaded({ ...config, learnPlaces: true, learnHabits: true, learnStart });
+  }
+  // Someone who turned a switch on under 1.2.0 said yes then: the line that says so is not for them.
+  const saidYesBefore = !Object.hasOwn(saved, "learnRules") && (config.learnPlaces || config.learnHabits);
+  return loaded({ ...config, learnNoticeShown: config.learnNoticeShown || saidYesBefore });
 }
 
 // ---- Learning: what is switched on ----
 
-/** @typedef {Pick<Config, "learnPlaces" | "learnHabits" | "learnStart" | "learnStamp" | "learnAsked" | "learnForgotAt">} LearnSettings */
+/**
+ * @typedef {Pick<Config, "learnPlaces" | "learnHabits" | "learnStart" | "learnStamp" | "learnAsked"
+ *   | "learnForgotAt" | "learnRules" | "learnNoticeShown">} LearnSettings
+ */
 
 /**
  * What learning may do right now.
@@ -192,65 +279,94 @@ export function normalizeConfig(raw) {
  * @property {boolean} places the Places switch is on and counts
  * @property {boolean} habits the Habits switch is on and counts
  * @property {string | null} start the agent Auto starts from; null for the built-in rules
- * @property {"windows" | "off" | "agreed" | "no-stamp" | "no-home" | "other-home" | "other-wording"} why
- *   "off" when both switches are off, "agreed" when at least one counts, else why none does
+ * @property {"windows" | "damaged" | "off" | "agreed" | "no-stamp" | "no-home" | "other-home"
+ *   | "other-wording"} why "off" when both switches are off, "agreed" when at least one counts, else
+ *   why none does
  */
 
 /**
- * Whether the settings hold a yes that may still count. Without one there is nothing to look up:
- * no program is started to learn whose account this is, and the learned file is not read.
+ * Whether the switches were settled under the rules of 1.3.0: then they count as they are written,
+ * with no stamp. Whose learned file it is, checkLearnedHome() in learn-core.js says.
+ * @param {Partial<LearnSettings> | null} config
+ * @returns {boolean}
+ */
+function countsAsWritten(config) {
+  return config?.learnRules >= LEARN_RULES_VERSION;
+}
+
+/**
+ * Whether the switches in the settings count, and why not when they do not.
+ * @param {Partial<LearnSettings> | null} config
+ * @param {unknown} realHome
+ * @returns {ReturnType<typeof checkConsent>}
+ */
+function standing(config, realHome) {
+  return countsAsWritten(config) ? { agreed: true, why: "agreed" } : checkConsent(config?.learnStamp, realHome);
+}
+
+/**
+ * Whether the settings may still count: a switch is on under the rules of 1.3.0, or there is a yes
+ * from before them. Without either there is nothing to look up: no program is started to learn
+ * whose account this is, and the learned file is not read.
  * @param {Partial<LearnSettings>} config
  * @returns {boolean}
  */
 export function yesMayCount(config) {
+  if (countsAsWritten(config) && (config.learnPlaces === true || config.learnHabits === true)) return true;
   return config.learnStamp?.wording === CONSENT_WORDING_VERSION;
 }
 
 /**
- * A switch counts only while it is exactly on and the yes behind it was given by this account to
- * the wording this release shows. On Windows nothing has been run, so nothing counts there.
+ * What counts now. A switch counts while it is exactly on. Settings from before 1.3.0 that did not
+ * go through resolveConfigOnLoad() need more: the yes behind the switch was given by this account
+ * to the wording this release shows. On Windows nothing has been run, so nothing counts there, and
+ * nothing counts after a settings file that could not be read.
  * @param {Partial<LearnSettings> | null} config
  * @param {unknown} realHome this account's real home folder; null while it is not known
  * @param {unknown} platform "macos", "linux" or "windows"
+ * @param {{ damaged?: boolean }} [file] `damaged` is resolveConfigOnLoad()'s `learningBlockedByDamage`
  * @returns {LearningState}
  */
-export function learningState(config, realHome, platform) {
+export function learningState(config, realHome, platform, { damaged = false } = {}) {
   /**
    * @param {LearningState["why"]} why
    * @returns {LearningState}
    */
   const off = (why) => ({ places: false, habits: false, start: null, why });
   if (platform === "windows") return off("windows");
+  if (damaged) return off("damaged");
   const places = config?.learnPlaces === true;
   const habits = config?.learnHabits === true;
   if (!places && !habits) return off("off");
-  const { agreed, why } = checkConsent(config?.learnStamp, realHome);
+  const { agreed, why } = standing(config, realHome);
   if (!agreed) return off(why);
   const start = habits ? (config?.learnStart ?? null) : null;
   return { places, habits, start: start === LEARN_START_BUILTIN ? null : start, why };
 }
 
 /**
- * The person's settings with one switch turned on: that is the yes, so it is stamped with this
- * account and this wording. A switch whose own yes no longer counts is not carried along, and
- * neither is a start chosen in another account. The other switch is left out while its yes counts:
- * it stays as the file has it, where another window may have taken that yes back.
+ * The person's settings with one switch turned on. The press is a yes, so it is stamped with this
+ * account where its real home is known; where it is not, the switch is turned on all the same. In
+ * settings from before 1.3.0, a switch whose own yes no longer counts is not carried along, and
+ * neither is a start chosen in another account. Otherwise the other switch is left out: it stays as
+ * the file has it, where another window may have turned it off.
  * @param {Partial<LearnSettings>} config
  * @param {"places" | "habits"} which
  * @param {unknown} realHome
- * @returns {Partial<LearnSettings> | null} the change to save, or null when there is no real home
- *   to stamp the yes with: then nothing may be turned on
+ * @returns {Partial<LearnSettings>} the change to save
  */
 export function learnOnPatch(config, which, realHome) {
   const learnStamp = consentStamp(realHome);
-  if (!learnStamp) return null;
-  const { agreed, why } = checkConsent(config.learnStamp, realHome);
+  const { agreed, why } = standing(config, realHome);
+  const foreignStamp = checkConsent(config?.learnStamp, realHome).why === "other-home";
   return {
+    learnRules: LEARN_RULES_VERSION,
     ...(agreed ? {} : { learnPlaces: false, learnHabits: false }),
     ...(which === "places" ? { learnPlaces: true } : { learnHabits: true }),
-    learnStamp,
+    ...(learnStamp && !foreignStamp ? { learnStamp } : {}),
     learnAsked: true,
-    ...(why === "other-home" ? { learnStart: null } : {}),
+    learnNoticeShown: true,
+    ...(why === "other-home" || foreignStamp ? { learnStart: null } : {}),
   };
 }
 
@@ -261,17 +377,26 @@ export function learnOnPatch(config, which, realHome) {
  * @returns {Partial<LearnSettings>}
  */
 export function learnOffPatch(which, now) {
-  return which === "places" ? { learnPlaces: false, learnForgotAt: now } : { learnHabits: false, learnForgotAt: now };
+  const off = which === "places" ? { learnPlaces: false } : { learnHabits: false };
+  return { learnRules: LEARN_RULES_VERSION, ...off, learnForgotAt: now };
 }
 
 /**
- * Forget everything: both switches off and the yes taken back. The start stays, it is a setting
- * the person chose and not something learned.
+ * Forget everything: both switches off and the yes taken back. The rules version is written with
+ * them, so that the next start reads two switches turned off and not someone who never answered.
+ * The start stays, it is a setting the person chose and not something learned.
  * @param {number} now
  * @returns {Partial<LearnSettings>}
  */
 export function forgetPatch(now) {
-  return { learnPlaces: false, learnHabits: false, learnStamp: null, learnForgotAt: now };
+  return {
+    learnRules: LEARN_RULES_VERSION,
+    learnPlaces: false,
+    learnHabits: false,
+    learnStamp: null,
+    learnForgotAt: now,
+    learnNoticeShown: true,
+  };
 }
 
 /**

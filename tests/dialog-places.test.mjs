@@ -59,6 +59,14 @@ async function typeAndEnter(dialog, text) {
   await dialog.pressEnter();
 }
 
+/** The same, and then the Undo pill runs out unpressed: only then is a launch learned from. */
+async function launchAndKeep(dialog, text) {
+  await typeAndEnter(dialog, text);
+  await dialog.letPillsGo();
+}
+/** The settings of a person who switched both kinds of learning off. */
+const LEARN_OFF = Object.freeze({ learnPlaces: false, learnHabits: false, learnRules: 2 });
+
 // ---- before Enter ----
 
 test("a draft that starts with a place moves the target, and says so on the header and the button", async () => {
@@ -176,8 +184,8 @@ test("on Windows nothing moves, nothing is learned and no shell call is made", a
 });
 
 test("with both switches off the dialog makes no learning call at all", async () => {
-  const dialog = await open({ settings: { defaultLaunchMode: "raw" }, store: null });
-  await typeAndEnter(dialog, DRAFT);
+  const dialog = await open({ settings: { ...LEARN_OFF, defaultLaunchMode: "raw" }, store: null });
+  await launchAndKeep(dialog, DRAFT);
   assert.equal(launches(dialog).length, 1);
   assert.deepEqual(dialog.shell.calls, []);
   assert.equal(dialog.host.files.has(LEARNED_FILE), false);
@@ -297,7 +305,7 @@ test("a dialog closed during the check launches nothing", async () => {
 
 test("the job lists the tabs open in the target space, with learning off as well", async () => {
   const tabs = [{ id: "t1", name: "Fix the start page typo" }, { id: "t2", name: null }, {}];
-  const dialog = await open({ settings: {}, store: null, spaces: [{ ...ACTIVE, tabs }] });
+  const dialog = await open({ settings: LEARN_OFF, store: null, spaces: [{ ...ACTIVE, tabs }] });
   await dialog.type("fix the start page typo");
   assert.deepEqual(dialog.view.buildJob().existingTabNames, ["Fix the start page typo"]);
   dialog.view.selectTarget(
@@ -308,7 +316,7 @@ test("the job lists the tabs open in the target space, with learning off as well
 });
 
 test("a job carries nothing of learning while it is off", async () => {
-  const dialog = await open({ settings: {}, store: null });
+  const dialog = await open({ settings: LEARN_OFF, store: null });
   await dialog.type(DRAFT);
   const fields = [
     "startedAt",
@@ -337,32 +345,32 @@ test("a job carries the place and not the store", async () => {
 
 test("a launch into the root of its space makes a place, after the launch", async () => {
   const dialog = await open({ store: null });
-  await typeAndEnter(dialog, "fix the typo on the start page");
+  await launchAndKeep(dialog, "fix the typo on the start page");
   assert.equal(launches(dialog).length, 1);
   assert.deepEqual(placePaths(dialog), [START]);
   assert.equal(saved(dialog).places[0].approved, false);
   assert.deepEqual(dialog.shell.uses().slice(0, 1), ["paths"], "one call for the real paths");
-  assert.equal(dialog.host.closedOverlays.length, 1);
+  assert.deepEqual(dialog.host.closedOverlays, ["overlay-1", "pill-1"]);
 });
 
 test("a launch that only inherited a deeper folder makes none; one chosen by hand does", async () => {
   const deep = { store: null, host: { focused: () => ({ space: "space-1", cwd: `${START}/src` }) } };
   const inherited = await open(deep);
-  await typeAndEnter(inherited, "fix the typo on the start page");
+  await launchAndKeep(inherited, "fix the typo on the start page");
   assert.equal(launches(inherited)[0].args.folder, `${START}/src`);
   assert.deepEqual(placePaths(inherited), []);
 
   const picked = await open({ store: null, host: { pickFolder: async () => HARBOR } });
   picked.view.pickNewSpaceFolder(picked.cx);
   await picked.settle();
-  await typeAndEnter(picked, "fix the typo on the start page");
+  await launchAndKeep(picked, "fix the typo on the start page");
   assert.deepEqual(placePaths(picked), [HARBOR]);
 });
 
 test("a folder that takes a tick is kept as one Auto never uses", async () => {
   const spaces = [{ ...ACTIVE, folder: "/tmp/kestrel" }];
   const dialog = await open({ store: null, spaces });
-  await typeAndEnter(dialog, "fix the typo on the start page");
+  await launchAndKeep(dialog, "fix the typo on the start page");
   assert.deepEqual(
     saved(dialog).places.map((place) => [place.path, place.needsTick]),
     [["/tmp/kestrel", true]],
@@ -374,7 +382,7 @@ test("a folder that takes a tick is kept as one Auto never uses", async () => {
 
 test("the place is stored by its real path", async () => {
   const dialog = await open({ store: null, shell: shellHost({ links: { [START]: KESTREL } }) });
-  await typeAndEnter(dialog, "fix the typo on the start page");
+  await launchAndKeep(dialog, "fix the typo on the start page");
   assert.deepEqual(placePaths(dialog), [KESTREL]);
 });
 
@@ -387,7 +395,7 @@ test("a launch that did not go ahead teaches nothing", async () => {
       },
     },
   });
-  await typeAndEnter(dialog, "fix the typo on the start page");
+  await launchAndKeep(dialog, "fix the typo on the start page");
   assert.equal(dialog.host.files.has(LEARNED_FILE), false);
   assert.match(dialog.view.error, /no such agent/);
 });
@@ -398,7 +406,7 @@ test("a remote launch teaches no place", async () => {
     spaces: [{ ...ACTIVE, machine: "made-up-box" }],
     host: { machines: () => [{ name: "made-up-box", layout: "ready" }] },
   });
-  await typeAndEnter(dialog, "fix the typo on the start page");
+  await launchAndKeep(dialog, "fix the typo on the start page");
   assert.equal(launches(dialog).length, 1);
   assert.deepEqual(placePaths(dialog), []);
 });
@@ -409,6 +417,7 @@ test("Forget or a switch-off while the launch was on its way wins", async () => 
   dialog.screenText();
   dialog.host.files.set(CONFIG_FILE, JSON.stringify({ learnForgotAt: Date.now() + 1 }));
   await dialog.pressEnter();
+  await dialog.letPillsGo();
   assert.equal(launches(dialog).length, 1);
   assert.equal(dialog.host.files.has(LEARNED_FILE), false);
 });
@@ -418,10 +427,10 @@ test("a write that fails is told once and holds up nothing", async () => {
   const write = dialog.host.writeTextFile;
   dialog.host.writeTextFile = (file, ...rest) =>
     file === LEARNED_FILE ? Promise.reject(new Error("disk full")) : write(file, ...rest);
-  await typeAndEnter(dialog, "fix the typo on the start page");
+  await launchAndKeep(dialog, "fix the typo on the start page");
   await dialog.advance(10);
   assert.equal(launches(dialog).length, 1);
-  assert.equal(dialog.host.closedOverlays.length, 1);
+  assert.deepEqual(dialog.host.closedOverlays, ["overlay-1", "pill-1"]);
   const told = dialog.host.toasts.filter((toast) => / · Learning$/.test(toast.title));
   assert.deepEqual(
     told.map((toast) => toast.body),
@@ -429,20 +438,23 @@ test("a write that fails is told once and holds up nothing", async () => {
   );
 });
 
-test("a shell that never answers after the launch lets the window close after two seconds", async () => {
+test("a shell that never answers after the launch holds up neither the window nor the pill for long", async () => {
   const shell = shellHost();
   const dialog = await open({ store: null, shell });
   shell.slow.push("paths");
   await typeAndEnter(dialog, "fix the typo on the start page");
   assert.equal(launches(dialog).length, 1, "the launch does not wait");
-  assert.equal(dialog.host.closedOverlays.length, 0);
+  assert.deepEqual(dialog.host.closedOverlays, ["overlay-1"], "and the window closes at once");
+  const [pill] = await dialog.openPills();
+  await pill.click("zs-undo-close");
   await dialog.advance(2000);
-  assert.equal(dialog.host.closedOverlays.length, 1);
+  assert.equal(dialog.host.closedOverlays.length, 2, "two seconds is the most the pill waits");
+  assert.equal(dialog.host.files.has(LEARNED_FILE), false);
 });
 
 test("a file that is left alone pauses learning without a toast", async () => {
   const dialog = await open({ files: { [LEARNED_FILE]: "{ damaged" }, store: null });
-  await typeAndEnter(dialog, "fix the typo on the start page");
+  await launchAndKeep(dialog, "fix the typo on the start page");
   assert.equal(dialog.host.files.get(LEARNED_FILE), "{ damaged");
   assert.ok(!dialog.host.toasts.some((toast) => /Learning/.test(toast.title)));
 });
@@ -471,6 +483,7 @@ const runnerJob = (more = {}) => ({
 test("the corner runner teaches the same, on its own launch and on Raw", async () => {
   const own = await open({ store: null, props: { role: "runner", jobId: "j1", job: runnerJob() } });
   await own.advance(10);
+  await own.letPillsGo();
   assert.equal(launches(own).length, 1);
   assert.deepEqual(placePaths(own), [START]);
 
@@ -484,6 +497,7 @@ test("the corner runner teaches the same, on its own launch and on Raw", async (
   raw.view.launched = false;
   raw.view.runnerLaunchRawNow(raw.cx);
   await raw.advance(10);
+  await raw.letPillsGo();
   assert.equal(launches(raw).length, 1);
   assert.deepEqual(placePaths(raw), [START]);
 });
@@ -506,6 +520,7 @@ test("a job from before Places was switched on makes no place", async () => {
   const { targetOrigin: _none, ...job } = runnerJob({ kind: "fixing/small" });
   const dialog = await open({ store: null, props: { role: "runner", jobId: "j4", job } });
   await dialog.advance(10);
+  await dialog.letPillsGo();
   assert.equal(launches(dialog).length, 1);
   assert.deepEqual(placePaths(dialog), []);
 });
@@ -514,6 +529,7 @@ test("the sidebar worker teaches the same from the job in its queue", async () =
   const dialog = await open({ store: null, props: { role: "trigger" } });
   dialog.view.runWorkerJob({ ...runnerJob(), id: "queued-1" }, dialog.cx);
   await dialog.advance(10);
+  await dialog.letPillsGo();
   assert.equal(launches(dialog).length, 1);
   assert.deepEqual(placePaths(dialog), [START]);
 });

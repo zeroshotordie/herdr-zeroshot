@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Replays the seeded bugs in tests/mutations/*.json: plants one bug at a time in a scratch copy
-// of the repository, runs the whole test suite there, and counts how many bugs the suite catches.
-// The working tree is never changed.
+// of the repository, runs the tests there, and counts how many bugs the suite catches. The working
+// tree is never changed.
 //
 // Usage:
 //   node scripts/mutate.mjs                 every bug; fails under the floor in tests/mutations/floor.json
@@ -12,9 +12,18 @@
 // must occur exactly once: when an edit removes or doubles it, the run stops and names the entry,
 // so a stale bug gets rewritten for the new code and is never quietly skipped.
 //
+// Most bugs are caught by a test of the file they are in, so those tests run first: the test files
+// that caught the most bugs in that file so far, then all that load the file themselves, the slow
+// ones last, then every test file whose imports lead to it. One failure is
+// enough, and the run stops there. The order only saves time: a bug those tests miss still meets
+// the whole suite, and only the whole suite can say that a bug survived.
+//
 // The copies run side by side, and on a machine that busy a test can fail for no reason of the
-// bug's. So a catch counts only when the test files that failed fail again with nothing else
-// running; one that does not repeat is listed and counted as survived.
+// bug's. So a catch counts only when the test file that failed fails again with nothing else
+// running. When it does not, the whole suite runs on the bug, again with nothing else running, and
+// a bug that passes that too is listed and counted as survived. Only the bugs that make a test wait
+// until it runs out of time are run again beside each other, after all the rest: the wait is long,
+// takes no work, and has a limit many times what any test needs.
 //
 // The whole replay is the last step of `npm run verify`. On GitHub only a person starts it
 // (.github/workflows/seeded-bugs.yml, one job for each area). tests/mutate.test.mjs holds, on
@@ -37,10 +46,22 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TEST_TIMEOUT_MS = 45_000;
 // The last resort, for a bug that never gives the turn back, which no limit per test can end.
 const SUITE_TIMEOUT_MS = 600_000;
+// More copies than this side by side slow each other down and make tests run out of time.
+const MAX_DEFAULT_JOBS = 12;
+// How many of the test files that caught other bugs in the same file are tried before the rest.
+const LIKELY_FILES = 3;
 // How the spec reporter and the count reporter start a line about a failure, and how long a run
 // that has printed one may then stay silent before it is stopped.
 const FAILURE_MARK = "✖";
 const QUIET_AFTER_FAILURE_MS = 30_000;
+// A test file whose tests take longer than this together waits until the quicker ones have missed.
+const SLOW_FILE_MS = 1000;
+// How the TAP reporter names the place of a failed test and the kind of failure, as soon as it has
+// failed.
+const FAILED_AT = /^ *location: '(.+):\d+:\d+'\r?\n *failureType: '(\w+)'$/gm;
+const TIMEOUT_FAILURE = "testTimeoutFailure";
+// How the count reporter names a test that ran out of time.
+const OUT_OF_TIME = /^✖ ran out of time: .*$/m;
 /** The name of the test that holds each bug's text is still in the code. */
 export const FIT_TEST = "every seeded bug in the repository still fits the code it is planted in";
 
@@ -90,9 +111,133 @@ export function plant(source, m) {
   return source.replace(m.find, () => m.replace);
 }
 
-/** The test files a failed run names in the reporter's closing list; none when it was cut short. */
-export function failingFiles(output) {
-  return [...new Set([...output.matchAll(/^test at (.+):\d+:\d+$/gm)].map((match) => match[1]))];
+/**
+ * The test files a failed run names; none when it was cut short before it named one. A run stopped
+ * at its first failure has no closing list, but by then the TAP reporter has named the file, with
+ * its full path: `root` is the folder the run was in.
+ */
+export function failingFiles(output, root = "") {
+  const listed = [...output.matchAll(/^test at (.+):\d+:\d+$/gm)].map((match) => match[1]);
+  const named = [...output.matchAll(FAILED_AT)].map((match) => path.relative(root, match[1].replaceAll("\\\\", "\\")));
+  return [...new Set([...listed, ...named])];
+}
+
+/** Whether the output already shows a failed test, so that the rest of the run can add nothing. */
+export function showsFailure(output) {
+  return output.search(FAILED_AT) !== -1 || OUT_OF_TIME.test(output);
+}
+
+/** Whether a test in the output ran out of time. */
+export function showsTimeout(output) {
+  return OUT_OF_TIME.test(output) || [...output.matchAll(FAILED_AT)].some((match) => match[2] === TIMEOUT_FAILURE);
+}
+
+/** The test files whose tests took long, read from the JUnit report of a run in `root`. */
+export function slowFiles(report, root) {
+  const spent = new Map();
+  for (const [tag] of report.matchAll(/<testcase [^>]*>/g)) {
+    const file = tag.match(/ file="([^"]+)"/)?.[1];
+    const ms = Number(tag.match(/ time="([^"]+)"/)?.[1]) * 1000;
+    if (file && ms) spent.set(file, (spent.get(file) ?? 0) + ms);
+  }
+  const slow = [...spent].filter(([, ms]) => ms > SLOW_FILE_MS);
+  return new Set(slow.map(([file]) => path.relative(root, file).split(path.sep).join("/")));
+}
+
+/**
+ * Which test files reach which files of the mod, read from the code without running it. `sources`
+ * maps the path of every script under the tests and the mod folder, from the root and with forward
+ * slashes, to its text.
+ *
+ * One file leads to another when it holds the other's name as a string: an import does, and so does
+ * a test that hands the name to a helper, which loads a copy of the mod or starts a script. A name
+ * without a leading dot stands for every file so called.
+ *
+ * Both functions take a file name of the mod. `direct` gives the test files that get to it through
+ * test code alone, `covering` those that get to it at all, through other files of the mod too.
+ */
+export function coverageMap(sources, modRel) {
+  const known = [...sources.keys()];
+  const inMod = (file) => file.startsWith(`${modRel}/`);
+  const leadsTo = new Map();
+  for (const [file, text] of sources) {
+    const next = new Set();
+    for (const [, name] of text.matchAll(/["'`]([^"'`\n]+\.m?js)["'`]/g)) {
+      if (name.startsWith(".")) next.add(path.posix.join(path.posix.dirname(file), name));
+      else for (const other of known) if (path.posix.basename(other) === path.posix.basename(name)) next.add(other);
+    }
+    leadsTo.set(
+      file,
+      [...next].filter((other) => sources.has(other)),
+    );
+  }
+
+  const reach = (start, throughMod) => {
+    const seen = new Set([start]);
+    for (const file of seen) {
+      if (inMod(file) && !throughMod) continue;
+      for (const next of leadsTo.get(file)) seen.add(next);
+    }
+    return seen;
+  };
+  const tests = known.filter((file) => /^tests\/[^/]+\.test\.mjs$/.test(file)).sort();
+  const lookup = (throughMod) => {
+    const reached = tests.map((file) => ({ file, seen: reach(file, throughMod) }));
+    return (modFile) => reached.filter(({ seen }) => seen.has(`${modRel}/${modFile}`)).map(({ file }) => file);
+  };
+  return { tests, direct: lookup(false), covering: lookup(true) };
+}
+
+/** The quick test files that have caught the most bugs so far, best first. `tally` maps a file to its count. */
+export function bestCatchers(tally, slow = new Set()) {
+  return [...tally]
+    .filter(([file]) => !slow.has(file))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, LIKELY_FILES)
+    .map(([file]) => file);
+}
+
+/**
+ * The runs to try on the bug `m`, in order, each a list of test files: the `likely` ones when there
+ * are any, then the ones the coverage map names, first without the `slow` ones. The last is always
+ * the empty list, which stands for the whole suite; a list from the map that would run no more than
+ * the one before it, or no less than the suite, is left out. A bug listed as equivalent is expected
+ * to survive, which only the whole suite can say, so it goes there at once.
+ */
+export function searchSteps({ tests, direct, covering }, m, { likely = [], slow = new Set() } = {}) {
+  if (m.equivalent) return [[]];
+  const steps = likely.length ? [likely] : [];
+  const near = direct(m.file);
+  let size = 0;
+  for (const files of [near.filter((file) => !slow.has(file)), near, covering(m.file)]) {
+    if (files.length > size && files.length < tests.length) {
+      steps.push(files);
+      size = files.length;
+    }
+  }
+  return [...steps, []];
+}
+
+/**
+ * Tries `steps` in order until one fails. `run(files)` resolves to `{ passed, failing, hung }`.
+ * `suspects` are the files to run again: the ones that failed, or all of the step's when the run
+ * named none. `hung` says that a test ran out of time.
+ */
+export async function findCatch(steps, run) {
+  for (const files of steps) {
+    const { passed, failing, hung } = await run(files);
+    if (!passed) return { caught: true, suspects: failing.length ? failing : files, hung };
+  }
+  return { caught: false, suspects: [], hung: false };
+}
+
+/**
+ * Whether a catch holds with nothing else running: its suspects fail again or, when they pass, the
+ * whole suite fails.
+ */
+export async function catchHolds(suspects, run) {
+  if (suspects.length && !(await run(suspects)).passed) return true;
+  return !(await run([])).passed;
 }
 
 /** Totals per area and overall. `results` are entries with a boolean `caught`. */
@@ -130,7 +275,7 @@ export function verdict(results, { area, minimumCaught }) {
 }
 
 function parseArgs(argv) {
-  const opts = { area: null, jobs: Math.min(8, os.availableParallelism()) };
+  const opts = { area: null, jobs: Math.min(MAX_DEFAULT_JOBS, os.availableParallelism()) };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--area" && argv[i + 1]) opts.area = argv[++i];
     else if (argv[i] === "--jobs" && Number(argv[i + 1]) >= 1) opts.jobs = Math.floor(Number(argv[++i]));
@@ -168,6 +313,17 @@ function makeScratch(dir, files, gitEnv) {
   git(dir, ["-c", "commit.gpgsign=false", "commit", "--quiet", "--message", "scratch copy"], gitEnv);
 }
 
+/**
+ * Makes every folder under `dir` one that can be emptied. A few tests lock a folder to see what the
+ * mod does then, and one that is stopped before its end leaves it locked.
+ */
+export function unlockFolders(dir) {
+  fs.chmodSync(dir, 0o700);
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) unlockFolders(path.join(dir, entry.name));
+  }
+}
+
 // The test runner starts one process for each test file, and stopping the runner alone leaves
 // those behind, still running. So each run is a process group of its own and is stopped as one.
 // Windows has no such groups: there only the runner is stopped.
@@ -184,18 +340,22 @@ function stop(child) {
 /**
  * The test runner's arguments for one run: the whole suite, or only `files` when some are named.
  * `planted` says a seeded bug is in the copy, and leaves out the one test that then fails whatever
- * the bug is.
+ * the bug is. `timesFile` is where to write how long each test took.
  */
-export function suiteArgs({ testConcurrency, files = [], planted = false }) {
+export function suiteArgs({ testConcurrency, files = [], planted = false, timesFile = "" }) {
   return [
     "--test",
     // The spec reporter, whatever this Node picks when its output is not a terminal: its closing
     // list names the files that failed.
     "--test-reporter=spec",
     "--test-reporter-destination=stdout",
+    // Names the file of a failed test at once, where the spec reporter waits for the end of the run.
+    "--test-reporter=tap",
+    "--test-reporter-destination=stdout",
     // Names a test the moment it runs out of time, and fails a whole run that lost tests.
     "--test-reporter=./tests/count-reporter.mjs",
     "--test-reporter-destination=stdout",
+    ...(timesFile ? ["--test-reporter=junit", `--test-reporter-destination=${timesFile}`] : []),
     `--test-concurrency=${testConcurrency}`,
     `--test-timeout=${TEST_TIMEOUT_MS}`,
     ...(planted ? [`--test-skip-pattern=^${FIT_TEST}$`] : []),
@@ -203,22 +363,30 @@ export function suiteArgs({ testConcurrency, files = [], planted = false }) {
   ];
 }
 
-function runSuite(cwd, options) {
+/** One run in `cwd`. With `firstFailure` it is stopped as soon as one test has failed. */
+function runSuite(cwd, { env, firstFailure = false, ...options }) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, suiteArgs(options), {
       cwd,
-      env: cleanEnv(),
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
     running.add(child);
     let output = "";
     let quiet = null;
+    let failed = false;
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     const heard = (chunk) => {
       output += chunk;
+      if (firstFailure && !failed && showsFailure(output)) {
+        failed = true;
+        stop(child);
+      }
       // A run that has reported a failure and then says nothing more has told all it will: the
       // file of a test that never ends runs on after the test was named.
-      if (quiet || String(chunk).includes(FAILURE_MARK)) {
+      if (quiet || chunk.includes(FAILURE_MARK)) {
         clearTimeout(quiet);
         quiet = setTimeout(() => stop(child), QUIET_AFTER_FAILURE_MS);
       }
@@ -230,7 +398,12 @@ function runSuite(cwd, options) {
       clearTimeout(timer);
       clearTimeout(quiet);
       running.delete(child);
-      resolve({ passed: code === 0, output });
+      resolve({
+        passed: code === 0 && !failed,
+        output,
+        failing: failingFiles(output, cwd),
+        hung: showsTimeout(output),
+      });
     });
   });
 }
@@ -266,14 +439,18 @@ async function main(argv) {
 
   const files = git(ROOT, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
     .split("\0")
-    .filter((rel) => rel && fs.existsSync(path.join(ROOT, rel)));
+    // Files only: node_modules may be a link to a folder, which git lists and no test needs.
+    .filter((rel) => rel && fs.statSync(path.join(ROOT, rel), { throwIfNoEntry: false })?.isFile());
   // The first commit is the publisher's whoever made the latest ones, so the copies pass the
   // clean-room history tests for a contributor too.
   const firstCommit = git(ROOT, ["rev-list", "--max-parents=0", "HEAD"]).trim().split("\n").at(-1);
   const [name, email, date] = git(ROOT, ["log", "-1", "--format=%an%x09%ae%x09%aI", firstCommit]).trim().split("\t");
 
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "mutate-"));
-  const removeBase = () => fs.rmSync(base, { recursive: true, force: true });
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mutate-")));
+  const removeBase = () => {
+    unlockFolders(base);
+    fs.rmSync(base, { recursive: true, force: true });
+  };
   // The runs are groups of their own, so a Ctrl-C or a stop from outside does not reach them.
   for (const [signal, code] of [
     ["SIGINT", 130],
@@ -304,7 +481,14 @@ async function main(argv) {
     const scratches = Array.from({ length: jobs }, (_, i) => path.join(base, `copy-${i}`));
     for (const dir of scratches) makeScratch(dir, files, gitEnv);
 
-    const baseline = await runSuite(scratches[0], { testConcurrency });
+    // A run that is stopped leaves its temporary folders behind, so they go where the copies go.
+    const temp = path.join(base, "tmp");
+    fs.mkdirSync(temp);
+    const env = cleanEnv({ TMPDIR: temp, TMP: temp, TEMP: temp });
+
+    const timesFile = path.join(base, "times.xml");
+    const testConcurrencyAlone = os.availableParallelism();
+    const baseline = await runSuite(scratches[0], { env, testConcurrency: testConcurrencyAlone, timesFile });
     if (!baseline.passed) {
       console.error(baseline.output.split(/\r?\n/).slice(-40).join("\n"));
       console.error("\nThe suite is not green in an unchanged scratch copy, so no result would mean anything.");
@@ -316,34 +500,68 @@ async function main(argv) {
       const original = readSource(m.file);
       fs.writeFileSync(target, plant(original, m));
       try {
-        return await runSuite(dir, { testConcurrency: concurrency, files, planted: true });
+        return await runSuite(dir, { env, testConcurrency: concurrency, files, planted: true, firstFailure: true });
       } finally {
         fs.writeFileSync(target, original);
       }
     };
 
-    const queue = entries.map((m, index) => ({ m, index }));
+    const scripts = files.filter(
+      (rel) => /\.m?js$/.test(rel) && (rel.startsWith("tests/") || rel.startsWith(`${modRel}/`)),
+    );
+    const coverage = coverageMap(
+      new Map(scripts.map((rel) => [rel, fs.readFileSync(path.join(ROOT, rel), "utf8")])),
+      modRel,
+    );
+
+    const slow = slowFiles(fs.readFileSync(timesFile, "utf8"), scratches[0]);
+
+    // The bugs that need the whole suite go first, so that no copy is left with one at the end.
+    const queue = entries
+      .map((m, index) => ({ m, index }))
+      .sort((a, b) => Number(b.m.equivalent) - Number(a.m.equivalent));
     const results = new Array(entries.length);
+    const tallies = new Map();
     await Promise.all(
       scratches.map(async (dir) => {
         while (queue.length) {
           const { m, index } = queue.shift();
-          const run = await runWithBug(dir, m, testConcurrency);
-          results[index] = { ...m, caught: !run.passed, failing: failingFiles(run.output) };
+          if (!tallies.has(m.file)) tallies.set(m.file, new Map());
+          const tally = tallies.get(m.file);
+          const steps = searchSteps(coverage, m, { likely: bestCatchers(tally, slow), slow });
+          const found = await findCatch(steps, (files) => runWithBug(dir, m, testConcurrency, files));
+          // A long list is one that a run cut short left whole: it says nothing about any one file.
+          if (found.suspects.length <= LIKELY_FILES) {
+            for (const file of found.suspects) tally.set(file, (tally.get(file) ?? 0) + 1);
+          }
+          results[index] = { ...m, ...found };
         }
       }),
     );
 
-    // One at a time now, nothing else running. A run that named no file (cut short at the time
-    // limit) is repeated whole.
     const unrepeated = [];
-    for (const r of results.filter((result) => result.caught)) {
-      const again = await runWithBug(scratches[0], r, os.availableParallelism(), r.failing);
-      if (again.passed) {
-        r.caught = false;
-        unrepeated.push(r);
-      }
-    }
+    const again = (dir, r, files) => runWithBug(dir, r, testConcurrencyAlone, files);
+    // One at a time now, nothing else running.
+    const confirmAlone = async (r) => {
+      if (await catchHolds(r.suspects, (files) => again(scratches[0], r, files))) return;
+      r.caught = false;
+      unrepeated.push(r);
+    };
+    const catches = results.filter((r) => r.caught);
+    for (const r of catches.filter(({ hung }) => !hung)) await confirmAlone(r);
+
+    // The waits side by side. One that passes here gets no benefit of the doubt: it is run alone.
+    const waits = catches.filter(({ hung }) => hung);
+    const passedNow = [];
+    await Promise.all(
+      scratches.map(async (dir) => {
+        while (waits.length) {
+          const r = waits.shift();
+          if ((await again(dir, r, r.suspects)).passed) passedNow.push(r);
+        }
+      }),
+    );
+    for (const r of passedNow) await confirmAlone(r);
 
     const { areas, total } = summarize(results);
     console.log("area        seeded  caught  survived  equivalent");
@@ -358,7 +576,7 @@ async function main(argv) {
     for (const m of survivors) console.log(`  ${m.id}  ${modRel}/${m.file}:${lineOf(m)}  ${m.what}`);
     if (unrepeated.length)
       console.log("\nFailed a test beside the other copies but not on its own (counted as not caught):");
-    for (const m of unrepeated) console.log(`  ${m.id}  ${m.failing.join(", ") || "the run was cut short"}`);
+    for (const m of unrepeated) console.log(`  ${m.id}  ${m.suspects.join(", ") || "the run was cut short"}`);
     const equivalents = results.filter((r) => r.equivalent);
     if (equivalents.length) console.log("\nEquivalent (changes no behaviour, not held against the suite):");
     for (const m of equivalents) console.log(`  ${m.id}  ${modRel}/${m.file}:${lineOf(m)}  ${m.reason}`);

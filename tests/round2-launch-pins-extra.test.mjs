@@ -20,6 +20,7 @@ export const appHome = () => host().appHome;
 export const window = () => ({ platform: host().platform });
 export const exec = (...args) => host().exec(...args);
 export const run = (...args) => host().run(...args);
+export const spaces = () => host().spaces?.() ?? [];
 export const notify = (...args) => host().notify(...args);
 export const readTextFile = (...args) => host().readTextFile(...args);
 export const writeTextFile = (...args) => host().writeTextFile(...args);

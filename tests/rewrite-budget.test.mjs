@@ -19,6 +19,7 @@ const jevCore = await importMod("jev-core.js");
 const pipeline = await importMod("rewrite-pipeline.js");
 
 const BUDGET = 75_000;
+const REVIEW_LIMIT = 12_000;
 const MESSY_PROMPT =
   "hey so our checkout page is kinda sluggish and i think maybe we should rethink how we load coupons and also make sure mobile spacing looks clean and add tests so it doesnt break again";
 const DRAFT = {
@@ -91,7 +92,8 @@ test("the draft, the review and the revision share one 75 second budget", async 
   );
   assert.deepEqual(
     reviewCalls.map((c) => c.timeoutMs),
-    [BUDGET - 20_000],
+    [REVIEW_LIMIT],
+    "a review never holds the launch longer than its own limit",
   );
   assert.equal(res.finalPrompt.includes("Brief from the revision."), true);
 });
@@ -297,7 +299,7 @@ test("the CLI is still started with exactly 10 seconds left, and gets those 10 s
   assert.equal(res.usedRewrite, true);
 });
 
-test("a review that never answers is dropped when the budget ends, and the draft is launched", async (t) => {
+test("a review that never answers is dropped after 12 seconds, and the draft is launched", async (t) => {
   const routeAnswers = Object.fromEntries(
     Object.entries(jevCore.JEV_QUESTIONS).map(([key, q]) => {
       const first = Object.keys(q.criteria ?? {})[0];
@@ -326,7 +328,7 @@ test("a review that never answers is dropped when the budget ends, and the draft
     jev.clearJevKeyCache();
   });
 
-  // The draft takes 60 seconds, so 15 are left for the review.
+  // The draft takes 60 seconds, so 15 are left, and the review gets 12 of them.
   const host = installHost(t, {
     envFile: "TYPESAFE_API_KEY=ts_abc123456\n",
     cli: (_bin, _opts, clock) => {
@@ -334,17 +336,17 @@ test("a review that never answers is dropped when the budget ends, and the draft
       return okReply();
     },
   });
-  // Only the wait for what is left of the budget ever ends; the review's own, shorter network
+  // Only the wait for the review's share of the budget ever ends; the review's own, shorter network
   // limit never fires, so nothing else can let the launch through.
   const waits = [];
   const sleep = (ms) => {
     waits.push(ms);
-    return ms === BUDGET - 60_000 ? Promise.resolve() : new Promise(() => {});
+    return ms === REVIEW_LIMIT ? Promise.resolve() : new Promise(() => {});
   };
   const res = await triage.executeDispatch(job({ launchMode: "jev_qa", jevAvailable: true }), () => {}, { sleep });
 
   assert.equal(reviewsAsked, 1);
-  assert.equal(waits.includes(BUDGET - 60_000), true);
+  assert.equal(waits.includes(REVIEW_LIMIT), true);
   assert.equal(res.usedRewrite, true);
   assert.equal(res.findings, null);
   assert.equal(host.launches.length, 1);

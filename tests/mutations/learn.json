@@ -713,6 +713,181 @@
       "find": "return config.learnStamp?.wording === CONSENT_WORDING_VERSION;",
       "replace": "return Boolean(config.learnStamp);",
       "what": "a yes to another wording may count"
+    },
+    {
+      "id": "LN103",
+      "file": "config-core.js",
+      "find": "if (damaged || platform === \"windows\") return",
+      "replace": "if (platform === \"windows\") return",
+      "what": "a damaged settings file turns learning on"
+    },
+    {
+      "id": "LN104",
+      "file": "config-core.js",
+      "find": "if (damaged || platform === \"windows\") return",
+      "replace": "if (damaged) return",
+      "what": "learning is turned on by itself on Windows"
+    },
+    {
+      "id": "LN105",
+      "file": "config-core.js",
+      "find": "  if (saved && learningIsMalformed(saved)) return loaded(off);\n",
+      "replace": "",
+      "what": "a switch of the wrong type leaves the other one on"
+    },
+    {
+      "id": "LN106",
+      "file": "config-core.js",
+      "find": "    !(has(\"learnAsked\") && raw.learnAsked) &&\n",
+      "replace": "",
+      "what": "a No thanks given in 1.2.0 is read as no answer, and learning comes on"
+    },
+    {
+      "id": "LN107",
+      "file": "config-core.js",
+      "find": "    (!has(\"learnForgotAt\") || raw.learnForgotAt === 0) &&\n",
+      "replace": "",
+      "what": "a Forget in 1.2.0 is read as no answer, and learning comes on"
+    },
+    {
+      "id": "LN108",
+      "file": "config-core.js",
+      "find": "    !has(\"learnRules\") &&\n    has(\"learnPlaces\")",
+      "replace": "    has(\"learnPlaces\")",
+      "what": "two switches turned off come back on at the next start"
+    },
+    {
+      "id": "LN109",
+      "file": "config-core.js",
+      "find": "return loaded({ ...config, learnPlaces: true, learnHabits: true, learnStart });",
+      "replace": "return loaded({ ...config, learnStart });",
+      "what": "a first start does not turn learning on"
+    },
+    {
+      "id": "LN110",
+      "file": "config-core.js",
+      "find": "learnNoticeShown: config.learnNoticeShown || saidYesBefore",
+      "replace": "learnNoticeShown: config.learnNoticeShown",
+      "what": "someone who said yes in 1.2.0 is told again that learning is on"
+    },
+    {
+      "id": "LN111",
+      "file": "config-core.js",
+      "find": "  const damaged = !saved && fileState !== \"absent\";",
+      "replace": "  const damaged = fileState === \"damaged\";",
+      "what": "a settings file that holds a list counts as a fresh start"
+    },
+    {
+      "id": "LN112",
+      "file": "config-core.js",
+      "find": "  if (damaged) return off(\"damaged\");\n",
+      "replace": "",
+      "what": "learning goes on beside a settings file that could not be read"
+    },
+    {
+      "id": "LN113",
+      "file": "config-core.js",
+      "find": "return { learnRules: LEARN_RULES_VERSION, ...off, learnForgotAt: now };",
+      "replace": "return { ...off, learnForgotAt: now };",
+      "what": "a switch turned off is not marked as settled"
+    },
+    {
+      "id": "LN114",
+      "file": "config-core.js",
+      "find": "if (countsAsWritten(config) && (config.learnPlaces === true || config.learnHabits === true)) return true;",
+      "replace": "if (countsAsWritten(config)) return true;",
+      "what": "programs run for learning with both switches off"
+    },
+    {
+      "id": "LN115",
+      "file": "learn-core.js",
+      "find": "if (stamped) return stamped === home ?",
+      "replace": "if (stamped) return true ?",
+      "what": "another account's learned file is taken for this one's"
+    },
+    {
+      "id": "LN116",
+      "file": "learn-core.js",
+      "find": "return yesFrom === home ? { ok: true, adopt: true }",
+      "replace": "return true ? { ok: true, adopt: true }",
+      "what": "a 1.2.0 file with nobody's yes is taken over"
+    },
+    {
+      "id": "LN117",
+      "file": "learn-core.js",
+      "find": "if (places.length === 0 && habits.length === 0 && blocked.length === 0) return",
+      "replace": "if (places.length === 0 && habits.length === 0) return",
+      "what": "another account's Never use list counts as an empty file"
+    },
+    {
+      "id": "LN118",
+      "file": "learn-core.js",
+      "find": "  if (!home) return { ok: false, reason: \"no-home\" };\n",
+      "replace": "",
+      "what": "a learned file is used while nobody knows whose account this is"
+    },
+    {
+      "id": "LN119",
+      "file": "learn-core.js",
+      "find": "    ...(clean.home ? { home: clean.home } : {}),\n",
+      "replace": "",
+      "what": "the learned file is written without whose it is"
+    },
+    {
+      "id": "LN120",
+      "file": "learn-core.js",
+      "find": "    home: from.home ?? null,\n",
+      "replace": "    home: null,\n",
+      "what": "a change to the store forgets whose it is"
+    },
+    {
+      "id": "LN121",
+      "file": "learn-core.js",
+      "find": "if (!isObject(space) || space.machine) continue;",
+      "replace": "if (!isObject(space)) continue;",
+      "what": "a space open on a paired machine is a place here"
+    },
+    {
+      "id": "LN122",
+      "file": "learn-core.js",
+      "find": "const path = cleanPath(space.realPath);",
+      "replace": "const path = cleanPath(space.realPath ?? space.folder);",
+      "what": "an open space whose real folder is not known is a place all the same"
+    },
+    {
+      "id": "LN123",
+      "file": "learn-core.js",
+      "find": "if (!path || taken.has(path) || tickNeeded(path, realPaths) !== null) continue;",
+      "replace": "if (!path || taken.has(path)) continue;",
+      "what": "an open space in the downloads or a temporary folder is a place"
+    },
+    {
+      "id": "LN124",
+      "file": "learn-core.js",
+      "find": "...(Array.isArray(blocked) ? blocked : [])]);\n  /** @type {LearnedPlace[]} */\n  const live",
+      "replace": "]);\n  /** @type {LearnedPlace[]} */\n  const live",
+      "what": "an open space the person said never to use is a place"
+    },
+    {
+      "id": "LN125",
+      "file": "learn-core.js",
+      "find": "const { store: open, allowed } = allowPlaceAgain(store, cleanPath(realPath));",
+      "replace": "const { store: open, allowed } = { store, allowed: false };",
+      "what": "a folder on the Never use list cannot be added in Settings"
+    },
+    {
+      "id": "LN126",
+      "file": "learn-core.js",
+      "find": "if (!place) return { store, added: false, unblocked: false,",
+      "replace": "if (!place) return { store: open, added: false, unblocked: false,",
+      "what": "a folder that could not be added still comes off the Never use list"
+    },
+    {
+      "id": "LN127",
+      "file": "learn-core.js",
+      "find": "unblocked: allowed, why: null };",
+      "replace": "unblocked: false, why: null };",
+      "what": "nobody is told that an added folder came off the Never use list"
     }
   ]
 }

@@ -741,6 +741,230 @@
       "find": "[^\\S\\r\\n\\u2028\\u2029]+(?:[-",
       "replace": "\\s+(?:[-",
       "what": "a bullet on the next line passes for a dash"
+    },
+    {
+      "id": "PL107",
+      "file": "place-core.js",
+      "find": "  for (const fence of FENCES) if (text.includes(fence)) text = text.slice(0, text.indexOf(fence));\n",
+      "replace": "",
+      "what": "a place named in a pasted code block is asked about"
+    },
+    {
+      "id": "PL108",
+      "file": "place-core.js",
+      "find": "  text = withoutPastedLines(text);\n  if (!text.trim())",
+      "replace": "  if (!text.trim())",
+      "what": "a place named in a quoted mail or a log is asked about"
+    },
+    {
+      "id": "PL109",
+      "file": "place-core.js",
+      "find": "      if (afterColonLine && (PASTED_HEADING",
+      "replace": "      if (false && (PASTED_HEADING",
+      "what": "a place named in a document pasted under a heading is asked about"
+    },
+    {
+      "id": "PL110",
+      "file": "place-core.js",
+      "find": "      if (pastedRest) return \" \".repeat(line.length);\n",
+      "replace": "",
+      "what": "only the heading of a pasted document is left out, not what follows it"
+    },
+    {
+      "id": "PL111",
+      "file": "place-core.js",
+      "find": "    if (end < 0) return stretches;\n",
+      "replace": "    if (end < 0) {\n      from = at;\n      continue;\n    }\n",
+      "what": "after a quotation that never closes the paste speaks for the person"
+    },
+    {
+      "id": "PL112",
+      "file": "place-core.js",
+      "find": "    if (!besideNoun && mention.hits.every((hit) => hit.common && !hit.nickname)) {",
+      "replace": "    if (false) {",
+      "what": "the api in \"fix the api tests\" is asked about as a folder"
+    },
+    {
+      "id": "PL113",
+      "file": "place-core.js",
+      "find": "mention.hits.every((hit) => hit.common && !hit.nickname)",
+      "replace": "mention.hits.every((hit) => hit.common)",
+      "what": "a nickname the person gave needs a word like repo beside it"
+    },
+    {
+      "id": "PL114",
+      "file": "place-core.js",
+      "find": "k !== completes && counted[k].key !== ownKey",
+      "replace": "k !== completes",
+      "what": "the name of a folder called project vouches for itself"
+    },
+    {
+      "id": "PL115",
+      "file": "place-core.js",
+      "find": "(k < mention.start || k >= mention.end) && k !== completes &&",
+      "replace": "(k < mention.start || k >= mention.end) &&",
+      "what": "\"the project settings\" names a folder called settings"
+    },
+    {
+      "id": "PL116",
+      "file": "place-core.js",
+      "find": "    if (mention.hits.length > 1) return none(R.tie);\n",
+      "replace": "    if (mention.hits.length > 1) continue;\n",
+      "what": "with one name for two folders, another folder in the draft wins"
+    },
+    {
+      "id": "PL117",
+      "file": "place-core.js",
+      "find": "  if (named.size > LEARN_LIMITS.placeJudgeMaxCandidates) return none(OVERFLOW_REASON);\n",
+      "replace": "",
+      "what": "a draft that lists a dozen folders is asked about"
+    },
+    {
+      "id": "PL118",
+      "file": "place-core.js",
+      "find": "  if (openingSaysStay(text)) return none(R.stayWord);\n",
+      "replace": "",
+      "what": "\"here\" in the opening does not keep the work where it is"
+    },
+    {
+      "id": "PL119",
+      "file": "place-core.js",
+      "find": "    return !(handsOver && (at === 0 || word.gap));",
+      "replace": "    return true;",
+      "what": "\"here is what I want in kestrel\" is read as stay"
+    },
+    {
+      "id": "PL120",
+      "file": "place-core.js",
+      "find": "  if (saysStayPhrase(counted)) return none(R.stayWord);\n",
+      "replace": "",
+      "what": "\"do it here\" later in the draft does not keep the work where it is"
+    },
+    {
+      "id": "PL121",
+      "file": "place-core.js",
+      "find": "    if (mention.end > most) continue;\n",
+      "replace": "",
+      "what": "a name past the 150 words that are read is asked about"
+    },
+    {
+      "id": "PL122",
+      "file": "place-core.js",
+      "find": "  if (handPicked === true) return none(R.handPicked);\n  if (typeof draft",
+      "replace": "  if (typeof draft",
+      "what": "places are looked for although the target was picked by hand"
+    },
+    {
+      "id": "PL123",
+      "file": "place-core.js",
+      "find": "  if (!isBlank(draft, end)) while (end > 0 && !isBlank(draft, end - 1)) end -= 1;\n",
+      "replace": "",
+      "what": "half a word at the cut is read as a folder's name"
+    },
+    {
+      "id": "PL124",
+      "file": "place-core.js",
+      "find": "  return last.owns ? typed.slice(0, -2) : typed;",
+      "replace": "  return typed;",
+      "what": "the words handed to a judge keep the possessive"
+    },
+    {
+      "id": "PL125",
+      "file": "place-core.js",
+      "find": "          if (addresses[k]) push(ADDRESS_TOKEN, start + raw.length);\n          else {",
+      "replace": "          {",
+      "what": "a folder's name inside a path or a link is asked about"
+    },
+    {
+      "id": "PL126",
+      "file": "place-core.js",
+      "find": "  PASTED_HEADING,\n",
+      "replace": "",
+      "what": "a folder named in a markdown heading is asked about"
+    },
+    {
+      "id": "PL127",
+      "file": "place-core.js",
+      "find": "  /^\\s*[[(]?(?:ERROR|WARN|WARNING|INFO|FATAL|DEBUG|TRACE)[\\]):]\\s?/i,\n",
+      "replace": "",
+      "what": "a log level in brackets or small letters starts a line of the person's own"
+    },
+    {
+      "id": "PL128",
+      "file": "place-core.js",
+      "find": "|DEBUG|TRACE)[\\]):]\\s?/i,",
+      "replace": "|DEBUG|TRACE)[\\]):]\\s?/,",
+      "what": "\"error:\" in small letters starts a line of the person's own"
+    },
+    {
+      "id": "PL129",
+      "file": "place-core.js",
+      "find": "/^\\s*[[(]?(?:ERROR",
+      "replace": "/^\\s*(?:ERROR",
+      "what": "a log level in brackets starts a line of the person's own"
+    },
+    {
+      "id": "PL130",
+      "file": "place-core.js",
+      "find": "  /^\\s*\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?(?:\\s|$)/,\n",
+      "replace": "",
+      "what": "a log line that starts with the time of day is read"
+    },
+    {
+      "id": "PL131",
+      "file": "place-core.js",
+      "find": "  /^\\s*(?:npm (?:ERR!|error\\b)|(?:pnpm )?ERR_)/i,\n",
+      "replace": "",
+      "what": "a package manager's error is read"
+    },
+    {
+      "id": "PL132",
+      "file": "place-core.js",
+      "find": "  /^\\s*[$%]\\s+[a-zA-Z.~/]/,\n",
+      "replace": "",
+      "what": "a pasted shell command is read"
+    },
+    {
+      "id": "PL133",
+      "file": "place-core.js",
+      "find": "[$%]\\s+[a-zA-Z.~/]/,",
+      "replace": "[$%]\\s+\\S/,",
+      "what": "a line that starts with a price is taken for a shell command"
+    },
+    {
+      "id": "PL134",
+      "file": "place-core.js",
+      "find": "  /^(?:\\t| {4})[ \\t]*\\S/,\n",
+      "replace": "",
+      "what": "indented code is read"
+    },
+    {
+      "id": "PL135",
+      "file": "place-core.js",
+      "find": "(PASTED_HEADING.test(start) || BOLD_HEADING.test(start))",
+      "replace": "PASTED_HEADING.test(start)",
+      "what": "a document pasted under a heading in bold is read"
+    },
+    {
+      "id": "PL136",
+      "file": "place-core.js",
+      "find": "      if (!line.trim()) inQuote = false;\n      else if (QUOTED_LINE.test(start)) inQuote = true;",
+      "replace": "      inQuote = QUOTED_LINE.test(start);",
+      "what": "the lines of a quotation that carry no mark are read"
+    },
+    {
+      "id": "PL137",
+      "file": "place-core.js",
+      "find": "      if (!line.trim()) inQuote = false;\n      else if (QUOTED_LINE",
+      "replace": "      if (QUOTED_LINE",
+      "what": "everything after a quoted line is left out"
+    },
+    {
+      "id": "PL138",
+      "file": "place-core.js",
+      "find": "      if (!line && parts[at - 1] === \"\\r\" && parts[at + 1] === \"\\n\") return line;\n",
+      "replace": "",
+      "what": "with Windows line ends a quotation stops after its first line"
     }
   ]
 }

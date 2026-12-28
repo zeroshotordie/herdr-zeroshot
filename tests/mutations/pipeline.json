@@ -377,6 +377,132 @@
       "find": "const mainAgent = normalizeLearned(learned)?.mainAgent ?? null;",
       "replace": "const mainAgent = normalizeLearned(learned)?.habit?.harness ?? null;",
       "what": "the line-up follows the usual agent, not the agent Auto starts from"
+    },
+    {
+      "id": "AQ01",
+      "file": "rewrite-core.js",
+      "find": "AUTO_QA_SCOPE_THRESHOLD = 1.75;",
+      "replace": "AUTO_QA_SCOPE_THRESHOLD = 1.25;",
+      "what": "ordinary work waits for a review nobody asked for"
+    },
+    {
+      "id": "AQ02",
+      "file": "rewrite-core.js",
+      "find": "AUTO_QA_AMBIGUITY_THRESHOLD = 0.65;",
+      "replace": "AUTO_QA_AMBIGUITY_THRESHOLD = 0.95;",
+      "what": "an unclear task is not reviewed"
+    },
+    {
+      "id": "AQ03",
+      "file": "rewrite-core.js",
+      "find": "Number.isFinite(scope) && scope >=",
+      "replace": "scope >=",
+      "what": "a scope that is no finite number asks for a review"
+    },
+    {
+      "id": "AQ04",
+      "file": "rewrite-pipeline.js",
+      "find": "          requestedLaunchMode === \"translate\" &&\n          shouldAutoRunJevQa(",
+      "replace": "          shouldAutoRunJevQa(",
+      "what": "a review that was asked for is counted as one that ran by itself"
+    },
+    {
+      "id": "AQ05",
+      "file": "rewrite-pipeline.js",
+      "find": "timeoutMs: Math.min(AUTO_QA_TIMEOUT_MS, timeLeft()),",
+      "replace": "timeoutMs: timeLeft(),",
+      "what": "a slow review holds the launch for the rest of the rewrite's time"
+    },
+    {
+      "id": "AQ06",
+      "file": "rewrite-pipeline.js",
+      "find": "(requestedLaunchMode === \"jev_qa\" || autoQa) &&",
+      "replace": "requestedLaunchMode === \"jev_qa\" &&",
+      "what": "a large task is never reviewed by itself"
+    },
+    {
+      "id": "PJ01",
+      "file": "rewrite-pipeline.js",
+      "find": "  return single ? place : null;",
+      "replace": "  return place;",
+      "what": "a name two folders share opens the first of them"
+    },
+    {
+      "id": "PJ02",
+      "file": "rewrite-pipeline.js",
+      "find": "surfaceKey(candidate?.surface) === key);",
+      "replace": "key.includes(surfaceKey(candidate?.surface)));",
+      "what": "an answer that only contains a folder's name moves the work"
+    },
+    {
+      "id": "PJ03",
+      "file": "rewrite-pipeline.js",
+      "find": "    job?.targetOrigin !== \"hand\" &&\n    job?.targetOrigin !== \"auto\" &&\n    !job?.machine &&",
+      "replace": "    job?.targetOrigin !== \"auto\" &&\n    !job?.machine &&",
+      "what": "the rewrite is asked where to work although the person picked the folder"
+    },
+    {
+      "id": "PJ04",
+      "file": "rewrite-pipeline.js",
+      "find": "    !job?.machine &&\n    Array.isArray(job?.placeCandidates)",
+      "replace": "    Array.isArray(job?.placeCandidates)",
+      "what": "work on a paired machine may move to a folder on this one"
+    },
+    {
+      "id": "PJ05",
+      "file": "rewrite-pipeline.js",
+      "find": "if (!judges || gate.reason === \"raw_mode\" || gate.reason === \"empty\") return gate;",
+      "replace": "if (!judges || gate.reason === \"empty\") return gate;",
+      "what": "Raw starts a rewrite program to ask about the folder"
+    },
+    {
+      "id": "PJ06",
+      "file": "rewrite-pipeline.js",
+      "find": "return { translate: true, reason: \"place_candidate_judge\", destinationOnly: true, p: 0.7 };",
+      "replace": "return { translate: true, reason: \"place_candidate_judge\", destinationOnly: false, p: 0.7 };",
+      "what": "a clear short prompt is rewritten because it names a folder"
+    },
+    {
+      "id": "PJ07",
+      "file": "rewrite-pipeline.js",
+      "find": "schema: canJudgePlace ? REWRITE_SCHEMA_WITH_PLACE : REWRITE_SCHEMA,",
+      "replace": "schema: REWRITE_SCHEMA_WITH_PLACE,",
+      "what": "a draft that names no folder is rewritten with another request than before"
+    },
+    {
+      "id": "PJ08",
+      "file": "rewrite-pipeline.js",
+      "find": "        systemPrompt: canJudgePlace\n          ? `${TRANSLATOR_SYSTEM_PROMPT}\\n${TRANSLATOR_PLACE_RULE}`\n          : TRANSLATOR_SYSTEM_PROMPT,",
+      "replace": "        systemPrompt: TRANSLATOR_SYSTEM_PROMPT,",
+      "what": "the rewrite is asked for a folder without the rule that pasted text may not choose it"
+    },
+    {
+      "id": "PJ09",
+      "file": "rewrite-pipeline.js",
+      "find": "  if (gate.destinationOnly) {\n    rewriteFailure = null;\n    notices.length = 0;\n  }\n",
+      "replace": "",
+      "what": "a clear prompt sent as typed is reported as a failed rewrite"
+    },
+    {
+      "id": "PJ10",
+      "file": "rewrite-core.js",
+      "find": "  if (surfaces.length > 0) lines.push(`Candidate places",
+      "replace": "  lines.push(`Candidate places",
+      "what": "a draft that names no folder sends the rewrite a line about folders"
+    },
+    {
+      "id": "PJ11",
+      "file": "rewrite-core.js",
+      "find": "if (key && !found.has(key) && text.includes(key))",
+      "replace": "if (key && !found.has(key))",
+      "what": "the rewrite is told a folder name that was scrubbed out of the draft"
+    },
+    {
+      "id": "PJ12",
+      "file": "rewrite-core.js",
+      "find": "  const text = typeof surface === \"string\" ? cleanLabel(surface) : \"\";",
+      "replace": "  const text = typeof surface === \"string\" ? surface : \"\";",
+      "what": "a folder's name can write a line of its own into the request"
     }
   ]
 }

@@ -111,6 +111,29 @@ export const STAY_WORDS = Object.freeze(["here"]);
 export const STAY_POINTERS = Object.freeze(["this", "current"]);
 
 /**
+ * Anywhere in what the person typed, one of these says the work stays where they are. A bare "here"
+ * says so only in the opening: "here is what I want in kestrel" asks for kestrel.
+ */
+export const EXPLICIT_STAY_PHRASES = Object.freeze([
+  "do it here",
+  "stay here",
+  "keep it here",
+  "here instead",
+  "this repo instead",
+  "stay in this repo",
+]);
+
+/** At the start of a sentence, "here" with one of these after it hands something over: "here is the log". */
+export const HERE_HANDS_OVER_BEFORE = Object.freeze(["is", "are", "was", "were", "comes", "come", "goes", "you"]);
+
+/**
+ * With one of these in the draft, a place with a common name may be one the person means: "the docs
+ * repo". The word has to stand beside the name, not in it: "the project settings" names no place
+ * called project.
+ */
+export const EXPLICIT_PROJECT_NOUNS = Object.freeze(["repo", "repository", "project", "codebase", "space"]);
+
+/**
  * Folder names that are also everyday words in a request. A place with one of these names, or with
  * a name made of nothing but these ("web-app"), counts only when it has a cue on both sides, and
  * cannot be a nickname. For a folder called web, "in web, fix it" stays, and both "in the web repo,

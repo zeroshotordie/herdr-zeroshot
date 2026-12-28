@@ -2,10 +2,13 @@
 // Pure ES module (zero "herdr" or UI imports), and no model: the draft is read here, on this
 // computer, against the names of the places the person already uses.
 //
-// The answer is "move" (the draft starts with one place), "offer" (it names one in any other spot)
+// decidePlace() answers by rules alone. The answer is "move" (the draft starts with one place), "offer" (it names one in any other spot)
 // or "stay". When in doubt a form is left out: a missed move costs one click, a wrong move
 // costs a session in the wrong folder. Cues are English only, and a name is matched as whole
 // words, so writing without spaces between words moves nothing.
+//
+// extractPlaceCandidates() answers nothing: it lists the places the person's own words name, for a
+// model to judge. Pasted text, code, quotes and paths are no words of theirs.
 
 import { isCommonName, LEARN_LIMITS, nameKey } from "./learn-core.js";
 import {
@@ -14,6 +17,9 @@ import {
   CUE_ARTICLES,
   CUE_BEFORE_PAIRS,
   CUE_BEFORE_WORDS,
+  EXPLICIT_PROJECT_NOUNS,
+  EXPLICIT_STAY_PHRASES,
+  HERE_HANDS_OVER_BEFORE,
   LEAVE_IT_PHRASES,
   LIKE_AS_A_WISH_AFTER,
   NEVER_WORDS,
@@ -67,6 +73,7 @@ import {
  * @property {boolean} never one of the never-words
  * @property {boolean} owns the word ends in a possessive: "kestrel's"
  * @property {boolean} asks a question mark follows the word
+ * @property {number} from where the word starts in the draft
  * @property {number} to where the word ends in the draft
  */
 /**
@@ -75,6 +82,22 @@ import {
  * @property {number} start the first word
  * @property {number} end one past the last word
  * @property {KeyHit[]} hits
+ */
+
+/**
+ * A place the draft names, for a judge.
+ * @typedef {object} PlaceCandidate
+ * @property {Place} place
+ * @property {string} surface the name as the person typed it, without the possessive and the
+ *   punctuation around it. This, and nothing else about the place, may be sent to a judge.
+ * @property {boolean} isCurrent the target is in this place already
+ */
+/**
+ * @typedef {object} PlaceCandidates
+ * @property {PlaceCandidate[]} candidates in the order the draft names them
+ * @property {PlaceCandidate[]} nonCurrent those of them the target is not in: with none there is
+ *   nothing to ask
+ * @property {string} reason one of PLACE_REASONS, or OVERFLOW_REASON
  */
 
 /** Why the matcher answered as it did, as one word for the dialog and the tests. */
@@ -295,6 +318,7 @@ function toWords(tokens, most, ends = []) {
       never: !skip && (NEVER.has(key) || NOT_CONTRACTED.test(stem)),
       owns: !skip && POSSESSIVE.test(stem),
       asks: raw.slice(stem.length).includes("?"),
+      from: Math.max(0, (ends[at] ?? 0) - raw.length),
       to: ends[at] ?? 0,
     });
     gap = false;
@@ -724,4 +748,440 @@ export function decidePlace(draft, places, context = {}) {
   if (leave) return decision("stay", leave);
   if (namesAnother(draft, leading.to, at, index)) return decision("stay", R.tie);
   return leading.apart ? decision("move", form, place) : decision("offer", R.inSentence, place);
+}
+
+// ---- every place a draft names, for a judge ----
+
+/** More places are named than a judge is asked about. */
+export const OVERFLOW_REASON = "overflow";
+
+const PROJECT_NOUNS = keysOf(EXPLICIT_PROJECT_NOUNS);
+const HANDS_OVER = keysOf(HERE_HANDS_OVER_BEFORE);
+const STAY_PHRASES = EXPLICIT_STAY_PHRASES.map((phrase) => phrase.split(" ").map(nameKey));
+const FENCES = ["```", "~~~"];
+const LINE_BREAKS = /[\n\r\v\f\u2028\u2029]/;
+const LINE_BREAK_KEPT = /([\n\r\v\f\u2028\u2029])/;
+const PASTED_HEADING = /^\s*#{1,6}\s/;
+const BOLD_HEADING = /^\s*\*\*[^*\n]{1,80}\*\*:?\s*$/;
+const QUOTED_LINE = /^\s*>/;
+// Lines no person types: a line of a log, a command at a shell's prompt, indented code, a markdown
+// heading, and the frames of a stack trace that do not start a draft. The start of a line is enough
+// to tell, so no more of it is read.
+const PASTED_LINES = [
+  ...STACK_TRACE_LINES,
+  PASTED_HEADING,
+  /^\s*(?:ERROR|WARN|INFO|FATAL|DEBUG|\[\d{4}-|\d{4}-\d{2}-\d{2}[T ])/,
+  /^\s*[[(]?(?:ERROR|WARN|WARNING|INFO|FATAL|DEBUG|TRACE)[\]):]\s?/i,
+  /^\s*\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:\s|$)/,
+  /^\s*(?:npm (?:ERR!|error\b)|(?:pnpm )?ERR_)/i,
+  /^\s*[$%]\s+[a-zA-Z.~/]/,
+  /^(?:\t| {4})[ \t]*\S/,
+  /^\s*at\s+(?:async\s+|new\s+)?[^\s(]+\s*\((?:index \d+|[^()]*:\d+)\)/,
+  /^\s*Caused by:\s/,
+];
+const PASTED_LINE_CHARS = 512;
+
+/**
+ * The text with its pasted lines blanked out. Every character keeps its place. A heading after a
+ * line ending in a colon, a markdown one or a line all in bold, starts a pasted issue or document,
+ * so everything from that heading on is blanked out too. A quotation in `>` lines goes on to the
+ * next empty line, as markdown reads it, whether or not each of its lines has the mark.
+ * @param {string} text
+ */
+function withoutPastedLines(text) {
+  const parts = text.split(LINE_BREAK_KEPT);
+  let afterColonLine = false;
+  let pastedRest = false;
+  let inQuote = false;
+  return parts
+    .map((line, at) => {
+      if (line.length === 1 && LINE_BREAKS.test(line)) return line;
+      // Between the two characters that end a line on Windows there is no line.
+      if (!line && parts[at - 1] === "\r" && parts[at + 1] === "\n") return line;
+      const start = line.slice(0, PASTED_LINE_CHARS);
+      if (pastedRest) return " ".repeat(line.length);
+      if (afterColonLine && (PASTED_HEADING.test(start) || BOLD_HEADING.test(start))) {
+        pastedRest = true;
+        return " ".repeat(line.length);
+      }
+      if (line.trim()) afterColonLine = /:\s*$/.test(line);
+      if (!line.trim()) inQuote = false;
+      else if (QUOTED_LINE.test(start)) inQuote = true;
+      if (inQuote) return " ".repeat(line.length);
+      return line.length > 1 && PASTED_LINES.some((shape) => shape.test(start)) ? " ".repeat(line.length) : line;
+    })
+    .join("");
+}
+
+// Each mark that opens a quotation, with the marks that close it. The marks that may also be an
+// apostrophe are not here: singleQuoteEnd() reads those.
+const QUOTE_ENDS = new Map([
+  ['"', '"'],
+  ["\u201c", "\u201d"],
+  ["\u201d", "\u201d"],
+  ["\u201e", "\u201c\u201d"],
+  ["\u201f", "\u201d"],
+  ["\u00ab", "\u00bb"],
+  ["\u2039", "\u203a"],
+  ["\u300c", "\u300d"],
+  ["\u300e", "\u300f"],
+]);
+const MARKS = /["'`\u2018-\u201f\u00ab\u2039\u300c\u300e]/g;
+const APOSTROPHES = /['\u2018\u2019]/g;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+const DIGIT = /[0-9]/;
+
+/**
+ * @param {string} text
+ * @param {number} at
+ * @returns {boolean} true when a letter or a digit stands there
+ */
+const isWordChar = (text, at) => at >= 0 && at < text.length && LETTER_OR_DIGIT.test(text[at]);
+
+/**
+ * @param {string} text
+ * @param {number} at
+ * @returns {boolean} true when a blank, or nothing, stands there
+ */
+const isBlank = (text, at) => at < 0 || at >= text.length || isSpace(text.charCodeAt(at));
+
+/**
+ * Where a quotation in single marks ends. The same mark is an apostrophe: inside a word ("don't",
+ * "kestrel's"), before one ("'90s") and after one ("the users' page"). So the last mark on the line
+ * that can close it does, up to the next one that opens a quotation.
+ * @param {string} text
+ * @param {number} from the mark that opens it
+ * @returns {number} the mark that closes it, or -1 when there is none and it is an apostrophe
+ */
+function singleQuoteEnd(text, from) {
+  let end = -1;
+  APOSTROPHES.lastIndex = from + 1;
+  for (let mark = APOSTROPHES.exec(text); mark; mark = APOSTROPHES.exec(text)) {
+    const at = mark.index;
+    if (end >= 0 && LINE_BREAKS.test(text.slice(end, at))) break;
+    if (!isBlank(text, at - 1) && !isWordChar(text, at + 1)) end = at;
+    else if (!isWordChar(text, at - 1) && isWordChar(text, at + 1)) break;
+  }
+  return end;
+}
+
+/**
+ * @param {string} text
+ * @param {number} from
+ * @param {string} ends the marks any of which closes the quotation
+ * @returns {number} the first of them from there on, or -1
+ */
+function firstOf(text, from, ends) {
+  const found = [...ends].map((mark) => text.indexOf(mark, from)).filter((at) => at >= 0);
+  return found.length > 0 ? Math.min(...found) : -1;
+}
+
+/**
+ * Where a code span ends: at a run of as many backticks as opened it.
+ * @param {string} text
+ * @param {number} from the first character after the opening run
+ * @param {number} width how many backticks opened it
+ * @returns {number} the first backtick of the closing run, or -1
+ */
+function codeSpanEnd(text, from, width) {
+  let at = text.indexOf("`", from);
+  while (at >= 0) {
+    let end = at;
+    while (text[end] === "`") end += 1;
+    if (end - at === width) return at;
+    at = text.indexOf("`", end);
+  }
+  return -1;
+}
+
+/**
+ * The stretches of a text the person wrote themselves: outside quotation marks and code spans. A
+ * quotation or a span that opens and never closes takes the rest of the text with it, as an open
+ * code fence does. The other reading would let the end of a paste speak for the person.
+ * @param {string} text
+ * @returns {{ from: number, to: number }[]}
+ */
+function ownStretches(text) {
+  /** @type {{ from: number, to: number }[]} */
+  const stretches = [];
+  let from = 0;
+  MARKS.lastIndex = 0;
+  for (let found = MARKS.exec(text); found; found = MARKS.exec(text)) {
+    const at = found.index;
+    const [mark] = found;
+    let inside = at + 1;
+    let end = -1;
+    let next = at + 1;
+    if (mark === "`") {
+      while (text[inside] === "`") inside += 1;
+      // "don`t": typed for an apostrophe.
+      if (inside === at + 1 && isWordChar(text, at - 1) && isWordChar(text, inside)) continue;
+      end = codeSpanEnd(text, inside, inside - at);
+      next = end + (inside - at);
+    } else if (QUOTE_ENDS.has(mark)) {
+      // The inches of a 27" screen, and a closing mark whose opening one is gone.
+      if (mark === '"' && DIGIT.test(text[at - 1] ?? "")) continue;
+      if (mark === "\u201d" && !isBlank(text, at - 1) && !OPEN_BRACKETS.has(text.charCodeAt(at - 1))) continue;
+      end = firstOf(text, inside, QUOTE_ENDS.get(mark));
+      next = end + 1;
+    } else {
+      if (isWordChar(text, at - 1) || isBlank(text, inside)) continue;
+      end = singleQuoteEnd(text, at);
+      if (end < 0) continue;
+      next = end + 1;
+    }
+    stretches.push({ from, to: at });
+    if (end < 0) return stretches;
+    from = next;
+    MARKS.lastIndex = next;
+  }
+  stretches.push({ from, to: text.length });
+  return stretches;
+}
+
+const FILE_ENDINGS = new Set(
+  (
+    "js ts mjs cjs jsx tsx vue svelte astro py ipynb rs go rb java kt kts swift m mm c cc cpp cxx h hpp cs fs php pl " +
+    "lua r jl ex exs erl hs ml scala clj dart zig sh bash zsh fish ps1 bat cmd css scss sass less html htm xml svg " +
+    "json jsonl json5 jsonc yaml yml toml ini cfg conf env lock lockb properties plist md mdx rst txt log csv tsv sql " +
+    "db sqlite graphql gql proto tf tfvars gradle patch diff bak tmp map wasm png jpg jpeg gif webp avif ico bmp tiff " +
+    "heic pdf doc docx xls xlsx ppt pptx key pages numbers psd ai fig sketch zip tar gz tgz bz2 xz 7z rar dmg pkg exe " +
+    "dll so dylib jar mp3 mp4 m4a wav mov avi mkv webm ttf otf woff woff2"
+  ).split(" "),
+);
+const LINE_IN_FILE = /(?::\d{1,7}){1,2}$/;
+const LEADING_OPENERS = /^[([{<*_]+/;
+// Longer than a folder's name can be: an unbroken run of something pasted.
+const LONGEST_NAME = 255;
+const ROOTED_PATH = /^(?:~|\.{1,2}|[A-Za-z]:)?[/\\][^/\\]/;
+// How many words after the start of a path may still belong to it.
+const PATH_REACH = 8;
+/** Stands for a link, a path, a file or an address: toWords() never makes it part of a name. */
+const ADDRESS_TOKEN = "/";
+
+/** @param {string} raw one word as typed */
+const bareWord = (raw) => raw.replace(LEADING_OPENERS, "").replace(TRAILING_CLOSERS, "");
+
+/**
+ * @param {string} raw one word as typed
+ * @returns {boolean} true for a file's name, a line number after it or not: "schema.sql:12"
+ */
+function isFileName(raw) {
+  const bare = bareWord(raw).replace(POSSESSIVE, "").replace(LINE_IN_FILE, "");
+  const dot = bare.lastIndexOf(".");
+  return dot > 0 && FILE_ENDINGS.has(bare.slice(dot + 1).toLowerCase());
+}
+
+/**
+ * Which words of a line are links, paths, files or addresses. A path may have blanks in it: from a
+ * word that starts one ("~/Downloads/old") up to a later word that goes on with it or ends it
+ * ("repo/schema.sql"), every word is part of the path, unless punctuation ends it first.
+ * @param {string[]} raws the words of one line, as typed
+ * @returns {boolean[]}
+ */
+function addressesIn(raws) {
+  const found = raws.map((raw) => raw.length > LONGEST_NAME || isAddress(raw) || isFileName(raw));
+  let path = -1;
+  for (const [at, raw] of raws.entries()) {
+    if (raw.length > LONGEST_NAME) path = -1;
+    else if (ROOTED_PATH.test(bareWord(raw))) path = at;
+    else if (raw.includes("://") || EMAIL.test(raw)) path = -1;
+    else if (path >= 0 && at - path <= PATH_REACH && found[at]) {
+      found.fill(true, path, at);
+      path = at;
+    }
+    if (path >= 0 && (at - path >= PATH_REACH || ENDS_A_CLAUSE.test(raw) || (path === at && isFileName(raw))))
+      path = -1;
+  }
+  return found;
+}
+
+// Marks that part two words with no blank between them, dashes and dots that stand for a pause
+// among them.
+const PARTS_WORDS = /[^,;|\u2013\u2014\u2026\u3001\u3002\uff0c]+|[,;|\u2013\u2014\u2026\u3001\u3002\uff0c]+/g;
+const BLANKS = /\s+/;
+const PARTING_MARK = /^[,;|\u2013\u2014\u2026\u3001\u3002\uff0c]/;
+
+/**
+ * The words the person wrote themselves, in order, with where each ends in the text.
+ * @param {string} text
+ * @param {number} most how many words as typed are read, bullets and dashes among them
+ * @returns {{ tokens: string[], ends: number[] }} as toWords() takes them, an empty token for a gap
+ */
+function ownTokens(text, most) {
+  /** @type {string[]} */
+  const tokens = [];
+  /** @type {number[]} */
+  const ends = [];
+  /**
+   * @param {string} token
+   * @param {number} end
+   */
+  const push = (token, end) => {
+    tokens.push(token);
+    ends.push(end);
+  };
+  let left = most;
+  for (const { from, to } of ownStretches(text)) {
+    const stretch = text.slice(from, to);
+    if (!stretch.trim()) continue;
+    let at = from;
+    for (const line of stretch.split(LINE_BREAKS)) {
+      // Most lines of a long run of blank ones cost nothing: a gap stands after the last word already.
+      if (line.trim()) {
+        const raws = line.split(BLANKS, left + PATH_REACH);
+        const addresses = addressesIn(raws);
+        let start = at;
+        for (const [k, raw] of raws.entries()) {
+          if (!raw) continue;
+          start = text.indexOf(raw, start);
+          if (addresses[k]) push(ADDRESS_TOKEN, start + raw.length);
+          else {
+            for (const part of raw.matchAll(PARTS_WORDS)) {
+              push(PARTING_MARK.test(part[0]) ? GAP_TOKEN : part[0], start + part.index + part[0].length);
+            }
+          }
+          start += raw.length;
+          left -= 1;
+          if (left <= 0) return { tokens, ends };
+        }
+        push(GAP_TOKEN, start);
+      }
+      at += line.length + 1;
+    }
+  }
+  return { tokens, ends };
+}
+
+/**
+ * Whether the opening says the work stays where it is. As in decidePlace(), but a sentence that
+ * starts with "here is" or "here are" hands something over and says nothing about where.
+ * @param {string} text
+ */
+function openingSaysStay(text) {
+  const { tokens, ends } = readTokens(text);
+  const words = toWords(tokens, LEARN_LIMITS.openingWords + 1, ends);
+  return words.slice(0, LEARN_LIMITS.openingWords).some((word, at) => {
+    if (!staysAt(words, at)) return false;
+    const next = words[at + 1];
+    const handsOver = STAY.has(word.key) && next && !next.gap && HANDS_OVER.has(next.key);
+    return !(handsOver && (at === 0 || word.gap));
+  });
+}
+
+/**
+ * @param {Word[]} words
+ * @returns {boolean} true when one of the stay phrases stands anywhere in them
+ */
+function saysStayPhrase(words) {
+  return words.some((_, at) =>
+    STAY_PHRASES.some((phrase) =>
+      phrase.every((key, k) => words[at + k]?.key === key && (k === 0 || !words[at + k].gap)),
+    ),
+  );
+}
+
+const FIRST_TO_LAST_LETTER = /[\p{L}\p{N}](?:.*[\p{L}\p{N}\p{M}])?/su;
+
+/**
+ * What the person typed for a name: from its first letter or digit to its last, without a
+ * possessive.
+ * @param {string} text
+ * @param {Word} first
+ * @param {Word} last
+ * @returns {string}
+ */
+function surfaceOf(text, first, last) {
+  const [typed] = FIRST_TO_LAST_LETTER.exec(text.slice(first.from, last.to)) ?? [""];
+  return last.owns ? typed.slice(0, -2) : typed;
+}
+
+/**
+ * The start of a draft that is read, without the word the cut went through: half a word could
+ * read as another one.
+ * @param {string} draft
+ */
+function readPart(draft) {
+  let end = Math.min(draft.length, LEARN_LIMITS.placeScanChars);
+  if (!isBlank(draft, end)) while (end > 0 && !isBlank(draft, end - 1)) end -= 1;
+  return draft.slice(0, end);
+}
+
+/**
+ * Lists the places a draft names, for a judge to say which of them, if any, it asks to work in.
+ *
+ * Only what the person wrote themselves is read, and at most 150 words of the first 4,096
+ * characters. The draft is cut to that length before anything else is done with it. Left out are
+ * everything from the first code fence on, code spans, quotations, quoted lines, log lines, shell
+ * commands, indented code, headings and stack traces, and links, paths, files and addresses.
+ *
+ * There is nothing to ask when the target may not move, when the draft says to stay, when one name
+ * stands for two places, or when more than five places are named. A place with a common name counts
+ * only when the draft talks of a repo, a project or the like beside it; a nickname always counts.
+ *
+ * @param {unknown} draft what the person has typed
+ * @param {unknown} places the places Auto may use, or indexPlaces() of them
+ * @param {PlaceContext} [context]
+ * @returns {PlaceCandidates}
+ */
+export function extractPlaceCandidates(draft, places, context = {}) {
+  const R = PLACE_REASONS;
+  /**
+   * @param {string} reason
+   * @returns {PlaceCandidates}
+   */
+  const none = (reason) => ({ candidates: [], nonCurrent: [], reason });
+  const { current = null, pairedMachine = false, handPicked = false } = context ?? {};
+  if (pairedMachine === true) return none(R.pairedMachine);
+  if (handPicked === true) return none(R.handPicked);
+  if (typeof draft !== "string" || !draft) return none(R.empty);
+  const index = indexFor(places);
+  if (!index.byKey.size) return none(R.noPlace);
+
+  let text = readPart(draft);
+  if (startsWithStackTrace(text.trimStart())) return none(R.noPlace);
+  for (const fence of FENCES) if (text.includes(fence)) text = text.slice(0, text.indexOf(fence));
+  text = withoutPastedLines(text);
+  if (!text.trim()) return none(R.empty);
+  if (openingSaysStay(text)) return none(R.stayWord);
+
+  // A name's worth of words more than count, so that a name the limit cuts is not read as another.
+  const most = LEARN_LIMITS.paragraphWords;
+  const { tokens, ends } = ownTokens(text, most + LEARN_LIMITS.mentionWords);
+  const words = toWords(tokens, most + LEARN_LIMITS.mentionWords, ends);
+  const counted = words.slice(0, most);
+  if (saysStayPhrase(counted)) return none(R.stayWord);
+
+  const nouns = [...counted.keys()].filter((at) => PROJECT_NOUNS.has(counted[at].key));
+  /** @type {Map<number, PlaceCandidate>} */
+  const named = new Map();
+  let tooCommon = false;
+  for (const mention of findMentions(words, index)) {
+    if (mention.end > most) continue;
+    const [{ at }] = mention.hits;
+    const ownKey = nameKey(index.places[at].name);
+    // The name itself is no such word, wherever else in the draft it stands, and neither is one the
+    // name only completes: "the project settings" are the settings of a project.
+    const completes = words[mention.start].gap ? -1 : mention.start - 1;
+    const besideNoun = nouns.some(
+      (k) => (k < mention.start || k >= mention.end) && k !== completes && counted[k].key !== ownKey,
+    );
+    if (!besideNoun && mention.hits.every((hit) => hit.common && !hit.nickname)) {
+      tooCommon = true;
+      continue;
+    }
+    if (mention.hits.length > 1) return none(R.tie);
+    if (named.has(at)) continue;
+    const place = index.places[at];
+    named.set(at, {
+      place,
+      surface: surfaceOf(text, words[mention.start], words[mention.end - 1]),
+      isCurrent: place.path === current,
+    });
+  }
+  if (named.size > LEARN_LIMITS.placeJudgeMaxCandidates) return none(OVERFLOW_REASON);
+  if (named.size === 0) return none(tooCommon ? R.commonWord : R.noPlace);
+  const candidates = [...named.values()];
+  const nonCurrent = candidates.filter((candidate) => !candidate.isCurrent);
+  return { candidates, nonCurrent, reason: nonCurrent.length > 0 ? R.mentioned : R.alreadyThere };
 }

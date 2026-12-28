@@ -53,6 +53,7 @@ test("the dialog shows the notice while the text is too long, and the agent stil
     assert.ok(dialog.find("zs-long-text-note"), "no notice under a very long text");
     assert.ok(dialog.screenText().includes("The rest is sent nowhere but to the agent you start."));
 
+    await dialog.click("zs-customize-toggle");
     await dialog.click("zs-pipe-raw");
     await dialog.pressEnter();
     await dialog.advance(60000);

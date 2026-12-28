@@ -1,8 +1,10 @@
-// Tri-role ZeroShot Herdr mod (pure QuickJS, zero Node, zero layout edits):
+// Four-role ZeroShot Herdr mod (pure QuickJS, zero Node, zero layout edits):
 //   default ("modal") — Overlay-only 760x540 dialog opened via shortcut or Command Palette (place: "none").
 //   "runner"          — Pure-Herdr 320x46 floating corner pill (kind: "window", frame: "none") that runs
 //                       Flagship Translation -> Final Jev/Local Route in the background while you keep working,
 //                       with a 1-click "Raw" bypass and automatic draft protection.
+//   "undo"            — 360x48 corner pill shown for 8 seconds after every launch: closes the session it
+//                       opened and brings the text back. What the launch taught is saved once it goes.
 //   "trigger"         — Optional sidebar button for users who prefer a pinned launcher.
 //
 // ZeroShot v2 architecture:
@@ -72,6 +74,7 @@ import {
   DEFAULT_CONFIG,
   forgetLearned,
   loadConfig,
+  loadConfigWithState,
   loadDraft,
   loadLearned,
   markForgotten,
@@ -98,25 +101,35 @@ import {
   probeAgentsAndModels,
   readCachedDiscovery,
   resolveAllCapabilitySlots,
+  resolveTranslatorSpec,
   slotChoices,
 } from "./discovery.js";
 import { readRoutingHistory } from "./history.js";
-import { decideRouteFromJev, detectJevKey, formatRouteDiagnostics, queryJevRouting, testJevConnection } from "./jev.js";
-import { freezeLearned } from "./jev-core.js";
 import {
+  decideRouteFromJev,
+  detectJevKey,
+  formatRouteDiagnostics,
+  queryJevPlaceDestination,
+  queryJevRouting,
+  testJevConnection,
+} from "./jev.js";
+import { buildJevPlacePayload, freezeLearned } from "./jev-core.js";
+import {
+  addFolderPlace,
   addNickname,
   ageLearned,
   allowPlaceAgain,
-  checkConsent,
+  checkLearnedHome,
+  consentStamp,
   dayStamp,
   emptyLearned,
-  forgetHabits,
-  forgetPlaces,
   jobKind,
   LEARN_LIMITS,
   learnPlaceFromLaunch,
   learnPlaceFromTick,
+  mergeLiveOpenSpaces,
   neverUsePlace,
+  placeLabel,
   recordLaunchPicks,
   removeHabit,
   removeNickname,
@@ -124,11 +137,19 @@ import {
   usablePlaces,
 } from "./learn-core.js";
 import { confirmPlace, plainFileState, removePlainFile, resolveRealPaths } from "./learn-shell.js";
-import { decidePlace, indexPlaces } from "./place-core.js";
+import { decidePlace, extractPlaceCandidates, indexPlaces } from "./place-core.js";
 import { sanitizeForNetwork } from "./rewrite-core.js";
 import { shouldTranslatePrompt } from "./rewrite-pipeline.js";
 import { extractLocalSignals, readTypedSettings, routeLocally } from "./router-local.js";
-import { permissionSwitchText, REWRITE_CHOICE_LABEL, rewriteChoices, rewriteChoiceText } from "./settings-core.js";
+import {
+  COMPOSE_MODE_IDS,
+  permissionSwitchText,
+  REWRITE_CHOICE_LABEL,
+  rewriteChoices,
+  rewriteChoiceText,
+  SETTINGS_MODE_LABELS,
+  settingsModeNote,
+} from "./settings-core.js";
 import {
   autoTargetText,
   CLOUD_ROUTING_NOTICE,
@@ -136,8 +157,10 @@ import {
   cloudRoutingLapsed,
   cloudRoutingOn,
   cloudRoutingPatch,
+  countActiveOverrides,
   countOf,
   decideLaunch,
+  footerPlaceHint,
   forgetFailure,
   forgetQuestion,
   forgottenText,
@@ -146,8 +169,8 @@ import {
   habitRows,
   hasLaunchableText,
   LEARN_CARD,
+  LEARN_PASSIVE_NOTICE,
   LEARN_ROWS,
-  LEARN_STRIP,
   launchButtonText,
   launchStillCurrent,
   learnCardNotes,
@@ -155,18 +178,19 @@ import {
   learnFooterLine,
   learnFooterTip,
   learnSaveFailure,
-  learnSwitchQuestion,
   longTextNotice,
+  matchLaunchedTab,
   neverRows,
   nicknameHelp,
-  offersLearning,
   PLACE_CHECK_TEXT,
-  parentLabel,
   placeCheckFailure,
   placeRow,
+  planUndoClose,
+  shortenMiddle,
   startChoices,
   targetAtEnter,
   targetForPlace,
+  UNDO_TOOLTIP,
 } from "./submit-core.js";
 import { isFresh, settledWithin } from "./time-core.js";
 import { executeDispatch } from "./triage.js";
@@ -181,7 +205,87 @@ const DRAFT_CLEAR_WAIT_MS = 1500;
 // How long it waits, at the same time, for what the launch taught to be saved.
 const LEARN_SAVE_WAIT_MS = 2000;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|svg|bmp|tiff?)$/i;
-let runnerSlotSeq = 0;
+// The Customize tray: two rows of controls at a fixed height.
+const TRAY_HEIGHT = 96;
+// How many answers about the places a draft names are kept while the dialog is open.
+const PLACE_ANSWERS_KEPT = 32;
+/** Why a change made in the Learning card was not saved, for the reasons that lie in whose file it is. */
+const CARD_REFUSALS = new Map([
+  ["no-home", "Your home folder could not be checked, so nothing was saved. Try again."],
+  ["other-home", "What was learned belongs to another account, so it was left alone."],
+]);
+const LEARN_DAMAGED_NOTE = `Your settings file could not be read, so learning is off and nothing is written over that file. Repair or remove ${CONFIG_FILENAME}, then open ${DISPLAY_NAME} again.`;
+
+// ---- The corner every small window opens in ----
+//
+// Undo pills and rewrite pills stand below each other, each in a slot of its own while it is open.
+const CORNER_SLOTS = 8;
+const CORNER_SLOT_PX = 56;
+/** @type {Set<number>} */
+const occupiedCornerSlots = new Set();
+
+/** @returns {number | null} the lowest free slot, or null when all of them are taken */
+function claimCornerSlot() {
+  for (let slot = 0; slot < CORNER_SLOTS; slot++) {
+    if (occupiedCornerSlots.has(slot)) continue;
+    occupiedCornerSlots.add(slot);
+    return slot;
+  }
+  return null;
+}
+
+/** @param {number | null} slot null is nobody's, and frees nothing */
+function releaseCornerSlot(slot) {
+  if (slot !== null) occupiedCornerSlots.delete(slot);
+}
+
+/**
+ * Where a window in that slot opens. With every slot taken it goes over the first one.
+ * @param {number | null} slot
+ */
+const cornerPosition = (slot) => ({ x: 24, y: 24 + (slot ?? 0) * CORNER_SLOT_PX });
+
+// ---- Launches that can still be undone ----
+//
+// Herdr runs this module once for all of its windows, so the dialog, the corner runners and the
+// Undo pills share what follows. None of it goes to Herdr's state file.
+const UNDO_WIN_KEY = `${MOD_SLUG}-undo`;
+const UNDO_CLAIMS_KEPT = 200;
+const UNDO_TICK_MS = 200;
+// A pointer left lying on the pill holds it open for this long at most.
+const UNDO_HOVER_MAX_MS = 30000;
+// The window that launched saves its History line and clears its draft first; past this, Undo goes on.
+const UNDO_CLEAR_WAIT_MS = 5000;
+/** The tabs an Undo pill took for its own: no other one may close them. @type {Set<string>} */
+const claimedUndoTabIds = new Set();
+// Undo closed their sessions, so these may be the only copies of those prompts.
+const UNDO_RESTORES_KEPT = 5;
+/** Undone drafts nobody took back yet, the newest first: for the next dialogs. @type {UndoRestore[]} */
+const pendingUndoRestores = [];
+/** Launches whose pill still looks for its tab. @type {Set<UndoPoll>} */
+const pollingUndoLaunches = new Set();
+/** The dialog that is open: asking Herdr to open it again would close it. @type {any} */
+let activeModalView = null;
+/** By launch: settles once the window that launched is done with the draft. @type {Map<string, Promise<void>>} */
+const draftClearPromises = new Map();
+
+/** @param {UndoRestore} restore */
+function pushUndoRestore(restore) {
+  if (!restore.draft.trim() && restore.attachments.length === 0) return;
+  pendingUndoRestores.unshift(restore);
+  pendingUndoRestores.length = Math.min(pendingUndoRestores.length, UNDO_RESTORES_KEPT);
+}
+
+/**
+ * Takes one of them: the one whose text is in the box already, so that it is not offered beside
+ * itself, or else the newest.
+ * @param {string} [inBox]
+ * @returns {UndoRestore | null}
+ */
+function shiftUndoRestore(inBox = "") {
+  const same = pendingUndoRestores.findIndex((one) => inBox.trim() && one.draft.trim() === inBox.trim());
+  return pendingUndoRestores.splice(Math.max(same, 0), 1)[0] ?? null;
+}
 
 const stop = (_e, cx) => cx.stop_propagation();
 const later = (cx, fn) =>
@@ -273,6 +377,47 @@ function defaultSpaceTarget() {
 /** @typedef {import("./learn-core.js").LearnedStore} LearnedStore */
 /** @type {import("./config-core.js").LearningState} */
 const LEARNING_OFF = Object.freeze({ places: false, habits: false, start: null, why: "off" });
+/** @type {import("./place-core.js").PlaceCandidates} */
+const NO_CANDIDATES = Object.freeze({ candidates: [], nonCurrent: [], reason: "no-place" });
+
+/**
+ * What Undo puts back into the dialog.
+ * @typedef {object} UndoRestore
+ * @property {string} draft
+ * @property {import("./config-core.js").Attachment[]} attachments
+ * @property {any} target where the dialog stood before Auto moved it
+ * @property {{ harness: string, model: string, effort: string, launchMode: string, focusOnLaunch: boolean }} picks
+ * @property {boolean} [sessionKept] true when Undo kept the session open instead of closing it
+ */
+/**
+ * What an Undo pill is handed when it opens.
+ * @typedef {object} UndoData
+ * @property {string} jobId
+ * @property {UndoRestore} restore
+ * @property {string[] | null} beforeSpaces the ids of the spaces open just before; null when
+ *   Herdr could not say
+ * @property {string[] | null} beforeTabs
+ * @property {string | null} targetSpaceId
+ * @property {boolean} createNewSpace
+ * @property {string} tabTitle
+ * @property {string | null} previousSpaceId what the person was looking at just before
+ * @property {string | null} previousTabId
+ * @property {boolean} wasBackground
+ * @property {string} launchedWhere
+ * @property {string} summary the agent and effort
+ * @property {any} learningJob
+ * @property {any} learningResult
+ * @property {string | null} spaceRoot
+ */
+/**
+ * A launch whose Undo pill looks for its tab, by what it looks for.
+ * @typedef {object} UndoPoll
+ * @property {string} jobId
+ * @property {string | null} targetSpaceId
+ * @property {boolean} createNewSpace
+ * @property {string} tabTitle
+ * @property {boolean} mixedUp another launch looks for the same: neither gets Undo
+ */
 
 /**
  * The names of the tabs open in a space: a new tab gets a name that is not among them.
@@ -297,6 +442,16 @@ function localFolders(start) {
 }
 
 /**
+ * The folder of the space a launch goes into. Read at the launch: later the space may be gone.
+ * @param {any} job
+ * @returns {string | null}
+ */
+function launchRoot(job) {
+  if (job.createNewSpace || !job.spaceId) return job.folder ?? null;
+  return spaces().find(/** @param {any} s */ (s) => s.id === job.spaceId)?.folder ?? null;
+}
+
+/**
  * Saves what a launch taught, once it went ahead: the folder as a place, the hand picks towards
  * habits. The job says what was switched on at Enter; the settings are read again before the
  * write. Never throws and never holds the launch: it runs after it, and only the wait for the
@@ -304,14 +459,13 @@ function localFolders(start) {
  * @param {any} job
  * @param {any} result what the launch step returned
  * @param {any} cx Herdr's context
+ * @param {string | null} [root] the folder of the space it launched into, as launchRoot() says
  */
-function saveLearning(job, result, cx) {
+function saveLearning(job, result, cx, root = launchRoot(job)) {
   if (!result?.launch || typeof job.startedAt !== "number") return Promise.resolve();
   /** @param {number} ms */
   const sleep = (ms) => cx.sleep(ms);
   const work = async () => {
-    const space = job.createNewSpace ? null : spaces().find(/** @param {any} s */ (s) => s.id === job.spaceId);
-    const root = job.createNewSpace || !job.spaceId ? job.folder : space?.folder;
     const real = await resolveRealPaths([job.folder, root], sleep);
     if (!real) return { ok: false, reason: "failed", error: "its folder could not be checked" };
     const today = dayStamp(Date.now()) ?? "";
@@ -369,6 +523,178 @@ function saveLearning(job, result, cx) {
   return settledWithin(told, LEARN_SAVE_WAIT_MS, sleep);
 }
 
+/**
+ * What Undo of this launch puts back. A launch that came through the sidebar worker carries only
+ * the fields that may stand in Herdr's state file, so its own settings are the ones put back.
+ * @param {any} job
+ * @returns {UndoRestore}
+ */
+function restoreFor(job) {
+  if (job.undo) return job.undo;
+  const { spaceId, spaceName, machine, folder, createNewSpace } = job;
+  return {
+    draft: String(job.rawPrompt ?? ""),
+    attachments: (Array.isArray(job.attachments) ? job.attachments : []).map(asAttachment),
+    target: { spaceId, spaceName, machine, folder, createNewSpace },
+    picks: {
+      harness: job.overrideHarness ?? "auto",
+      model: job.overrideModel ?? "auto",
+      effort: job.overrideEffort ?? "auto",
+      launchMode: job.launchMode ?? "translate",
+      focusOnLaunch: job.focusOnLaunch !== false,
+    },
+  };
+}
+
+/** @param {string} path */
+function asAttachment(path) {
+  const name = path.split(/[\\/]/).pop() || path;
+  return { path, name, isImage: IMAGE_EXT_RE.test(name) };
+}
+
+/**
+ * Opens the corner pill with Undo for a launch that just went ahead.
+ * @param {any} launched what the launch step says of it
+ * @param {{ space?: string, tab?: string } | null} before what the person was looking at
+ * @returns {boolean} false when no window could be opened: nothing is there to undo it then, and
+ *   nobody else will save what it taught
+ */
+function openUndoPill({ finalJob, tabTitle, launch, plan, beforeSpaces, beforeTabs }, before) {
+  const { undo: _undo, placeCandidates: _candidates, placeKnown: _known, ...learningJob } = finalJob;
+  const where = finalJob.machine
+    ? `@${finalJob.machine}`
+    : cleanLabel(finalJob.newSpaceName || finalJob.spaceName) || "a new space";
+  const effort = EFFORT_LEVELS.find((level) => level.id === launch.effort)?.short;
+  /** @type {UndoData} */
+  const undoData = {
+    jobId: finalJob.id,
+    restore: restoreFor(finalJob),
+    beforeSpaces: beforeSpaces ? [...beforeSpaces] : null,
+    beforeTabs: beforeTabs ? [...beforeTabs] : null,
+    targetSpaceId: finalJob.spaceId ?? null,
+    createNewSpace: Boolean(finalJob.createNewSpace || !finalJob.spaceId),
+    tabTitle,
+    previousSpaceId: before?.space ?? null,
+    previousTabId: before?.tab ?? null,
+    wasBackground: finalJob.focusOnLaunch === false,
+    launchedWhere: where,
+    summary: [harnessById(launch.harness, finalJob.availableHarnesses).short, effort].filter(Boolean).join(" "),
+    learningJob,
+    // Without the command line: it holds the whole prompt, and nothing is learned from that.
+    learningResult: {
+      launch: { harness: launch.harness, model: { id: launch.model?.id }, effort: launch.effort },
+      plan: { pickSources: plan?.pickSources },
+    },
+    spaceRoot: launchRoot(finalJob),
+  };
+  const cornerSlot = claimCornerSlot();
+  try {
+    openOverlay({
+      mod: MOD_SLUG,
+      props: { role: "undo", undoData, cornerSlot },
+      kind: "window",
+      frame: "none",
+      key: `${UNDO_WIN_KEY}.${finalJob.id}`,
+      width: 360,
+      height: 48,
+      at: cornerPosition(cornerSlot),
+    });
+    return true;
+  } catch {
+    releaseCornerSlot(cornerSlot);
+    return false;
+  }
+}
+
+/**
+ * Follows one launch from every window that can start one: opens its Undo pill the moment the tab
+ * is there, and leaves what it taught to that pill, which saves it only when nobody pressed Undo.
+ * @param {any} job
+ * @param {() => void} [onLaunched]
+ */
+function followLaunch(job, onLaunched = () => {}) {
+  /** @type {any} */
+  let before = null;
+  let pill = false;
+  let letGo = () => {};
+  return {
+    hooks: {
+      // The launch step asks this last thing before it opens the tab.
+      getSpaces: () => {
+        before = focused();
+        return spaces();
+      },
+      onLaunched: /** @param {any} launched */ (launched) => {
+        onLaunched();
+        const { id } = launched.finalJob;
+        draftClearPromises.set(
+          id,
+          new Promise((resolve) => {
+            letGo = () => {
+              draftClearPromises.delete(id);
+              resolve();
+            };
+          }),
+        );
+        pill = openUndoPill(launched, before);
+      },
+    },
+    /**
+     * @param {any} result what the launch step returned
+     * @param {any} cx Herdr's context
+     */
+    learn: (result, cx) => (pill ? Promise.resolve() : saveLearning(result?.finalJob ?? job, result, cx)),
+    /** The window that launched is done with the draft. */
+    finished: () => letGo(),
+  };
+}
+
+/**
+ * Gives an undone draft back: to the dialog when it is open, else to the next one, which is opened.
+ * A different draft that was not sent yet is never written over.
+ * @param {UndoRestore} restore
+ * @param {(ms: number) => Promise<unknown>} sleep
+ */
+async function bringBack(restore, sleep) {
+  if (activeModalView) {
+    activeModalView.handBack(restore);
+    return;
+  }
+  pushUndoRestore(restore);
+  const waiting = readDraftRecord(shared(DRAFT_SHARED_KEY), Date.now());
+  if (!waiting || waiting.text.trim() === restore.draft.trim()) {
+    const draft = { text: restore.draft, attachments: restore.attachments };
+    setShared(DRAFT_SHARED_KEY, draftRecord(draft, Date.now()));
+    await settledWithin(saveDraft(draft), DRAFT_CLEAR_WAIT_MS, sleep);
+  }
+  // Opened by hand meanwhile: that dialog took the draft, and opening it again would close it.
+  if (!activeModalView) run("mod.open", { name: MOD_SLUG });
+}
+
+/**
+ * The target for a place the rewrite step chose after Enter, from what the dialog knew at Enter.
+ * @param {LearnedPlace} place
+ * @param {{ already: string[], folders: [string, string][], home: string | null }} known
+ */
+function judgedTarget(place, known) {
+  const real = new Map(known.folders);
+  return targetForPlace(place, {
+    already: known.already,
+    spaces: spaces().map(/** @param {any} s */ (s) => ({ ...s, realFolder: real.get(s.folder) ?? s.folder })),
+    home: known.home,
+  });
+}
+
+/**
+ * @param {LearnedPlace} place
+ * @param {string} found what the check of its folder said
+ */
+const missingPlace = (place, found) =>
+  placeCheckFailure(
+    { path: place.path, label: placeLabel(place) || "the folder you named", parent: null, newSpace: false },
+    found,
+  );
+
 function wasSingleNewlineInsert(prev, next) {
   if (next.length !== prev.length + 1) return false;
   let i = 0;
@@ -415,7 +741,7 @@ function harnessMark(harnessId, size, t, availableHarnesses, muted = false) {
 /**
  * What is open and asked in the Learning card. Nothing of it is kept when Settings closes.
  * @typedef {object} CardState
- * @property {{ kind: "switch", which: "places" | "habits", on: boolean } | { kind: "forget" } | null} ask
+ * @property {{ kind: "forget" } | null} ask
  * @property {string | null} message how the last press ended, when that needs saying
  * @property {boolean} failed that message is about something that did not work
  * @property {boolean} busy a press is being carried out
@@ -424,8 +750,6 @@ function harnessMark(harnessId, size, t, availableHarnesses, muted = false) {
  * @property {number} nevers and for the folders never to use
  * @property {string | null} openPlace the path of the row that is open
  * @property {string | null} nicknameProblem
- * @property {{ name: string, folder: string }[] | null} spaces the checklist of open spaces
- * @property {Set<string>} ticked the folders ticked in it
  * @property {Set<string>} missing the places whose folder is gone
  */
 /** @returns {CardState} */
@@ -439,8 +763,6 @@ const freshCard = () => ({
   nevers: 0,
   openPlace: null,
   nicknameProblem: null,
-  spaces: null,
-  ticked: new Set(),
   missing: new Set(),
 });
 
@@ -503,32 +825,90 @@ function listRow(t, id, onClick) {
 }
 
 /**
- * The footer's second line.
+ * The footer's second line, where it can be clicked.
  * @param {any} t the theme
+ * @param {string} id
  * @param {string} line
  * @param {string} tip
  * @param {(cx: any) => void} onClick
  */
-function learnNote(t, line, tip, onClick) {
+function footerNote(t, id, line, tip, onClick) {
+  return (
+    div()
+      .id(id)
+      .w_full()
+      .min_w(0)
+      .truncate()
+      .text_size(11)
+      .text_color(t.accent)
+      .cursor_pointer()
+      .tab_index(0)
+      .hover(/** @param {any} s */ (s) => s.text_color(t.foreground))
+      .tooltip(tip)
+      .on_mouse_down("left", stop)
+      // Enter belongs to the note while it has the focus: the window would launch the draft instead.
+      .on_key_down(
+        /** @type {(event: any, cx: any) => void} */ (
+          (e, cx) => {
+            if (e.key !== "enter" && e.key !== "space") return;
+            cx.stop_propagation();
+            onClick(cx);
+          }
+        ),
+      )
+      .on_click(/** @type {(event: any, cx: any) => void} */ ((_e, cx) => onClick(cx)))
+      .child(line)
+  );
+}
+
+/**
+ * One line of small text above the text box, with something to press at its end.
+ * @param {any} t the theme
+ * @param {string} id
+ * @param {string} text
+ * @param {any} button
+ */
+function lineAboveEditor(t, id, text, button) {
+  return h_flex()
+    .id(id)
+    .h(16)
+    .flex_none()
+    .px(18)
+    .gap(8)
+    .items_center()
+    .text_size(11)
+    .text_color(t.dim)
+    .child(div().min_w(0).truncate().child(text))
+    .child(button);
+}
+
+/**
+ * @param {any} t the theme
+ * @param {string} id
+ * @param {string} label
+ * @param {(cx: any) => void} onClick
+ */
+function textLink(t, id, label, onClick) {
   return div()
-    .id("zs-learn-note")
-    .w_full()
-    .min_w(0)
-    .truncate()
+    .id(id)
+    .flex_none()
     .text_size(11)
     .text_color(t.accent)
     .cursor_pointer()
     .hover(/** @param {any} s */ (s) => s.text_color(t.foreground))
-    .tooltip(tip)
     .on_mouse_down("left", stop)
     .on_click(/** @type {(event: any, cx: any) => void} */ ((_e, cx) => onClick(cx)))
-    .child(line);
+    .child(label);
 }
 
 export default class RouterModalView extends View {
   init(_props, cx) {
     this.role = props()?.role ?? "modal";
     this.isCheck = checking();
+    /** The corner slot this window stands in, until it goes. @type {number | null} */
+    this.cornerSlot = props()?.cornerSlot ?? null;
+    /** @type {UndoPoll | null} */
+    this.undoPoll = null;
 
     // ---- Role 1: Floating Pure-Herdr Corner Runner Window (320x46, frame: "none") ----
     if (this.role === "runner") {
@@ -539,12 +919,19 @@ export default class RouterModalView extends View {
       // Job travels strictly in-memory via openOverlay props (never persisted to shared.json).
       this.job = this.isCheck ? null : (props()?.job ?? null);
       this.stageText = "Translating brief…";
+      this.movePreview = null;
 
       if (!this.isCheck && this.job) {
         this.startRunnerJob(cx);
       } else if (!this.isCheck && !this.job) {
         later(cx, () => this.closeSelfOverlay());
       }
+      return;
+    }
+
+    // ---- Undo pill (360x48, frame: "none"), open for a few seconds after a launch ----
+    if (this.role === "undo") {
+      this.startUndoPill(cx);
       return;
     }
 
@@ -572,6 +959,7 @@ export default class RouterModalView extends View {
     this.closed = false;
     this.viewMode = "compose"; // "compose" | "settings" | "history"
     this.config = { ...DEFAULT_CONFIG, slots: { ...DEFAULT_CONFIG.slots } };
+    this.learningBlockedByDamage = false;
     this.target = defaultSpaceTarget();
     // Where the dialog opened; who chose the target since ("start", "auto" or "hand"); and the
     // target as last drawn, which is the one Enter launches into.
@@ -587,15 +975,37 @@ export default class RouterModalView extends View {
     this.learned = { ok: true, reason: "absent", store: emptyLearned(), dropped: 0 };
     this.placeIndex = null;
     this.realHome = null;
-    this.realFolders = new Map();
+    // Why the learned file is left alone although it can be read: it is another account's, or whose
+    // account this is could not be told.
+    this.learnedHomeError = null;
+    // The real paths looked up for this window: of the folders the rules compare with, and of the
+    // open spaces' folders. A space whose folder is not in the map is never offered.
+    this.realPathsInfo = null;
+    this.resolvedSpacePaths = new Map();
+    /** @type {{ key: string, answer: Promise<import("./learn-shell.js").ResolvedPaths | null> } | null} */
+    this.realPathsInFlight = null;
+    // The places Auto may use now, open spaces among them. Those are never written anywhere.
+    this.activePlacesList = /** @type {LearnedPlace[]} */ ([]);
     this.kindCache = null;
     this.planWithoutHabit = null;
     this.learnedLoaded = false;
     // Whether the file itself was looked at, and not only whose account this is.
     this.learnedSeen = false;
-    // The strip that offers learning: null, "offer", or "declined" once No thanks was pressed.
-    this.learnStrip = null;
+    // The line that says learning is on was drawn; it is noted as shown when this window goes.
+    this.noticeDrawn = false;
+    this.launchedHere = false;
     this.card = freshCard();
+
+    // Which place the draft means, as far as Jev was asked: its last answer, with the text and the
+    // words it was about, and the answers so far by question.
+    this.placeCandidates = NO_CANDIDATES;
+    this.placeAnswer = null;
+    this.placeJevSeq = 0;
+    this.placeJevTimer = null;
+    this.placeJevPending = false;
+    this.placeJevCache = new Map();
+    this.placeJevSettled = null;
+    this.movePreview = null;
     this.settingsScroll = ScrollHandle.new();
 
     // Cached knownAgents + discovery for instant zero-shift render on open.
@@ -618,25 +1028,32 @@ export default class RouterModalView extends View {
     this.effort = "auto";
     this.launchMode = this.config.defaultLaunchMode;
     this.focusOnLaunch = this.config.focusOnLaunch;
+    this.customizeOpen = false;
 
     // Draft text + attachments.
     const storedDraft = shared(DRAFT_SHARED_KEY);
     const savedShared = readDraftRecord(storedDraft, Date.now());
     // Blank or past its day: it is not shown, and it does not stay in Herdr's state file either.
     if (storedDraft && !savedShared && !this.isCheck) setShared(DRAFT_SHARED_KEY, null);
-    const initialText = savedShared?.text ?? "";
-    const initialAtts = savedShared ? [...savedShared.attachments] : [];
+    // A launch just undone comes back here, once. A different draft typed since is left as it is.
+    const undone = this.isCheck ? null : shiftUndoRestore(savedShared?.text);
+    const typedSince = Boolean(savedShared) && savedShared.text.trim() !== undone?.draft.trim();
+    const restore = undone && !typedSince ? undone : null;
+    /** The undone draft offered above the box. @type {UndoRestore | null} */
+    this.undoOffer = restore ? shiftUndoRestore() : undone;
+    const initialText = restore?.draft ?? savedShared?.text ?? "";
+    const initialAtts = [...(restore?.attachments ?? savedShared?.attachments ?? [])];
     this.text = initialText;
     this.attachments = initialAtts;
-    this.dirty = false;
+    this.dirty = Boolean(restore);
     this.draftTimer = null;
 
-    this.editorHeight = 236;
+    this.editorHeight = 332;
     this.lastNewlineAt = 0;
     this.textBeforeNewline = initialText;
     this.editor = TextareaState.new({
       value: this.text,
-      placeholder: `Type half an idea. ${DISPLAY_NAME} rewrites it into a real prompt and starts an agent on it.\n\nEnter launches · Shift+Enter adds a line · Paste or drop screenshots or files.`,
+      placeholder: `Type half an idea. ${DISPLAY_NAME} picks the folder, agent and rewrite automatically.\n\nEnter launches · Shift+Enter adds a line · Paste or drop screenshots or files.`,
     });
     this.editor.set_soft_wrap(true);
     this.editorFocused = true;
@@ -665,6 +1082,7 @@ export default class RouterModalView extends View {
     this.jevRaw = null;
     this.jevRawPrompt = "";
     this.jevFallbackReason = null;
+    if (restore) this.takePicks(restore);
     this.routePlan = this.text.trim() ? this.computeLocalPlan() : null;
 
     // History drawer state.
@@ -687,10 +1105,10 @@ export default class RouterModalView extends View {
       this.dirty = true;
       this.error = null;
       this.jevFallbackReason = null;
-      if (this.learnStrip === "declined") this.learnStrip = null;
       if (!this.isCheck) {
         this.syncDraft(cx);
         this.followDraft();
+        this.askAboutPlaces(cx);
         this.updateRoutePreview(cx);
       }
       cx.notify();
@@ -730,6 +1148,7 @@ export default class RouterModalView extends View {
           this.text = this.editor.value();
           if (!this.isCheck) this.syncDraft(cx);
           this.followDraft();
+          this.askAboutPlaces(cx);
           cx.notify();
         }
         return;
@@ -745,6 +1164,8 @@ export default class RouterModalView extends View {
     this.handle = cx.focus_handle();
 
     if (!this.isCheck) {
+      activeModalView = this;
+      this.listenForUndo(cx);
       this.editor.focus();
       cx.timer.after(60, () => {
         if (!this.closed && this.viewMode === "compose" && !this.noAgentsInstalled) this.editor.focus();
@@ -755,16 +1176,19 @@ export default class RouterModalView extends View {
         pruneStalePastedImages(7).catch(() => null);
         restrictToOwner().catch(() => null);
         sweepStaleChannelState(shared, setShared);
-        const [cfg, diskDraft, keyProbe] = await Promise.all([
-          loadConfig(),
+        const [loaded, diskDraft, keyProbe] = await Promise.all([
+          loadConfigWithState(),
           !this.text && this.attachments.length === 0 ? loadDraft() : Promise.resolve(null),
           detectJevKey(),
         ]);
         if (this.closed) return;
 
+        const cfg = loaded.config;
         this.config = cfg;
-        this.launchMode = cfg.defaultLaunchMode;
-        this.focusOnLaunch = cfg.focusOnLaunch;
+        this.learningBlockedByDamage = loaded.learningBlockedByDamage;
+        this.launchMode = restore?.picks.launchMode ?? cfg.defaultLaunchMode;
+        this.focusOnLaunch = restore?.picks.focusOnLaunch ?? cfg.focusOnLaunch;
+        this.applyLearning();
         this.jevKeyStatus = { checked: true, ...keyProbe };
         this.lapseCloudRouting(cx);
 
@@ -778,43 +1202,90 @@ export default class RouterModalView extends View {
         this.refreshInstalledAgents(cx);
         this.updateRoutePreview(cx);
         cx.notify();
-        const otherNotice = Boolean(this.error) || this.signedOutEverywhere() || longTextNotice(this.text) !== null;
-        const inUse =
-          this.dirty || this.attachments.length > 0 || this.viewMode !== "compose" || this.noAgentsInstalled;
-        if (offersLearning(cfg, { platform: win()?.platform, otherNotice, inUse })) this.learnStrip = "offer";
-        cx.notify();
         await this.loadLearning(cx);
+        if (!this.closed) this.askAboutPlaces(cx);
       });
     }
   }
 
-  async close() {
+  /** @param {any} cx Herdr's context */
+  async close(cx) {
     this.closed = true;
+    if (activeModalView === this) activeModalView = null;
     this.jevTimer?.cancel();
+    this.placeJevTimer?.cancel();
     this.draftTimer?.cancel();
+    this.letGoOfShared();
+    if (this.role === "undo") {
+      if (this.undoData) await this.keepLearning(cx);
+      return;
+    }
     if (!this.isCheck && this.role === "runner" && !this.launched && !this.cancelled && this.job) {
       clearRunnerJob(setShared, shared, this.jobId);
       notify({
         title: `${DISPLAY_NAME} paused`,
-        body: "Translation stopped before launch — your draft is saved.",
+        body: "Translation stopped before launch. Your draft is saved.",
         level: "info",
         timeout: 4000,
       });
     }
     if (!this.isCheck && this.role === "modal") {
       // Closed blank means cleared in both places; anything else is kept, stamped with the time.
+      this.keepUndoOffer();
       this.shareDraft();
-      await saveDraft({ text: this.text, attachments: this.attachments });
+      const noticeSeen = this.launchedHere && this.noticeDrawn && this.config.learnNoticeShown !== true;
+      await Promise.all([
+        saveDraft({ text: this.text, attachments: this.attachments }),
+        // Here and not at the launch: closing the window cancels a write that was started before.
+        noticeSeen ? saveConfig(this.config, { learnPatch: { learnNoticeShown: true } }) : null,
+      ]);
     }
   }
 
   closeSelfOverlay() {
+    this.letGoOfShared();
     const id = props()?.overlay;
     if (id) closeOverlay(id);
   }
 
+  /**
+   * Gives back what this window holds in the memory all windows share: its corner slot, once, since
+   * another window may stand in it by a second call, and its place among the launches that look for
+   * their tab.
+   */
+  letGoOfShared() {
+    releaseCornerSlot(this.cornerSlot);
+    this.cornerSlot = null;
+    this.stopPolling();
+  }
+
+  /**
+   * On every way out: an undone draft nobody took back yet is not lost. In a blank box it becomes
+   * the draft, unless the box is blank because its text was just launched; then, and beside another
+   * draft, the next dialog offers it.
+   */
+  keepUndoOffer() {
+    const offer = this.undoOffer;
+    if (!offer) return;
+    this.undoOffer = null;
+    if (this.launchedHere || !this.boxIsBlank()) {
+      pushUndoRestore(offer);
+      return;
+    }
+    this.text = offer.draft;
+    this.attachments = [...offer.attachments];
+  }
+
+  boxIsBlank() {
+    return !this.text.trim() && this.attachments.length === 0;
+  }
+
   closeModal() {
+    // On its way out: Undo must not hand a draft to it any more.
+    if (activeModalView === this) activeModalView = null;
+    this.keepUndoOffer();
     this.jevTimer?.cancel();
+    this.placeJevTimer?.cancel();
     this.draftTimer?.cancel();
     this.closeSelfOverlay();
   }
@@ -835,6 +1306,12 @@ export default class RouterModalView extends View {
 
   startRunnerJob(cx) {
     const job = this.job;
+    // Dispatch keeps running after the tab opens (it awaits the history write), so lock
+    // Raw / Cancel at that moment instead of when it returns.
+    const launch = followLaunch(job, () => {
+      this.launched = true;
+      this.movePreview = null;
+    });
     cx.spawn(async (cx) => {
       try {
         const res = await executeDispatch(
@@ -847,17 +1324,19 @@ export default class RouterModalView extends View {
           {
             isCancelled: () => this.cancelled || this.closed,
             sleep: (ms) => cx.sleep(ms),
-            // Dispatch keeps running after the tab opens (it awaits the history write), so lock
-            // Raw / Cancel at that moment instead of when it returns.
-            onLaunched: () => {
-              this.launched = true;
-            },
+            ...launch.hooks,
+            ...this.placeHooks(job, cx),
           },
         );
-        const saved = saveLearning(job, res, cx);
+        const saved = launch.learn(res, cx);
         // Raw / Cancel set `cancelled` together with `launched`, so `cancelled` alone tells a
         // takeover apart from our own launch.
-        if (this.closed || this.cancelled || res?.cancelled) return;
+        if (this.closed || this.cancelled) return;
+        if (res?.placeMissing) {
+          this.runnerPlaceMissing(res);
+          return;
+        }
+        if (res?.cancelled) return;
         this.launched = true;
         await Promise.all([this.clearMatchingDraftAfterLaunch(job.rawPrompt, cx), saved]);
         clearRunnerJob(setShared, shared, this.jobId);
@@ -873,7 +1352,74 @@ export default class RouterModalView extends View {
           timeout: 7000,
         });
         this.closeSelfOverlay();
+      } finally {
+        launch.finished();
       }
+    });
+  }
+
+  /**
+   * The folder the rewrite chose is gone or did not answer: nothing was launched, and the draft is
+   * still where it was.
+   * @param {{ place: LearnedPlace, found: string }} missing
+   */
+  runnerPlaceMissing({ place, found }) {
+    this.cancelled = true;
+    this.launched = true;
+    clearRunnerJob(setShared, shared, this.jobId);
+    notify({
+      title: `${DISPLAY_NAME} · Not launched`,
+      body: missingPlace(place, found).full,
+      level: "warning",
+      timeout: 8000,
+    });
+    this.closeSelfOverlay();
+  }
+
+  /**
+   * What the launch step may do with a place the rewrite chose. Nothing when it has no place to
+   * choose.
+   * @param {any} job
+   * @param {any} cx Herdr's context, of the task the launch runs in
+   */
+  placeHooks(job, cx) {
+    if (!job.placeCandidates || !job.placeKnown) return {};
+    return {
+      confirmPlace: /** @param {string} path */ (path) =>
+        confirmPlace(path, /** @param {number} ms */ (ms) => cx.sleep(ms)),
+      resolveTargetForPlace: /** @param {LearnedPlace} place */ (place) => judgedTarget(place, job.placeKnown),
+      onPreviewPostEnterMove: /** @param {any} shown */ (shown) => this.showMove(shown, cx),
+    };
+  }
+
+  /**
+   * Shows for a moment where the work is about to open, with the way to stop it.
+   * @param {{ place: LearnedPlace, fromName: string, ms: number }} move
+   * @param {any} cx Herdr's context
+   * @returns {Promise<"proceed" | "stay" | "cancel">} "proceed" when nothing was pressed in `ms`
+   */
+  showMove({ place, fromName, ms }, cx) {
+    return new Promise((/** @type {(choice: "proceed" | "stay" | "cancel") => void} */ resolve) => {
+      const preview = {
+        name: placeLabel(place) || "the folder you named",
+        fromName: cleanLabel(fromName) || "this space",
+        /**
+         * @param {"proceed" | "stay" | "cancel"} choice
+         * @param {any} cx Herdr's context
+         */
+        choose: (choice, cx) => {
+          if (this.movePreview !== preview) return;
+          this.movePreview = null;
+          resolve(choice);
+          if (!this.closed) cx.notify();
+        },
+      };
+      this.movePreview = preview;
+      cx.notify();
+      cx.spawn(async (/** @type {any} */ cx) => {
+        await cx.sleep(ms);
+        preview.choose("proceed", cx);
+      });
     });
   }
 
@@ -881,14 +1427,17 @@ export default class RouterModalView extends View {
     if (this.launched || !this.job) return;
     this.cancelled = true;
     this.launched = true;
+    this.movePreview = null;
     this.stageText = "Launching raw…";
     cx.notify();
 
-    const rawJob = { ...this.job, launchMode: "raw" };
+    const { placeCandidates: _candidates, placeKnown: _known, ...asTyped } = this.job;
+    const rawJob = { ...asTyped, launchMode: "raw" };
+    const launch = followLaunch(rawJob);
     cx.spawn(async (cx) => {
       try {
-        const res = await executeDispatch(rawJob, () => {}, { sleep: (ms) => cx.sleep(ms) });
-        const saved = saveLearning(rawJob, res, cx);
+        const res = await executeDispatch(rawJob, () => {}, { sleep: (ms) => cx.sleep(ms), ...launch.hooks });
+        const saved = launch.learn(res, cx);
         await Promise.all([this.clearMatchingDraftAfterLaunch(rawJob.rawPrompt, cx), saved]);
       } catch (err) {
         notify({
@@ -898,6 +1447,7 @@ export default class RouterModalView extends View {
           timeout: 6500,
         });
       } finally {
+        launch.finished();
         clearRunnerJob(setShared, shared, this.jobId);
         this.closeSelfOverlay();
       }
@@ -911,7 +1461,7 @@ export default class RouterModalView extends View {
     clearRunnerJob(setShared, shared, this.jobId);
     notify({
       title: `${DISPLAY_NAME} cancelled`,
-      body: "Draft kept — press shortcut to reopen.",
+      body: "Draft kept. Press shortcut to reopen.",
       level: "info",
       timeout: 3000,
     });
@@ -920,6 +1470,7 @@ export default class RouterModalView extends View {
 
   renderRunner() {
     const t = theme();
+    const move = this.movePreview;
     return h_flex()
       .id("zs-runner-pill")
       .size_full()
@@ -933,28 +1484,48 @@ export default class RouterModalView extends View {
       .shadow_lg()
       .child(svg(modIcon("ring")).size(13).flex_none().text_color(t.accent).spin(900))
       .child(
-        div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(this.stageText),
-      )
-      .child(
-        h_flex()
-          .id("zs-runner-raw")
-          .h(26)
-          .px(9)
-          .flex_none()
-          .items_center()
-          .rounded(6)
-          .border_1()
-          .border_color(t.input)
-          .bg(t.raised)
-          .text_size(11.5)
-          .font_semibold()
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .text_size(12)
+          .font_medium()
           .text_color(t.foreground)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover).border_color(t.accent))
-          .tooltip("Skip the rewrite and launch your text as typed")
-          .on_mouse_down("left", stop)
-          .on_click((_e, cx) => this.runnerLaunchRawNow(cx))
-          .child("Raw ↵"),
+          .child(move ? `Opening in ${shortenMiddle(move.name, 90)}…` : this.stageText),
+      )
+      .when(
+        move !== null,
+        /** @param {any} el */ (el) =>
+          el.child(
+            smallButton(t, "zs-runner-stay", `Stay in ${shortenMiddle(move.fromName, 60)}`, (cx) =>
+              move.choose("stay", cx),
+            ).tooltip(`Launch in ${move.fromName} after all`),
+          ),
+      )
+      .when(
+        move === null,
+        /** @param {any} el */ (el) =>
+          el.child(
+            h_flex()
+              .id("zs-runner-raw")
+              .h(26)
+              .px(9)
+              .flex_none()
+              .items_center()
+              .rounded(6)
+              .border_1()
+              .border_color(t.input)
+              .bg(t.raised)
+              .text_size(11.5)
+              .font_semibold()
+              .text_color(t.foreground)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover).border_color(t.accent))
+              .tooltip("Skip the rewrite and launch your text as typed")
+              .on_mouse_down("left", stop)
+              .on_click((_e, cx) => this.runnerLaunchRawNow(cx))
+              .child("Raw ↵"),
+          ),
       )
       .child(
         h_flex()
@@ -967,11 +1538,383 @@ export default class RouterModalView extends View {
           .text_color(t.dim)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .cursor_pointer()
-          .tooltip("Cancel translation and keep draft")
+          .tooltip(move ? "Do not launch, and keep the draft" : "Cancel translation and keep draft")
           .on_mouse_down("left", stop)
           .on_click(() => this.runnerCancelKeepDraft())
           .child(svg(modIcon("close")).size(12)),
       );
+  }
+
+  // ---- The Undo pill ----
+
+  /** @param {any} cx Herdr's context */
+  startUndoPill(cx) {
+    this.closed = false;
+    /** @type {UndoData | null} */
+    this.undoData = this.isCheck ? null : (props()?.undoData ?? null);
+    /** The launched tab, once it is certain which one that is. @type {ReturnType<typeof matchLaunchedTab>} */
+    this.launchedTab = null;
+    this.undoClaimed = false;
+    this.undone = false;
+    this.leaving = false;
+    this.learnStarted = false;
+    this.hovered = false;
+    if (this.isCheck) return;
+    if (!this.undoData) {
+      later(cx, () => this.closeSelfOverlay());
+      return;
+    }
+    cx.spawn(async (/** @type {any} */ cx) => this.findLaunchedTab(cx));
+    cx.spawn(async (/** @type {any} */ cx) => this.countDown(cx));
+  }
+
+  /**
+   * Looks for the tab the launch opened. Undo is offered only once exactly one tab can be it. While
+   * two launches look for a tab of the same title in the same place, nothing tells which is whose,
+   * so neither gets Undo. Both stay on the list for the time they would have looked, so that a third
+   * one is not given a tab of theirs.
+   * @param {any} cx Herdr's context
+   */
+  async findLaunchedTab(cx) {
+    const data = this.undoData;
+    const { jobId, targetSpaceId, createNewSpace, tabTitle } = data;
+    /** @type {UndoPoll} */
+    const mine = { jobId, targetSpaceId, createNewSpace, tabTitle, mixedUp: false };
+    /** @param {UndoPoll} poll */
+    const wanted = (poll) => JSON.stringify([poll.createNewSpace ? "new" : poll.targetSpaceId, poll.tabTitle]);
+    for (const other of pollingUndoLaunches) {
+      if (other.jobId === jobId || wanted(other) !== wanted(mine)) continue;
+      other.mixedUp = true;
+      mine.mixedUp = true;
+    }
+    pollingUndoLaunches.add(mine);
+    this.undoPoll = mine;
+    await this.pollForTab(data, mine, cx);
+    this.stopPolling();
+  }
+
+  /** Also when the pill goes first: its tasks end with it, and would leave the launch on the list. */
+  stopPolling() {
+    if (this.undoPoll) pollingUndoLaunches.delete(this.undoPoll);
+    this.undoPoll = null;
+  }
+
+  /**
+   * @param {UndoData} data
+   * @param {UndoPoll} mine
+   * @param {any} cx Herdr's context
+   */
+  async pollForTab(data, mine, cx) {
+    const beforeSpaces = data.beforeSpaces ? new Set(data.beforeSpaces) : null;
+    const beforeTabs = data.beforeTabs ? new Set(data.beforeTabs) : null;
+    for (let tries = 0; tries < LEARN_LIMITS.undoPollMax; tries++) {
+      if (tries > 0) await cx.sleep(LEARN_LIMITS.undoPollMs);
+      if (this.closed || this.leaving) return;
+      if (mine.mixedUp) continue;
+      const found = matchLaunchedTab({
+        ...data,
+        beforeSpaces,
+        beforeTabs,
+        afterSpaces: spaces(),
+        claimedTabIds: claimedUndoTabIds,
+      });
+      if (!found) continue;
+      claimedUndoTabIds.add(found.tabId);
+      if (claimedUndoTabIds.size > UNDO_CLAIMS_KEPT) {
+        claimedUndoTabIds.delete(claimedUndoTabIds.values().next().value);
+      }
+      this.launchedTab = found;
+      cx.notify();
+      return;
+    }
+  }
+
+  /**
+   * Takes the pill away after its time. The time stands still under the pointer, within a limit.
+   * @param {any} cx Herdr's context
+   */
+  async countDown(cx) {
+    let left = LEARN_LIMITS.undoPillMs;
+    let held = 0;
+    while (left > 0) {
+      await cx.sleep(UNDO_TICK_MS);
+      if (this.closed || this.leaving || this.undoClaimed) return;
+      if (this.hovered && held < UNDO_HOVER_MAX_MS) held += UNDO_TICK_MS;
+      else left -= UNDO_TICK_MS;
+    }
+    await this.leaveUndoPill(cx);
+  }
+
+  /**
+   * The pill goes without Undo: now what the launch taught is saved.
+   * @param {any} cx Herdr's context
+   */
+  async leaveUndoPill(cx) {
+    if (this.leaving || this.undoClaimed) return;
+    this.leaving = true;
+    cx.notify();
+    await this.keepLearning(cx);
+    this.closeSelfOverlay();
+  }
+
+  /**
+   * Saves what the launch taught, once, and never after Undo.
+   * @param {any} cx Herdr's context
+   */
+  keepLearning(cx) {
+    if (this.undone || this.learnStarted) return Promise.resolve();
+    this.learnStarted = true;
+    const { learningJob, learningResult, spaceRoot } = this.undoData;
+    return saveLearning(learningJob, learningResult, cx, spaceRoot);
+  }
+
+  /** @param {any} cx Herdr's context */
+  pressUndo(cx) {
+    if (this.undoClaimed || this.leaving || !this.launchedTab) return;
+    this.undoClaimed = true;
+    this.undone = true;
+    cx.notify();
+    cx.spawn(async (/** @type {any} */ cx) => {
+      /** @param {number} ms */
+      const sleep = (ms) => cx.sleep(ms);
+      const { jobId, restore } = this.undoData;
+      // A draft cleared after it was put back would be lost.
+      await settledWithin(draftClearPromises.get(jobId), UNDO_CLEAR_WAIT_MS, sleep);
+      let closed = "closed";
+      try {
+        closed = this.closeLaunchedTab();
+      } catch (err) {
+        closed = "kept";
+        notify({
+          title: `${DISPLAY_NAME} · Undo`,
+          body: `The session could not be closed: ${sanitizeForNetwork(/** @type {any} */ (err)?.message ?? err)}`,
+          level: "warning",
+          timeout: 6500,
+        });
+      }
+      try {
+        await bringBack(closed === "kept" ? { ...restore, sessionKept: true } : restore, sleep);
+      } finally {
+        this.closeSelfOverlay();
+      }
+    });
+  }
+
+  /**
+   * Closes what the launch opened and nothing else, from what is open at this moment.
+   * @returns {"closed" | "kept" | "none"}
+   */
+  closeLaunchedTab() {
+    const { previousSpaceId, previousTabId, wasBackground } = this.undoData;
+    const now = focused();
+    const openSpaces = spaces();
+    const plan = planUndoClose({
+      afterSpaces: openSpaces,
+      createdTabId: this.launchedTab.tabId,
+      createdSpaceId: this.launchedTab.spaceId,
+      wasNewSpace: this.launchedTab.wasNewSpace,
+      focusedSpaceId: now?.space ?? null,
+      focusedTabId: now?.tab ?? null,
+      previousSpaceId,
+      previousTabId,
+      wasBackground,
+    });
+    if (plan.closeKind === "none") {
+      const tab = openSpaces
+        .flatMap(/** @param {any} s */ (s) => s.tabs ?? [])
+        .find(/** @param {any} t */ (t) => t.id === this.launchedTab.tabId);
+      if (typeof tab?.panes === "number" && tab.panes > 1) {
+        notify({
+          title: `${DISPLAY_NAME} · Undo`,
+          body: "Session kept open because you split another pane into it. Your draft is back.",
+          level: "info",
+          timeout: 5500,
+        });
+        return "kept";
+      }
+      return "none";
+    }
+    run(plan.closeKind === "space" ? "space.close" : "tab.close", { id: plan.closeId, confirmed: true });
+    if (!plan.restoreFocus) return "closed";
+    try {
+      run("space.select", { id: plan.restoreSpaceId });
+      if (plan.restoreTabId) run("tab.select", { id: plan.restoreTabId });
+    } catch {}
+    return "closed";
+  }
+
+  renderUndo() {
+    const t = theme();
+    // On its way out, while what the launch taught is written: there is nothing left to press.
+    if (!this.undoData || this.leaving) return div().id("zs-undo-gone").size_full();
+    const { launchedWhere, summary } = this.undoData;
+    const text = this.undoClaimed ? "Closing the session…" : `Opened in ${launchedWhere} · ${summary}`;
+    return h_flex()
+      .id("zs-undo-pill")
+      .size_full()
+      .px(12)
+      .gap(8)
+      .items_center()
+      .rounded(10)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.popover)
+      .shadow_lg()
+      .on_hover(
+        /** @type {(hovered: boolean) => void} */ (
+          (hovered) => {
+            this.hovered = hovered;
+          }
+        ),
+      )
+      .child(svg(modIcon("check")).size(13).flex_none().text_color(t.done))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(text))
+      .children(
+        this.launchedTab && !this.undoClaimed
+          ? [smallButton(t, "zs-undo-btn", "Undo", (cx) => this.pressUndo(cx)).tooltip(UNDO_TOOLTIP)]
+          : [],
+      )
+      .child(
+        h_flex()
+          .id("zs-undo-close")
+          .size(22)
+          .tab_index(0)
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .rounded(5)
+          .text_color(t.dim)
+          .cursor_pointer()
+          .hover(/** @param {any} s */ (s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Keep the session")
+          .on_mouse_down("left", stop)
+          .on_click(
+            /** @type {(event: any, cx: any) => void} */ (
+              (_e, cx) => cx.spawn(async (/** @type {any} */ cx) => this.leaveUndoPill(cx))
+            ),
+          )
+          .child(svg(modIcon("close")).size(12)),
+      );
+  }
+
+  // ---- Taking an undone draft back ----
+
+  /**
+   * Waits for Undo pills to hand a draft over, for as long as the dialog is open. They cannot
+   * redraw this window themselves: only its own context can.
+   * @param {any} cx Herdr's context
+   */
+  listenForUndo(cx) {
+    /** @type {UndoRestore[]} */
+    const handed = [];
+    let wake = () => {};
+    /** @param {UndoRestore} restore */
+    this.handBack = (restore) => {
+      handed.push(restore);
+      wake();
+    };
+    cx.spawn(async (/** @type {any} */ cx) => {
+      while (!this.closed) {
+        if (handed.length === 0) {
+          await new Promise((/** @type {(over: void) => void} */ resolve) => {
+            wake = resolve;
+          });
+        }
+        for (const restore of handed.splice(0)) this.takeBack(restore, cx);
+      }
+    });
+  }
+
+  /**
+   * An undone draft goes into an empty box. Beside another draft it is offered, and one offered
+   * before it waits its turn.
+   * @param {UndoRestore} restore
+   * @param {any} cx Herdr's context
+   */
+  takeBack(restore, cx) {
+    if (this.closed) {
+      pushUndoRestore(restore);
+      return;
+    }
+    if (this.boxIsBlank() && !this.submitting) this.putBack(restore, cx);
+    else {
+      if (this.undoOffer) pushUndoRestore(this.undoOffer);
+      this.undoOffer = restore;
+    }
+    cx.notify();
+  }
+
+  /**
+   * Puts an undone launch back as it was: its text, files, target and settings.
+   * @param {UndoRestore} restore
+   * @param {any} cx Herdr's context
+   */
+  putBack(restore, cx) {
+    const { machine } = this.target;
+    this.text = restore.draft;
+    this.attachments = [...restore.attachments];
+    this.dirty = true;
+    this.error = null;
+    this.editor.set_value(this.text);
+    this.takePicks(restore);
+    this.syncDraft(cx);
+    if (this.target.machine !== machine) this.refreshInstalledAgents(cx);
+    this.followDraft();
+    this.askAboutPlaces(cx);
+    this.updateRoutePreview(cx);
+    if (this.viewMode === "compose" && !this.noAgentsInstalled) this.editor.focus();
+    cx.notify();
+  }
+
+  /**
+   * The target counts as picked by hand from now on, so the same words do not move it again: also
+   * when its space is gone by now and the one the dialog is in takes its place.
+   * @param {UndoRestore} restore
+   */
+  takePicks({ target, picks }) {
+    const gone = target.spaceId && !spaces().some(/** @param {any} s */ (s) => s.id === target.spaceId);
+    this.setTarget({ ...(gone ? this.target : target) }, "hand");
+    this.harness = picks.harness;
+    this.model = picks.model;
+    this.effort = picks.effort;
+    this.launchMode = picks.launchMode;
+    this.focusOnLaunch = picks.focusOnLaunch;
+  }
+
+  /**
+   * "Restore previous draft". The draft it takes the place of is offered in turn, so neither is lost.
+   * @param {any} cx Herdr's context
+   */
+  swapUndoOffer(cx) {
+    const restore = this.undoOffer;
+    if (!restore || this.submitting) return;
+    this.undoOffer = this.boxIsBlank() ? shiftUndoRestore() : this.currentRestore();
+    this.putBack(restore, cx);
+  }
+
+  /**
+   * "Dismiss": this one is not wanted, and an older one that waits is offered next.
+   * @param {any} cx Herdr's context
+   */
+  dismissUndoOffer(cx) {
+    this.undoOffer = shiftUndoRestore();
+    cx.notify();
+  }
+
+  /** The dialog as it is now, for an Undo. */
+  currentRestore() {
+    return {
+      draft: this.text,
+      attachments: [...this.attachments],
+      target: this.targetOrigin === "auto" ? this.startTarget : this.target,
+      picks: {
+        harness: this.harness,
+        model: this.model,
+        effort: this.effort,
+        launchMode: this.launchMode,
+        focusOnLaunch: this.focusOnLaunch,
+      },
+    };
   }
 
   // ---- Installed Agent Auto-Discovery + Live Auth & Model Probes ----
@@ -1049,71 +1992,315 @@ export default class RouterModalView extends View {
   // ---- Learning ----
 
   /**
-   * Reads what was learned. Does nothing, and starts no program, while both switches are off or
-   * the settings hold no yes that could count.
+   * Reads what was learned, and looks up where the open spaces really are. Does nothing, and
+   * starts no program, while both switches are off or the settings hold no yes that could count.
    * @param {any} cx Herdr's context
    */
   async loadLearning(cx) {
     if (this.isCheck || !yesMayCount(this.config) || (!this.config.learnPlaces && !this.config.learnHabits)) return;
-    await this.readLearning(cx, this.config.learnPlaces ? localFolders(this.startTarget) : []);
+    await this.readLearning(cx);
   }
 
   /**
-   * Finds out whose account this is and, when the yes in the settings is its own, reads the file.
+   * The real paths of the folders the dialog compares places with, in one call; the same question
+   * asked twice at once is one call. A folder on a drive that does not answer costs the open
+   * spaces their place on the list, not the rest of learning: the home folder is then asked for
+   * by itself.
    * @param {any} cx Herdr's context
-   * @param {string[]} folders their real paths are looked up with the home folder's
-   * @param {boolean} [saidYes] the person is saying yes now, by turning a switch on
+   * @param {string[]} folders
+   * @returns {Promise<import("./learn-shell.js").ResolvedPaths | null>}
    */
-  async readLearning(cx, folders, saidYes = false) {
-    if (win()?.platform === "windows") return this.applyLearning();
+  lookUpFolders(cx, folders) {
+    const key = JSON.stringify(folders);
+    if (this.realPathsInFlight?.key === key) return this.realPathsInFlight.answer;
     /** @param {number} ms */
     const sleep = (ms) => cx.sleep(ms);
-    const real = await resolveRealPaths(folders, sleep);
+    const ask = async () => {
+      const real = await resolveRealPaths(folders, sleep);
+      if (real || folders.length === 0 || this.closed) return real;
+      return resolveRealPaths([], sleep);
+    };
+    /** @type {NonNullable<typeof this.realPathsInFlight>} */
+    const asked = { key, answer: ask() };
+    this.realPathsInFlight = asked;
+    return asked.answer.finally(() => {
+      if (this.realPathsInFlight === asked) this.realPathsInFlight = null;
+    });
+  }
+
+  /**
+   * Finds out whose account this is and, when what was learned is its own, takes it over.
+   * @param {any} cx Herdr's context
+   */
+  async readLearning(cx) {
+    if (win()?.platform === "windows") return this.applyLearning();
+    const folders = this.config.learnPlaces ? localFolders(this.startTarget) : [];
+    const real = await this.lookUpFolders(cx, folders);
     if (this.closed) return;
     this.realHome = real?.home ?? null;
-    if (saidYes || checkConsent(this.config.learnStamp, this.realHome).agreed) {
-      this.learned = await loadLearned(/** @param {string} path */ (path) => plainFileState(path, sleep));
-      if (this.closed) return;
-      this.learnedSeen = true;
-    }
-    this.realFolders = new Map(folders.map((folder, at) => [folder, real?.paths[at] ?? folder]));
+    this.realPathsInfo = real ? { home: real.home, tempDirs: real.tempDirs, downloads: real.downloads } : null;
+    this.resolvedSpacePaths = new Map(
+      folders.flatMap((folder, at) => (real?.paths[at] ? [[folder, real.paths[at]]] : [])),
+    );
+    const read = await loadLearned(
+      /** @param {string} path */ (path) => plainFileState(path, /** @param {number} ms */ (ms) => cx.sleep(ms)),
+    );
+    if (this.closed) return;
+    const whose = checkLearnedHome(read.store, this.config.learnStamp, this.realHome);
+    this.learnedHomeError = whose.ok === false ? whose.reason : null;
+    this.learned = whose.ok ? read : { ...read, store: emptyLearned() };
+    this.learnedSeen = true;
     this.learnedLoaded = true;
     this.applyLearning();
     this.recomputePlan();
+    this.askAboutPlaces(cx);
     cx.notify();
+  }
+
+  /**
+   * The places Auto may use now: the learned ones and, in memory only, the folders of the spaces
+   * that are open. None at all while the learned file cannot be used: the folders the person said
+   * never to use are then not known either.
+   * @returns {LearnedPlace[]}
+   */
+  placesNow() {
+    if (!this.learning.places || !this.learnedLoaded || !this.learned.ok) return [];
+    const { store } = this.learned;
+    const open = spaces()
+      .filter(/** @param {any} s */ (s) => !s.machine && s.folder)
+      .map(/** @param {any} s */ (s) => ({ id: s.id, realPath: this.resolvedSpacePaths.get(s.folder) ?? null }));
+    return mergeLiveOpenSpaces(usablePlaces(store, dayStamp(Date.now()) ?? ""), open, {
+      blocked: store.blocked,
+      realPaths: this.realPathsInfo,
+    });
   }
 
   /** Works out what counts now from the settings and the store, then follows the draft again. */
   applyLearning() {
-    this.learning = learningState(this.config, this.realHome, win()?.platform);
+    const counts = learningState(this.config, this.realHome, win()?.platform, {
+      damaged: this.learningBlockedByDamage,
+    });
+    this.learning = this.learnedHomeError ? { ...LEARNING_OFF, why: this.learnedHomeError } : counts;
     this.kindCache = null;
-    this.placeIndex = this.learning.places
-      ? indexPlaces(usablePlaces(this.learned.store, dayStamp(Date.now()) ?? ""))
-      : null;
+    /** @param {LearnedPlace[]} list */
+    const names = (list) => JSON.stringify(list.map(({ path, name, nicknames }) => [path, name, nicknames]));
+    const places = this.placesNow();
+    // Jev's answers are about one list of places, so they go when the list is another one.
+    if (names(places) !== names(this.activePlacesList)) {
+      this.placeJevCache.clear();
+      this.placeAnswer = null;
+    }
+    this.activePlacesList = places;
+    this.placeIndex = this.learning.places ? indexPlaces(places) : null;
     this.followDraft();
   }
 
-  /** Moves the target to the place the draft starts with, or back to where the dialog opened. */
-  followDraft() {
-    if (this.submitting || this.targetOrigin === "hand") return;
+  // ---- Which folder the draft asks to work in ----
+
+  /**
+   * @param {string} folder
+   * @returns {string | null} its real path; the folder as it is called when that was not looked up
+   */
+  realFolder(folder) {
+    return this.resolvedSpacePaths.get(folder) ?? folder ?? null;
+  }
+
+  /** The folders the dialog stands in as it opened: naming one of them is no move. */
+  startPaths() {
+    const { folder, spaceId } = this.startTarget;
+    const space = spaces().find(/** @param {any} s */ (s) => s.id === spaceId);
+    return [folder, space?.folder].map((path) => this.realFolder(path)).filter(Boolean);
+  }
+
+  /**
+   * The places the draft names, for a judge to say which of them it asks to work in.
+   * @param {string} text
+   * @param {string[]} already
+   * @returns {import("./place-core.js").PlaceCandidates}
+   */
+  findCandidates(text, already) {
+    const current = already.find((path) => this.activePlacesList.some((place) => place.path === path)) ?? null;
+    const pairedMachine = Boolean(this.startTarget.machine);
+    const found = extractPlaceCandidates(text, this.placeIndex, { pairedMachine, current });
+    const candidates = found.candidates.map((named) => ({ ...named, isCurrent: already.includes(named.place.path) }));
+    return { ...found, candidates, nonCurrent: candidates.filter((named) => !named.isCurrent) };
+  }
+
+  /**
+   * Moves the target to the place the draft asks for, or back to where the dialog opened. A place
+   * the draft leads with moves it at once. Jev's answer, when there is one, may move it for any
+   * other wording; it takes a leading place back only when it is sure the place is not meant.
+   * @param {string} [text]
+   */
+  followDraft(text = this.text) {
+    if (this.submitting) return;
+    this.placeCandidates = NO_CANDIDATES;
+    if (this.targetOrigin === "hand") return;
+    const start = this.startTarget;
     if (!this.learning.places) {
-      if (this.targetOrigin === "auto") this.setTarget(this.startTarget, "start");
+      if (this.targetOrigin === "auto") this.setTarget(start, "start");
       return;
     }
-    const start = this.startTarget;
-    /** @param {string} folder */
-    const real = (folder) => this.realFolders.get(folder) ?? folder ?? null;
-    const { action, place } = decidePlace(this.text, this.placeIndex, { pairedMachine: Boolean(start.machine) });
-    const open = spaces();
-    const moved = targetForPlace(action === "move" ? /** @type {LearnedPlace} */ (place) : null, {
-      already: [start.folder, open.find(/** @param {any} s */ (s) => s.id === start.spaceId)?.folder]
-        .map(real)
-        .filter(Boolean),
-      spaces: open.map(/** @param {any} s */ (s) => ({ ...s, realFolder: real(s.folder) })),
-      places: this.learned.store.places,
+    const already = this.startPaths();
+    const leads = decidePlace(text, this.placeIndex, { pairedMachine: Boolean(start.machine) });
+    this.placeCandidates = this.findCandidates(text, already);
+    let place = leads.action === "move" ? /** @type {LearnedPlace} */ (leads.place) : null;
+    const said = this.heldAnswer()?.verdict;
+    if (said?.action === "move") place = said.place;
+    else if (said?.veto === true) place = null;
+    const moved = this.placeTarget(place, already);
+    this.setTarget(moved ?? start, moved ? "auto" : "start");
+  }
+
+  /**
+   * @param {LearnedPlace | null} place
+   * @param {string[]} already
+   */
+  placeTarget(place, already) {
+    return targetForPlace(place, {
+      already,
+      spaces: spaces().map(/** @param {any} s */ (s) => ({ ...s, realFolder: this.realFolder(s.folder) })),
+      places: this.activePlacesList,
       home: this.realHome,
     });
-    this.setTarget(moved ?? start, moved ? "auto" : "start");
+  }
+
+  /** The words of the draft that name a place, as one text. */
+  candidateWords() {
+    return this.placeCandidates.candidates.map((named) => named.surface).join("|");
+  }
+
+  /**
+   * Jev's last answer, while the draft names the same places in the same words. It stays in force
+   * while a new check runs, so the target does not jump back and forth as the person types on.
+   */
+  heldAnswer() {
+    const answer = this.placeAnswer;
+    if (!answer || !cloudRoutingOn(this.config, this.jevKeyStatus)) return null;
+    return answer.words === this.candidateWords() ? answer : null;
+  }
+
+  /**
+   * Jev answered for exactly this text.
+   * @param {string} [text]
+   */
+  placeIsSettled(text = this.text) {
+    return this.heldAnswer()?.text === text.trim();
+  }
+
+  /** The places a judge is still wanted for. */
+  openCandidates() {
+    if (!this.learning.places || this.targetOrigin !== "start" || this.placeIsSettled()) return [];
+    return this.placeCandidates.nonCurrent;
+  }
+
+  /**
+   * Whether the rewrite step can say which place is meant: it runs in this mode, and an agent is
+   * there to do it.
+   * @param {string} mode
+   */
+  rewriteCanJudge(mode) {
+    if (mode === "raw") return false;
+    const model = modelById(this.model, this.config.extraModels, this.discoveredModels);
+    return (
+      resolveTranslatorSpec({
+        availableHarnesses: this.availableHarnesses,
+        authMap: this.authMap,
+        authBypass: this.config.authBypass,
+        slots: this.config.slots,
+        extraModels: this.config.extraModels,
+        discoveredModels: this.discoveredModels,
+        translatorEffort: this.config.translatorEffort,
+        pickedHarness: model?.harness ?? this.harness,
+      }).candidates.length > 0
+    );
+  }
+
+  /**
+   * Has Jev say which place the draft means, once the person pauses. A request of its own beside
+   * the routing one, and only when the draft names a place other than the one it is in.
+   * @param {any} cx Herdr's context
+   */
+  askAboutPlaces(cx) {
+    if (this.submitting) return;
+    this.placeJevTimer?.cancel();
+    this.placeJevTimer = null;
+    // Whatever is on its way was asked about an older draft.
+    this.placeJevSeq += 1;
+    this.placeJevPending = false;
+    if (this.isCheck || !cloudRoutingOn(this.config, this.jevKeyStatus)) return;
+    if (this.placeCandidates.nonCurrent.length === 0 || this.placeIsSettled()) return;
+    const seq = this.placeJevSeq;
+    this.placeJevPending = true;
+    this.placeJevTimer = cx.timer.after(
+      JEV_DEBOUNCE_MS,
+      /** @param {any} cx */ (cx) => {
+        this.placeJevTimer = null;
+        this.runPlaceCheck(seq, cx);
+      },
+    );
+  }
+
+  /**
+   * @param {number} seq
+   * @param {any} cx Herdr's context
+   */
+  runPlaceCheck(seq, cx) {
+    if (seq !== this.placeJevSeq || this.closed) return;
+    const text = this.text.trim();
+    const words = this.candidateWords();
+    const { candidates } = this.placeCandidates;
+    const question = buildJevPlacePayload(text, candidates);
+    /** @param {any} verdict null when Jev gave none */
+    const settle = (verdict) => {
+      this.placeJevPending = false;
+      this.placeAnswer = verdict?.ok ? { text, words, verdict } : null;
+      this.followDraft();
+      this.placeJevSettled?.();
+      cx.notify();
+    };
+    const known = question ? this.placeJevCache.get(question.cacheKey) : null;
+    if (!question || known) {
+      settle(known);
+      return;
+    }
+    const list = this.activePlacesList;
+    cx.spawn(async (/** @type {any} */ cx) => {
+      /** @type {any} */
+      let verdict = null;
+      try {
+        verdict = await queryJevPlaceDestination(text, candidates, {
+          sleep: /** @param {number} ms */ (ms) => cx.sleep(ms),
+        });
+      } catch {
+        // No answer: the rules, the rewrite step or the person decides.
+      }
+      if (this.closed) return;
+      if (verdict?.ok && list === this.activePlacesList) this.rememberVerdict(question.cacheKey, verdict);
+      if (seq === this.placeJevSeq) settle(verdict);
+    });
+  }
+
+  /**
+   * @param {string} key
+   * @param {any} verdict
+   */
+  rememberVerdict(key, verdict) {
+    this.placeJevCache.delete(key);
+    this.placeJevCache.set(key, verdict);
+    if (this.placeJevCache.size > PLACE_ANSWERS_KEPT) {
+      this.placeJevCache.delete(this.placeJevCache.keys().next().value);
+    }
+  }
+
+  /**
+   * The chip in the footer: the person says themselves that the named place is meant.
+   * @param {LearnedPlace} place
+   * @param {any} cx Herdr's context
+   */
+  takePlace(place, cx) {
+    const target = this.placeTarget(place, this.startPaths());
+    if (target) this.selectTarget(target, cx);
   }
 
   /**
@@ -1148,12 +2335,8 @@ export default class RouterModalView extends View {
   learningFields() {
     const { places, habits } = this.learning;
     if (!places && !habits) return {};
-    const auto = this.targetOrigin === "auto" ? this.target.auto : null;
     return {
       startedAt: Date.now(),
-      ...(places ? { targetOrigin: this.targetOrigin } : {}),
-      ...(auto ? { placeRealPath: auto.path } : {}),
-      ...(auto?.newSpace ? { newSpaceName: auto.label } : {}),
       ...(habits
         ? {
             kind: this.currentKind(),
@@ -1166,23 +2349,65 @@ export default class RouterModalView extends View {
     };
   }
 
-  // ---- Learning: the strip and the card ----
+  /**
+   * Where the job goes, and what is still to be found out about that after Enter.
+   * @param {{ rawPrompt: string, launchMode: string }} job
+   */
+  targetFields({ rawPrompt, launchMode }) {
+    const { spaceId, spaceName, machine, folder, createNewSpace, auto } = this.target;
+    const { places } = this.learning;
+    // Only when nobody has said yet which place is meant: Jev's answer is not judged again.
+    const judged =
+      places &&
+      this.targetOrigin === "start" &&
+      this.placeCandidates.nonCurrent.length > 0 &&
+      !this.placeIsSettled(rawPrompt) &&
+      this.rewriteCanJudge(launchMode);
+    return {
+      spaceId,
+      spaceName,
+      machine,
+      folder,
+      createNewSpace,
+      existingTabNames: createNewSpace ? [] : tabNamesIn(spaceId),
+      ...(places ? { targetOrigin: this.targetOrigin } : {}),
+      ...(places && auto && this.targetOrigin === "auto" ? { placeRealPath: auto.path } : {}),
+      ...(auto?.newSpace ? { newSpaceName: auto.label } : {}),
+      ...(judged
+        ? {
+            placeCandidates: this.placeCandidates.candidates,
+            // For the place the rewrite step may choose. It stays in memory, as the places do.
+            placeKnown: {
+              already: this.startPaths(),
+              folders: [...this.resolvedSpacePaths],
+              home: this.realHome,
+            },
+          }
+        : {}),
+    };
+  }
+
+  // ---- Learning: the line above the text box and the card ----
 
   signedOutEverywhere() {
     return filterRoutableHarnesses(this.availableHarnesses, this.authMap, { authBypass: this.config.authBypass })
       .allConfirmedSignedOut;
   }
 
-  /**
-   * Either button of the strip. It turns nothing on.
-   * @param {boolean} choose "Choose what to learn", not "No thanks"
-   * @param {any} cx Herdr's context
-   */
-  answerStrip(choose, cx) {
-    this.learnStrip = choose ? null : "declined";
-    this.saveLearnSettings({ learnAsked: true }, cx);
-    if (choose) this.openLearningCard(cx);
-    else this.editor.focus();
+  /** Whether the one line that says learning is on belongs on screen now. */
+  noticeIsDue() {
+    return (
+      (this.learning.places || this.learning.habits) &&
+      this.config.learnNoticeShown !== true &&
+      this.viewMode === "compose" &&
+      !this.dirty &&
+      !this.submitting &&
+      this.attachments.length === 0 &&
+      !this.error &&
+      !this.undoOffer &&
+      !this.signedOutEverywhere() &&
+      longTextNotice(this.text) === null
+    );
   }
 
   /** @param {any} cx Herdr's context */
@@ -1193,15 +2418,15 @@ export default class RouterModalView extends View {
   }
 
   /**
-   * Opening Settings reads the file again while there is a yes that may count, so that the card
-   * shows it. Before the first yes, and after Forget everything, no program is started and no
-   * file is read.
+   * Opening Settings reads the file again while a switch is on or one was turned off with
+   * something kept, so that the card shows it. After Forget everything no program is started and
+   * no file is read.
    * @param {any} cx Herdr's context
    */
   refreshCard(cx) {
     this.card = freshCard();
     if (this.isCheck || !yesMayCount(this.config)) return;
-    cx.spawn(async (/** @type {any} */ cx) => this.readLearning(cx, localFolders(this.startTarget)));
+    cx.spawn(async (/** @type {any} */ cx) => this.readLearning(cx));
   }
 
   /**
@@ -1252,7 +2477,8 @@ export default class RouterModalView extends View {
     this.recomputePlan();
     cx.notify();
     if (this.isCheck) return false;
-    const saved = await saveConfig(this.config, { learnPatch: patch });
+    const { learningBlockedByDamage } = this;
+    const saved = await saveConfig(this.config, { learnPatch: patch, learningBlockedByDamage });
     if (this.closed) return saved.ok;
     if (saved.ok) this.adoptLearnSettings(saved.config);
     else if (patch.learnPlaces || patch.learnHabits) this.adoptLearnSettings(before);
@@ -1277,46 +2503,48 @@ export default class RouterModalView extends View {
   async changeInCard(change, cx) {
     const plainFile = /** @param {string} path */ (path) =>
       plainFileState(path, /** @param {number} ms */ (ms) => cx.sleep(ms));
-    const outcome = await changeLearned(change, { plainFile, today: dayStamp(Date.now()) ?? "" });
+    const today = dayStamp(Date.now()) ?? "";
+    const outcome = await changeLearned(change, { plainFile, today, realHome: this.realHome });
     if (this.closed) return outcome.ok;
     if (outcome.store) this.learned = { ok: true, reason: "read", store: outcome.store, dropped: 0 };
-    if (!outcome.ok) this.tellCard(learnSaveFailure(outcome), cx);
+    if (!outcome.ok) this.tellCard(CARD_REFUSALS.get(outcome.reason) ?? learnSaveFailure(outcome), cx);
     this.applyLearning();
     this.recomputePlan();
     return outcome.ok;
   }
 
   /**
+   * Whether the person has this switch on, also while nothing learned can be used.
+   * @param {"places" | "habits"} which
+   */
+  switchedOn(which) {
+    return which === "places" ? this.config.learnPlaces : this.config.learnHabits;
+  }
+
+  /**
+   * One switch, at once and with no question. Off is a pause: what was learned stays in the file
+   * and is there again when it is turned on. Only Forget everything removes it.
    * @param {"places" | "habits"} which
    * @param {any} cx Herdr's context
    */
   toggleLearning(which, cx) {
     this.inCard(cx, async (cx) => {
-      const on = !this.learning[which];
       this.card.ask = null;
-      if (on) {
-        await this.readLearning(cx, localFolders(this.startTarget), true);
-        const patch = learnOnPatch(this.config, which, this.realHome);
-        if (!patch) return this.tellCard(LEARN_CARD.noHome, cx);
-        if (!(await this.saveLearnSettings(patch, cx))) return;
-      } else {
+      if (this.switchedOn(which)) {
         const now = Date.now();
         markForgotten(now);
-        if (!(await this.saveLearnSettings(learnOffPatch(which, now), cx))) return;
+        // The stamp says that the file may be looked at, so that Settings goes on showing what was kept.
+        const learnStamp = this.config.learnStamp ?? (this.learnedHomeError ? null : consentStamp(this.realHome));
+        await this.saveLearnSettings({ ...learnOffPatch(which, now), learnStamp }, cx);
+        return;
       }
-      if (learnSwitchQuestion(which, on, this.learned.store, dayStamp(Date.now()) ?? ""))
-        this.card.ask = { kind: "switch", which, on };
-    });
-  }
-
-  /**
-   * "Forget it" and "Start fresh".
-   * @param {"places" | "habits"} which
-   * @param {any} cx Herdr's context
-   */
-  dropLearned(which, cx) {
-    this.inCard(cx, async (cx) => {
-      if (await this.changeInCard(which === "places" ? forgetPlaces : forgetHabits, cx)) this.card.ask = null;
+      if (!this.realHome) await this.readLearning(cx);
+      if (!this.realHome) return this.tellCard(LEARN_CARD.noHome, cx);
+      const patch = learnOnPatch(this.config, which, this.realHome);
+      // The file does not say it is this account's. The stamp would claim it, and a press on a
+      // switch is no yes to that: only Forget everything lets go of such a file.
+      if (this.learnedHomeError === "other-home") delete patch.learnStamp;
+      if (await this.saveLearnSettings(patch, cx)) await this.readLearning(cx);
     });
   }
 
@@ -1333,7 +2561,10 @@ export default class RouterModalView extends View {
       );
       if (this.closed) return;
       this.card = { ...freshCard(), busy: true, message: this.card.message, failed: this.card.failed };
-      if (removed.ok) this.learned = { ok: true, reason: "absent", store: emptyLearned(), dropped: 0 };
+      if (removed.ok) {
+        this.learned = { ok: true, reason: "absent", store: emptyLearned(), dropped: 0 };
+        this.learnedHomeError = null;
+      }
       this.applyLearning();
       this.recomputePlan();
       if (!removed.ok) {
@@ -1346,31 +2577,44 @@ export default class RouterModalView extends View {
     this.inCard(cx, work);
   }
 
-  /** The open spaces on this computer that are no ticked place yet. */
-  listOpenSpaces() {
-    const { places, blocked } = this.learned.store;
-    const known = new Set([...places.filter((place) => place.approved).map((place) => place.path), ...blocked]);
-    const rows = new Map();
-    for (const space of spaces()) {
-      const real = this.realFolders.get(space.folder) ?? space.folder;
-      if (!space.machine && real && !known.has(real)) rows.set(real, { name: space.name, folder: space.folder });
-    }
-    this.card.spaces = [...rows.values()];
-    this.card.ticked = new Set();
-  }
-
-  /** @param {any} cx Herdr's context */
-  addTickedSpaces(cx) {
+  /**
+   * "Add folder…": any folder on this computer, wherever it lies. Picking it is the yes, so it also
+   * comes off the list of folders never to use.
+   * @param {any} cx Herdr's context
+   */
+  addFolder(cx) {
     this.inCard(cx, async (cx) => {
-      const real = await resolveRealPaths([...this.card.ticked], /** @param {number} ms */ (ms) => cx.sleep(ms));
+      /** @type {string | null} */
+      let picked = null;
+      try {
+        picked = await pickFolder({ prompt: `Add a project folder for ${DISPLAY_NAME}` });
+      } catch (err) {
+        return this.tellCard(
+          `Could not pick a folder: ${sanitizeForNetwork(/** @type {any} */ (err)?.message ?? err)}`,
+          cx,
+        );
+      }
+      if (this.closed || !picked) return;
+      const real = await resolveRealPaths([picked], /** @param {number} ms */ (ms) => cx.sleep(ms));
       if (this.closed) return;
-      if (!real) return this.tellCard("The folders could not be checked, so none was added. Try again.", cx);
+      const path = real?.paths[0] ?? null;
+      if (!path) return this.tellCard("That folder could not be checked, so it was not added. Try again.", cx);
       const today = dayStamp(Date.now()) ?? "";
-      const added = await this.changeInCard(
-        (store) => real.paths.reduce((had, path) => learnPlaceFromTick(had, path, today).store, store),
-        cx,
-      );
-      if (added) this.card.spaces = null;
+      /** @type {ReturnType<typeof addFolderPlace> | null} */
+      let done = null;
+      const saved = await this.changeInCard((store) => {
+        done = addFolderPlace(store, path, today);
+        return done.store;
+      }, cx);
+      if (this.closed || !saved || !done) return;
+      const name = cleanLabel(path.slice(path.lastIndexOf("/") + 1)) || "the folder";
+      if (done.why === "full") {
+        this.tellCard(`It keeps at most ${LEARN_LIMITS.maxPlaces} places. Remove one to add another.`, cx);
+      } else if (done.why) this.tellCard("That folder cannot be added.", cx);
+      else {
+        const allowed = done.unblocked ? " It is no longer on the list of folders never to use." : "";
+        this.tellCard(`Added ${name}. Auto may open work there.${allowed}`, cx, false);
+      }
     });
   }
 
@@ -1629,6 +2873,8 @@ export default class RouterModalView extends View {
   selectTarget(nextTarget, cx) {
     const machineChanged = nextTarget.machine !== this.target.machine;
     this.setTarget({ ...nextTarget }, "hand");
+    this.followDraft();
+    this.askAboutPlaces(cx);
     this.targetMenuOpen = false;
     this.error = null;
     if (machineChanged) {
@@ -1724,12 +2970,38 @@ export default class RouterModalView extends View {
   }
 
   selectLaunchMode(modeId, cx) {
-    if (modeId === "jev_qa" && !cloudRoutingOn(this.config, this.jevKeyStatus)) {
-      this.openDrawer("settings", cx);
-      return;
-    }
-    this.launchMode = modeId;
+    // "Translate" is what Always QA is called here too: going back to it is going back to the default.
+    const always = modeId === "translate" && this.config.defaultLaunchMode === "jev_qa";
+    this.launchMode = always ? "jev_qa" : modeId;
     this.error = null;
+    cx.notify();
+  }
+
+  /** How many settings of this launch the person set by hand. */
+  overrideCount() {
+    return countActiveOverrides({
+      harness: this.harness,
+      model: this.model,
+      effort: this.effort,
+      launchMode: this.launchMode,
+      defaultLaunchMode: this.config.defaultLaunchMode,
+      focusOnLaunch: this.focusOnLaunch,
+      defaultFocusOnLaunch: this.config.focusOnLaunch,
+      targetOrigin: this.targetOrigin,
+      placesOn: this.learning.places,
+    });
+  }
+
+  /**
+   * Opens or folds the Customize tray. The text box gives and takes the room, the window stays.
+   * @param {any} cx Herdr's context
+   */
+  toggleCustomize(cx) {
+    if (this.viewMode !== "compose" || this.noAgentsInstalled) return;
+    this.customizeOpen = !this.customizeOpen;
+    this.editorHeight = Math.max(80, this.editorHeight + (this.customizeOpen ? -TRAY_HEIGHT : TRAY_HEIGHT));
+    this.modelMenuOpen = false;
+    this.editor.focus();
     cx.notify();
   }
 
@@ -1738,12 +3010,14 @@ export default class RouterModalView extends View {
     this.model = "auto";
     this.effort = "auto";
     this.launchMode = this.config.defaultLaunchMode;
+    this.focusOnLaunch = this.config.focusOnLaunch;
     this.modelMenuOpen = false;
     this.error = null;
-    if (this.learning.places && this.targetOrigin === "hand") {
+    if (this.targetOrigin === "hand") {
       const machineChanged = this.target.machine !== this.startTarget.machine;
       this.setTarget(this.startTarget, "start");
       this.followDraft();
+      this.askAboutPlaces(cx);
       if (machineChanged) this.refreshInstalledAgents(cx);
     }
     this.recomputePlan();
@@ -1759,8 +3033,7 @@ export default class RouterModalView extends View {
       const p = String(raw ?? "").trim();
       if (!p || seen.has(p) || this.attachments.length >= 8) continue;
       seen.add(p);
-      const name = p.split(/[\\/]/).pop() || p;
-      this.attachments.push({ path: p, name, isImage: IMAGE_EXT_RE.test(name) });
+      this.attachments.push(asAttachment(p));
       added = true;
     }
     if (added) {
@@ -1837,10 +3110,14 @@ export default class RouterModalView extends View {
     if ("defaultLaunchMode" in patch) this.launchMode = next.defaultLaunchMode;
     if ("focusOnLaunch" in patch) this.focusOnLaunch = next.focusOnLaunch;
     this.recomputePlan();
+    // Jev may have been switched on or off: its word about the folder comes and goes with that.
+    this.followDraft();
+    this.askAboutPlaces(cx);
     cx.notify();
     if (!this.isCheck) {
       cx.spawn(async (cx) => {
-        const res = await saveConfig(next, { learnPatch: {} });
+        const { learningBlockedByDamage } = this;
+        const res = await saveConfig(next, { learnPatch: {}, learningBlockedByDamage });
         if (this.closed) return;
         if (res.ok) this.adoptLearnSettings(res.config);
         else {
@@ -1897,17 +3174,22 @@ export default class RouterModalView extends View {
 
   // ---- Submit & Pure-Herdr Corner Runner Handoff ----
 
-  buildJob(forceRaw = false) {
+  /**
+   * The whole job: what was in the box at Enter, and where that goes now.
+   * @param {boolean} [forceRaw]
+   * @param {ReturnType<typeof this.draftAtEnter>} [asked]
+   */
+  buildJob(forceRaw = false, asked = this.draftAtEnter(forceRaw)) {
+    return { ...asked, ...this.targetFields(asked) };
+  }
+
+  /** The job but for where it goes: that may still change in the moment after Enter. */
+  draftAtEnter(forceRaw = false) {
     const trimmed = this.text.trim();
     const cachedJev = this.matchingCachedJev();
 
     return {
       rawPrompt: trimmed,
-      spaceId: this.target.spaceId,
-      spaceName: this.target.spaceName,
-      machine: this.target.machine,
-      folder: this.target.folder,
-      createNewSpace: this.target.createNewSpace,
       overrideHarness: this.harness,
       overrideModel: this.model,
       overrideEffort: this.effort,
@@ -1926,7 +3208,7 @@ export default class RouterModalView extends View {
       attachments: this.attachments.map((a) => a.path),
       hasImages: this.hasImages(),
       cachedJev,
-      existingTabNames: this.target.createNewSpace ? [] : tabNamesIn(this.target.spaceId),
+      undo: this.currentRestore(),
       ...this.learningFields(),
     };
   }
@@ -1965,9 +3247,59 @@ export default class RouterModalView extends View {
     this.draftTimer?.cancel();
     // The launch step decides whether a rewrite is possible and tells the person why not, so the
     // job carries the mode they chose.
-    const job = { ...this.buildJob(forceRaw), id: decision.jobId };
-    if (this.targetOrigin === "auto" && !this.submitting) this.checkPlaceThenLaunch(job, cx);
+    const asked = { ...this.draftAtEnter(forceRaw), id: decision.jobId };
+    if (this.placeJevPending && !this.submitting) this.waitForPlace(asked, cx);
+    else this.sendJob(asked, cx);
+  }
+
+  /**
+   * @param {any} asked the job without its target
+   * @param {any} cx Herdr's context
+   */
+  sendJob(asked, cx) {
+    const job = this.buildJob(false, asked);
+    // A place Auto picked, and one the person took from the chip, was not opened by them today.
+    if (this.target.auto && !this.submitting) this.checkPlaceThenLaunch(job, cx);
     else this.launchJob(job, cx);
+  }
+
+  /**
+   * Enter came before Jev said which folder is meant: its answer is waited for a moment. One that
+   * comes later no longer counts, and the launch goes where the screen said. Esc takes it back.
+   * @param {any} asked the job without its target, as it was at Enter
+   * @param {any} cx Herdr's context
+   */
+  waitForPlace(asked, cx) {
+    const check = {};
+    this.placeCheck = check;
+    this.submitting = true;
+    this.rawInFlight = true;
+    this.error = null;
+    this.stageText = PLACE_CHECK_TEXT;
+    const answered = new Promise((/** @type {(over: null) => void} */ resolve) => {
+      this.placeJevSettled = () => resolve(null);
+    });
+    if (this.placeJevTimer) {
+      this.placeJevTimer.cancel();
+      this.placeJevTimer = null;
+      this.runPlaceCheck(this.placeJevSeq, cx);
+    }
+    cx.notify();
+    cx.spawn(async (/** @type {any} */ cx) => {
+      await settledWithin(answered, LEARN_LIMITS.jevEnterWaitMs, /** @param {number} ms */ (ms) => cx.sleep(ms));
+      if (this.closed || this.placeCheck !== check) return;
+      const inTime = !this.placeJevPending;
+      this.placeJevSeq += 1;
+      this.placeJevPending = false;
+      this.placeJevSettled = null;
+      this.stopPlaceCheck();
+      if (inTime) {
+        this.followDraft(asked.rawPrompt);
+        this.shownTarget = this.target;
+      }
+      this.sendJob(asked, cx);
+      cx.notify();
+    });
   }
 
   /**
@@ -2011,12 +3343,15 @@ export default class RouterModalView extends View {
    */
   launchJob(job, cx) {
     this.rawInFlight = job.launchMode === "raw";
+    this.launchedHere = true;
 
     const gate = shouldTranslatePrompt(job.rawPrompt, {
       launchMode: job.launchMode,
       cachedJev: job.cachedJev,
       hasImages: job.hasImages,
       attachmentCount: job.attachments.length,
+      placeCandidates: job.placeCandidates,
+      canJudgePlaceWithRewrite: Boolean(job.placeCandidates),
     });
 
     // When translation is actually needed, hand off to our pure-Herdr 320x46 floating corner
@@ -2031,17 +3366,22 @@ export default class RouterModalView extends View {
 
       const openRunnerPill = () => {
         const jobId = stageRunnerJob(setShared);
-        const yOffset = (runnerSlotSeq++ % 4) * 56;
-        openOverlay({
-          mod: MOD_SLUG,
-          props: { role: "runner", jobId, job },
-          kind: "window",
-          frame: "none",
-          key: `${RUNNER_WIN_KEY}.${jobId}`,
-          width: 320,
-          height: 46,
-          at: { x: 24, y: 24 + yOffset },
-        });
+        const cornerSlot = claimCornerSlot();
+        try {
+          openOverlay({
+            mod: MOD_SLUG,
+            props: { role: "runner", jobId, job, cornerSlot },
+            kind: "window",
+            frame: "none",
+            key: `${RUNNER_WIN_KEY}.${jobId}`,
+            width: 320,
+            height: 46,
+            at: cornerPosition(cornerSlot),
+          });
+        } catch (err) {
+          releaseCornerSlot(cornerSlot);
+          throw err;
+        }
       };
 
       if (workerAlive(shared)) {
@@ -2068,7 +3408,9 @@ export default class RouterModalView extends View {
 
     // Raw mode, or a prompt that needs no rewrite (or fallback if runner window unavailable).
     const seq = ++this.activeSubmitSeq;
+    const launch = followLaunch(job);
     this.submitting = true;
+    this.movePreview = null;
     this.error = null;
     this.stageText = gate.translate ? "Translating brief…" : "Launching…";
     cx.notify();
@@ -2083,10 +3425,26 @@ export default class RouterModalView extends View {
             cx.notify();
           },
           // A launch overtaken by "Launch Raw Now" is told to stop, so it opens no tab of its own.
-          { sleep: (ms) => cx.sleep(ms), isCancelled: () => !launchStillCurrent(seq, this) },
+          {
+            sleep: (ms) => cx.sleep(ms),
+            isCancelled: () => !launchStillCurrent(seq, this),
+            ...launch.hooks,
+            ...this.placeHooks(job, cx),
+          },
         );
-        const saved = saveLearning(job, res, cx);
+        const saved = launch.learn(res, cx);
         if (!launchStillCurrent(seq, this)) return;
+        if (res?.cancelled) {
+          // Taken back while the folder was shown, or the folder is not there. The draft stays.
+          this.submitting = false;
+          this.stageText = "";
+          if (res.placeMissing) {
+            this.placeFailure = missingPlace(res.place, res.found);
+            this.error = this.placeFailure.short;
+          }
+          cx.notify();
+          return;
+        }
         // Waited for, because closing cancels this window's pending file calls: a clear lost
         // that way brings the text just launched back the next time the dialog opens.
         await Promise.all([this.clearDraft(cx), saved]);
@@ -2098,6 +3456,8 @@ export default class RouterModalView extends View {
         this.stageText = "";
         this.error = sanitizeForNetwork(err?.message ?? err ?? `${DISPLAY_NAME} launch failed.`);
         cx.notify();
+      } finally {
+        launch.finished();
       }
     });
   }
@@ -2115,6 +3475,7 @@ export default class RouterModalView extends View {
     });
     cx.notify();
 
+    const launch = followLaunch(req);
     cx.spawn(async (cx) => {
       try {
         // Re-hydrate live harnesses, auth/model discovery cache, and user slots since
@@ -2148,13 +3509,13 @@ export default class RouterModalView extends View {
             });
             cx.notify();
           },
-          { sleep: (ms) => cx.sleep(ms) },
+          { sleep: (ms) => cx.sleep(ms), ...launch.hooks },
         );
-        saveLearning(hydratedJob, res, cx);
+        launch.learn(res, cx);
         const cur = shared(DRAFT_SHARED_KEY);
         if (!cur || cur.text === req.rawPrompt) {
           setShared(DRAFT_SHARED_KEY, null);
-          saveDraft(null).catch(() => null);
+          await settledWithin(saveDraft(null), DRAFT_CLEAR_WAIT_MS, (ms) => cx.sleep(ms));
         }
       } catch (err) {
         const msg = sanitizeForNetwork(err?.message ?? err ?? `${DISPLAY_NAME} failed.`);
@@ -2168,6 +3529,7 @@ export default class RouterModalView extends View {
           timeout: 8000,
         });
       } finally {
+        launch.finished();
         this.activeJobs = Math.max(0, this.activeJobs - 1);
         setJobStatus(
           setShared,
@@ -2195,6 +3557,11 @@ export default class RouterModalView extends View {
         cx.stop_propagation();
         return;
       }
+      if (this.movePreview) {
+        this.movePreview.choose("cancel", cx);
+        cx.stop_propagation();
+        return;
+      }
       if (this.placeCheck) {
         this.stopPlaceCheck();
         cx.stop_propagation();
@@ -2205,6 +3572,13 @@ export default class RouterModalView extends View {
         this.closeModal();
         cx.stop_propagation();
       }
+      return;
+    }
+    const mac = win()?.platform === "macos";
+    const { platform, control, alt } = e.modifiers ?? {};
+    if (e.key === ";" && !alt && (mac ? platform && !control : control && !platform)) {
+      cx.stop_propagation();
+      this.toggleCustomize(cx);
       return;
     }
     if (e.key === "enter" && this.viewMode === "compose" && !e.modifiers?.shift && !this.noAgentsInstalled) {
@@ -3101,7 +4475,7 @@ export default class RouterModalView extends View {
                     .text_color(t.muted)
                     .child(
                       jevOn
-                        ? "Jev routes your text. The Jev QA mode can be used."
+                        ? "Jev routes your text, and checks rewrites when a task is large or unclear."
                         : this.jevKeyStatus.available
                           ? "A TypeSafe key was found. Routing stays local until you turn Jev on."
                           : this.jevLapsed
@@ -3202,16 +4576,11 @@ export default class RouterModalView extends View {
             .justify_between()
             .child(
               v_flex()
+                .flex_1()
+                .min_w(0)
                 .gap(1)
                 .child(div().text_size(12).font_medium().text_color(t.foreground).child("Default mode"))
-                .child(
-                  div()
-                    .text_size(11)
-                    .text_color(t.dim)
-                    .child(
-                      "Translate rewrites a rough prompt and sends short, clear ones as typed. Raw sends your words as typed.",
-                    ),
-                ),
+                .child(div().text_size(11).text_color(t.dim).child(settingsModeNote(this.config.defaultLaunchMode))),
             )
             .child(
               h_flex()
@@ -3242,7 +4611,7 @@ export default class RouterModalView extends View {
                       )
                       .on_mouse_down("left", stop)
                       .on_click((_e, cx) => this.updateConfigPatch({ defaultLaunchMode: m.id }, cx))
-                      .child(m.short);
+                      .child(/** @type {Record<string, string>} */ (SETTINGS_MODE_LABELS)[m.id] ?? m.short);
                   }),
                 ),
             ),
@@ -3305,13 +4674,15 @@ export default class RouterModalView extends View {
   learningRows(t, togglePill) {
     const { store } = this.learned;
     const { card } = this;
-    const { why } = learningState(this.config, this.realHome, win()?.platform);
-    // Until the file was read, a switch that is on is not yet known not to count.
-    const waiting = why === "no-home" && !this.learnedLoaded;
-    const rows = waiting
-      ? []
-      : learnCardNotes({ why, read: this.learned }).map((note) => smallText(t, note, t.foreground));
+    const { why } = this.learning;
+    if (why === "damaged") return [smallText(t, LEARN_DAMAGED_NOTE, t.foreground).id("zs-learn-damaged")];
+    // A switch the person has on is never called off, also while nothing learned can be used.
+    const anyOn = this.config.learnPlaces || this.config.learnHabits;
+    const rows = learnCardNotes({ why, read: this.learned })
+      .filter((note) => !anyOn || note !== LEARN_CARD.off)
+      .map((note) => smallText(t, note, t.foreground));
     if (why === "windows") return rows;
+    rows.unshift(smallText(t, LEARN_CARD.privacy, t.muted).id("zs-learn-privacy"));
     const today = dayStamp(Date.now()) ?? "";
 
     /**
@@ -3320,7 +4691,7 @@ export default class RouterModalView extends View {
      * @param {string} text
      */
     const switchRow = (which, label, text) => {
-      const on = this.learning[which];
+      const on = this.switchedOn(which);
       const words = v_flex()
         .flex_1()
         .min_w(0)
@@ -3356,29 +4727,14 @@ export default class RouterModalView extends View {
         .border_color(t.accent)
         .child(smallText(t, text, t.foreground))
         .child(h_flex().gap(8).children(buttons));
-    /** @param {(cx: any) => void} [first] */
-    const closeQuestion = (first) => /** @param {any} cx */ (cx) => {
-      first?.(cx);
-      this.card.ask = null;
-      cx.notify();
-    };
-    /** @param {"places" | "habits"} which */
-    const switchQuestion = (which) => {
-      if (card.ask?.kind !== "switch" || card.ask.which !== which) return [];
-      const said = learnSwitchQuestion(which, card.ask.on, store, today);
-      if (!said) return [];
-      return [
-        question(`zs-learn-ask-${which}`, said.text, [
-          smallButton(t, "zs-learn-keep", said.keep, closeQuestion()),
-          smallButton(t, "zs-learn-drop", said.drop, (cx) => this.dropLearned(which, cx)),
-        ]),
-      ];
-    };
-
-    rows.push(switchRow("places", "Places", LEARN_CARD.places), ...switchQuestion("places"));
-    if (this.learning.places) rows.push(...this.spaceChecklist(t));
-    rows.push(switchRow("habits", "Habits", LEARN_CARD.habits), ...switchQuestion("habits"));
-    if (this.learning.habits) rows.push(...this.startQuestion(t));
+    rows.push(switchRow("places", "Places", LEARN_CARD.places));
+    if (this.config.learnPlaces) {
+      rows.push(
+        h_flex().child(smallButton(t, "zs-learn-add-folder", LEARN_CARD.addFolder, (cx) => this.addFolder(cx))),
+      );
+    }
+    rows.push(switchRow("habits", "Habits", LEARN_CARD.habits));
+    if (this.config.learnHabits) rows.push(...this.defaultAgentRow(t));
 
     if (card.message)
       rows.push(smallText(t, card.message, card.failed ? t.blocked : t.foreground).id("zs-learn-message"));
@@ -3392,17 +4748,20 @@ export default class RouterModalView extends View {
     if (store.blocked.length > 0) rows.push(...this.neverList(t));
 
     // There is something to remove when the file was found, whatever is in it, or when it was not
-    // looked at because the yes in the settings is another account's or to another wording.
+    // looked at although the settings speak of one.
     const found = this.learnedSeen && this.learned.reason !== "absent";
     const unseen = this.config.learnStamp && !this.learnedSeen && (this.learnedLoaded || !yesMayCount(this.config));
     if (card.ask?.kind === "forget") {
       rows.push(
         question("zs-learn-ask-forget", forgetQuestion(store, today, this.config.learnStart), [
           smallButton(t, "zs-learn-forget-yes", LEARN_CARD.forget, (cx) => this.forgetEverything(cx)),
-          smallButton(t, "zs-learn-forget-no", "Cancel", closeQuestion()),
+          smallButton(t, "zs-learn-forget-no", "Cancel", (cx) => {
+            this.card.ask = null;
+            cx.notify();
+          }),
         ]),
       );
-    } else if (found || unseen || this.learning.places || this.learning.habits) {
+    } else if (found || unseen || anyOn) {
       rows.push(
         h_flex().child(
           smallButton(t, "zs-learn-forget", LEARN_CARD.forget, (cx) => {
@@ -3416,69 +4775,14 @@ export default class RouterModalView extends View {
   }
 
   /**
-   * "Add open spaces": a checklist with nothing ticked.
+   * The agent Auto starts from until habits form. ZeroShot's own choice stands unless the person
+   * picks one, so there is nothing to answer here.
    * @param {any} t the theme
    * @returns {any[]}
    */
-  spaceChecklist(t) {
-    const { card } = this;
-    if (!card.spaces) {
-      const open = smallButton(t, "zs-learn-spaces", LEARN_CARD.addSpaces, (cx) => {
-        this.listOpenSpaces();
-        cx.notify();
-      });
-      return [h_flex().child(open)];
-    }
-    const buttons = [
-      smallButton(t, "zs-learn-spaces-cancel", card.spaces.length > 0 ? "Cancel" : "Close", (cx) => {
-        this.card.spaces = null;
-        cx.notify();
-      }),
-    ];
-    if (card.ticked.size > 0) {
-      const label = `Add ${countOf(card.ticked.size, "place")}`;
-      buttons.unshift(smallButton(t, "zs-learn-spaces-add", label, (cx) => this.addTickedSpaces(cx)));
-    }
-    const lines = card.spaces.map(({ name, folder }, at) => {
-      const ticked = card.ticked.has(folder);
-      const box = h_flex()
-        .size(14)
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(3)
-        .border_1()
-        .border_color(ticked ? t.accent : t.input);
-      if (ticked) box.child(svg(modIcon("check")).size(10).text_color(t.accent));
-      return listRow(t, `zs-learn-space-${at}`, (cx) => {
-        if (ticked) card.ticked.delete(folder);
-        else card.ticked.add(folder);
-        cx.notify();
-      })
-        .child(box)
-        .child(div().flex_none().max_w(260).truncate().text_size(12).text_color(t.foreground).child(cleanLabel(name)))
-        .child(
-          div()
-            .flex_1()
-            .min_w(0)
-            .truncate()
-            .text_size(11)
-            .text_color(t.dim)
-            .child(`in ${parentLabel(folder, home())}`),
-        );
-    });
-    if (lines.length === 0) lines.push(smallText(t, LEARN_CARD.noSpaces));
-    return [v_flex().gap(2).children(lines), h_flex().gap(8).children(buttons)];
-  }
-
-  /**
-   * "Until it learns my picks, Auto starts from:"
-   * @param {any} t the theme
-   * @returns {any[]}
-   */
-  startQuestion(t) {
+  defaultAgentRow(t) {
     const pool = filterRoutableHarnesses(this.availableHarnesses, this.authMap, { authBypass: this.config.authBypass });
-    const chosen = this.config.learnStart;
+    const chosen = this.config.learnStart ?? LEARN_START_BUILTIN;
     const choices = startChoices(pool.hasUsableRoutable ? pool.routable.map((h) => h.id) : [], chosen);
     if (choices.length === 0) return [];
     /**
@@ -3492,16 +4796,16 @@ export default class RouterModalView extends View {
       return id === chosen ? button.border_color(t.accent).bg(t.selected) : button.text_color(t.muted);
     };
     return [
-      smallText(t, LEARN_CARD.start, t.foreground),
+      smallText(t, LEARN_CARD.defaultAgent, t.foreground),
       h_flex()
         .flex_wrap()
         .gap(6)
         .children([
+          pill(LEARN_START_BUILTIN, LEARN_CARD.defaultAgentBuiltin),
           ...choices.map(({ id, usable }) => {
             const name = cleanLabel(harnessById(id, this.availableHarnesses).label, 40);
             return pill(id, usable ? name : `${name} (not available)`);
           }),
-          pill(LEARN_START_BUILTIN, LEARN_CARD.startBuiltin),
         ]),
     ];
   }
@@ -3693,33 +4997,402 @@ export default class RouterModalView extends View {
   }
 
   /**
-   * The strip that offers learning, above the text box. It never takes the keyboard by itself.
+   * The one time the dialog says that learning is on. There is nothing to answer, it takes no
+   * keyboard, and it goes with the first letter typed.
    * @param {any} t the theme
    */
-  renderLearnStrip(t) {
-    const declined = this.learnStrip === "declined";
-    const strip = h_flex()
-      .id("zs-learn-strip")
+  renderLearnNotice(t) {
+    this.noticeDrawn = true;
+    const settingsLink = textLink(t, "zs-learn-notice-settings", "Settings", (cx) => {
+      this.saveLearnSettings({ learnNoticeShown: true }, cx);
+      this.openLearningCard(cx);
+    });
+    return lineAboveEditor(t, "zs-learn-notice", LEARN_PASSIVE_NOTICE, settingsLink);
+  }
+
+  /**
+   * Says that an undone launch is closed while another draft is in the box, and offers its text.
+   * @param {any} t the theme
+   */
+  renderUndoOffer(t) {
+    const restoreLink = textLink(t, "zs-undo-restore", "Restore previous draft", (cx) => this.swapUndoOffer(cx));
+    const dismissLink = textLink(t, "zs-undo-dismiss", "Dismiss", (cx) => this.dismissUndoOffer(cx)).text_color(t.dim);
+    const label = this.undoOffer?.sessionKept ? "Session still open ·" : "Session closed ·";
+    return lineAboveEditor(t, "zs-undo-restore-banner", label, restoreLink).child(dismissLink);
+  }
+
+  // ---- The Customize tray ----
+
+  /**
+   * Go to the new tab at launch, or leave it in the background: for this launch alone.
+   * @param {any} t the theme
+   */
+  renderFocusToggle(t) {
+    const focus = this.focusOnLaunch;
+    return h_flex()
+      .id("zs-focus-toggle")
+      .w(96)
+      .h(32)
       .flex_none()
-      .px(16)
-      .py(8)
-      .gap(12)
       .items_center()
-      .border_b(1)
+      .justify_center()
+      .rounded(7)
+      .border_1()
+      .border_color(focus ? t.border : t.accent)
+      .bg(focus ? t.background : t.selected)
+      .text_size(11.5)
+      .text_color(focus ? t.muted : t.foreground)
+      .cursor_pointer()
+      .hover(/** @param {any} s */ (s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(
+        focus
+          ? "Switches focus to the new tab on launch (click for background)"
+          : "Launches quietly in the background without moving focus",
+      )
+      .on_mouse_down("left", stop)
+      .on_click(
+        /** @type {(event: any, cx: any) => void} */ (
+          (_e, cx) => {
+            this.focusOnLaunch = !this.focusOnLaunch;
+            cx.notify();
+          }
+        ),
+      )
+      .child(focus ? "Focus" : "Background");
+  }
+
+  /**
+   * Two rows at a fixed height: the agent and its model, then effort, mode and focus.
+   * @param {any} t the theme
+   */
+  renderTray(t) {
+    const installed = this.availableHarnesses;
+    const selectedModel = modelById(this.model, this.config.extraModels, this.discoveredModels);
+    const supportedEfforts = supportedEffortsForSelection(
+      this.harness,
+      this.model,
+      this.config.extraModels,
+      this.discoveredModels,
+    );
+    const visibleHarnesses = [
+      { id: "auto", short: "Auto", desc: "Auto-route across your signed-in coding agents." },
+      ...installed,
+    ];
+
+    const harnessGroup = h_flex()
+      .id("zs-harness-group")
+      .h(32)
+      .flex_none()
+      .max_w(450)
+      .overflow_x_scroll()
+      .p(2)
+      .gap(2)
+      .rounded(7)
+      .bg(t.background)
+      .border_1()
       .border_color(t.border)
-      .bg(t.surface)
+      .children(
+        visibleHarnesses.map((h) => {
+          const active = this.harness === h.id;
+          const authSt = h.id !== "auto" ? this.authMap?.[h.id]?.status : null;
+          const isSignedOut = authSt === "signed_out" && !this.config.authBypass;
+          const tip = isSignedOut
+            ? `${h.label} is signed out, skipped in Auto mode (sign in via Settings)`
+            : h.desc || h.label;
+
+          return h_flex()
+            .id(`zs-h-${h.id}`)
+            .flex_none()
+            .min_w(0)
+            .h_full()
+            .gap(5)
+            .px(8)
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .bg(active ? t.raised : t.background)
+            .when(active, (el) => el.border_1().border_color(t.input).font_semibold())
+            .text_size(11.5)
+            .text_color(active ? t.foreground : isSignedOut ? t.dim : t.muted)
+            .cursor_pointer()
+            .hover((s) => s.text_color(t.foreground).when(!active, (x) => x.bg(t.hover)))
+            .tooltip(tip)
+            .on_mouse_down("left", stop)
+            .on_click((_e, cx) => this.selectHarness(h.id, cx))
+            .when(h.id !== "auto", (el) => el.child(harnessMark(h.id, 12, t, installed, isSignedOut)))
+            .child(div().truncate().child(h.short))
+            .when(authSt === "ready" || isSignedOut, (el) =>
+              el.child(
+                div()
+                  .size(5)
+                  .rounded_full()
+                  .flex_none()
+                  .bg(authSt === "ready" ? t.done : t.working),
+              ),
+            );
+        }),
+      );
+
+    const modelLabel = selectedModel
+      ? selectedModel.label
+      : this.harness === "auto"
+        ? "Auto · Best fit"
+        : `Auto · ${harnessById(this.harness, installed).short}`;
+
+    const modelTrigger = h_flex()
+      .id("zs-model-trigger")
+      .w_full()
+      .min_w(0)
+      .h(32)
+      .px(10)
+      .gap(8)
+      .items_center()
+      .rounded(7)
+      .border_1()
+      .border_color(this.modelMenuOpen ? t.accent : t.input)
+      .bg(t.background)
+      .hover((s) => s.bg(t.hover))
+      .cursor_pointer()
+      .tooltip("Pick a model, or leave it on Auto")
+      .child(
+        harnessMark(
+          selectedModel ? selectedModel.harness : this.harness,
+          13,
+          t,
+          installed,
+          !selectedModel && this.harness === "auto",
+        ),
+      )
       .child(
         div()
           .flex_1()
           .min_w(0)
-          .text_size(11.5)
-          .text_color(t.muted)
-          .child(declined ? LEARN_STRIP.declined : LEARN_STRIP.text),
+          .truncate()
+          .text_size(12)
+          .font_medium()
+          .text_color(selectedModel ? t.foreground : t.muted)
+          .child(modelLabel),
+      )
+      .child(svg(modIcon("chevron-down")).size(12).flex_none().text_color(t.dim));
+
+    const effortBar = h_flex()
+      .id("zs-effort-group")
+      .flex_1()
+      .min_w(0)
+      .h(32)
+      .p(2)
+      .gap(2)
+      .rounded(7)
+      .bg(t.background)
+      .border_1()
+      .border_color(t.border)
+      .children(
+        EFFORT_LEVELS.map((lvl) => {
+          const enabled = lvl.id === "auto" || supportedEfforts.includes(lvl.id);
+          const active = this.effort === lvl.id;
+          return h_flex()
+            .id(`zs-eff-${lvl.id}`)
+            .flex_1()
+            .min_w(0)
+            .h_full()
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .text_size(11.5)
+            .when(active, (el) =>
+              el.bg(t.raised).border_1().border_color(t.input).font_semibold().text_color(t.foreground),
+            )
+            .when(!active && enabled, (el) =>
+              el
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground)),
+            )
+            .when(!enabled, (el) => el.text_color(t.dim).opacity(0.38))
+            .tooltip(enabled ? lvl.desc : `${lvl.label} is not supported by the chosen model`)
+            .when(enabled, (el) => el.on_mouse_down("left", stop).on_click((_e, cx) => this.selectEffort(lvl.id, cx)))
+            .child(lvl.short);
+        }),
       );
-    if (declined) return strip;
-    return strip
-      .child(smallButton(t, "zs-learn-choose", LEARN_STRIP.choose, (cx) => this.answerStrip(true, cx)))
-      .child(smallButton(t, "zs-learn-decline", LEARN_STRIP.decline, (cx) => this.answerStrip(false, cx)));
+
+    const pipelineGroup = h_flex()
+      .id("zs-pipeline-group")
+      .w(150)
+      .h(32)
+      .flex_none()
+      .p(2)
+      .gap(2)
+      .rounded(7)
+      .bg(t.background)
+      .border_1()
+      .border_color(t.border)
+      .children(
+        LAUNCH_MODES.filter((m) => COMPOSE_MODE_IDS.includes(m.id)).map((m) => {
+          // Always QA is a kind of Translate, set in Settings.
+          const active = this.launchMode === m.id || (m.id === "translate" && this.launchMode === "jev_qa");
+          return h_flex()
+            .id(`zs-pipe-${m.id}`)
+            .flex_1()
+            .min_w(0)
+            .h_full()
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .text_size(11.5)
+            .cursor_pointer()
+            .when(active, (el) =>
+              el.bg(t.raised).border_1().border_color(t.input).font_semibold().text_color(t.foreground),
+            )
+            .when(!active, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+            .tooltip(m.desc)
+            .on_mouse_down("left", stop)
+            .on_click((_e, cx) => this.selectLaunchMode(m.id, cx))
+            .child(m.short);
+        }),
+      );
+
+    return v_flex()
+      .id("zs-controls")
+      .h(TRAY_HEIGHT)
+      .flex_none()
+      .px(18)
+      .py(10)
+      .gap(8)
+      .border_t(1)
+      .border_color(t.border)
+      .bg(t.surface)
+      .child(
+        h_flex()
+          .h(32)
+          .gap(10)
+          .items_center()
+          .child(div().w(50).flex_none().text_size(11.5).font_medium().text_color(t.muted).child("Agent"))
+          .child(harnessGroup)
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .child(
+                Popover.new("zs-model-menu")
+                  .anchor("top_right")
+                  .open(this.modelMenuOpen)
+                  .on_open_change((open, cx) => {
+                    this.modelMenuOpen = Boolean(open);
+                    if (!this.modelMenuOpen) this.editor.focus();
+                    cx.notify();
+                  })
+                  .trigger(modelTrigger)
+                  .content(this.renderModelPopover(t)),
+              ),
+          ),
+      )
+      .child(
+        h_flex()
+          .h(32)
+          .gap(10)
+          .items_center()
+          .child(div().w(50).flex_none().text_size(11.5).font_medium().text_color(t.muted).child("Effort"))
+          .child(effortBar)
+          .child(pipelineGroup)
+          .child(this.renderFocusToggle(t)),
+      );
+  }
+
+  /**
+   * The button in the header that opens the tray, with how many settings are not on Auto.
+   * @param {any} t the theme
+   * @param {number} count
+   * @param {string} shortcut
+   */
+  renderCustomizeToggle(t, count, shortcut) {
+    const open = this.customizeOpen;
+    return h_flex()
+      .id("zs-customize-toggle")
+      .h(26)
+      .px(9)
+      .gap(5)
+      .flex_none()
+      .items_center()
+      .rounded(6)
+      .border_1()
+      .border_color(open || count > 0 ? t.accent : t.border)
+      .bg(open ? t.selected : t.chrome)
+      .text_size(11.5)
+      .text_color(open || count > 0 ? t.foreground : t.muted)
+      .cursor_pointer()
+      .hover(/** @param {any} s */ (s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(`Agent, model, effort and mode for this launch (${shortcut})`)
+      .on_mouse_down("left", stop)
+      .on_click(/** @type {(event: any, cx: any) => void} */ ((_e, cx) => this.toggleCustomize(cx)))
+      .child(count > 0 ? `Customize · ${count}` : "Customize");
+  }
+
+  /** What the footer says while no draft gives it a route: the settings that are locked, if any. */
+  idleRouteText() {
+    const effort = EFFORT_LEVELS.find((level) => level.id === this.effort);
+    const model = modelById(this.model, this.config.extraModels, this.discoveredModels);
+    const locked = [
+      this.harness === "auto" ? "" : harnessById(this.harness, this.availableHarnesses).short,
+      model?.short ?? model?.label ?? "",
+      this.effort === "auto" ? "" : (effort?.short ?? this.effort),
+    ].filter(Boolean);
+    if (locked.length > 0) return `Locked: ${locked.join(" · ")}`;
+    return cloudRoutingOn(this.config, this.jevKeyStatus)
+      ? "⚡ Jev is on · Type to see the route"
+      : "Routing on this computer · Type to see the route";
+  }
+
+  /**
+   * The footer's second line: the place the draft may mean, or the habit in use.
+   * @param {any} t the theme
+   * @param {boolean} rewriteJudges
+   * @returns {any} null when there is nothing to say
+   */
+  renderPlaceHint(t, rewriteJudges) {
+    if (this.submitting || this.error) return null;
+    // While Jev is being asked nothing is said: its answer would take the words back again.
+    /** @type {any[]} */
+    const [candidate = null] = this.placeJevPending ? [] : this.openCandidates();
+    const hint = footerPlaceHint({
+      mode: this.launchMode,
+      rawNoJudgeCandidate: rewriteJudges ? null : candidate,
+      rewriteJudgeCandidate: rewriteJudges ? candidate : null,
+      habitLine: learnFooterLine(this.routePlan, this.kindCache?.kind),
+    });
+    if (!hint) return null;
+    if (hint.kind === "chip") {
+      return footerNote(t, "zs-place-chip", hint.text, "Click to open the work in that folder", (cx) =>
+        this.takePlace(hint.place, cx),
+      );
+    }
+    if (hint.kind === "rewrite-hint") {
+      return div()
+        .id("zs-place-rewrite-hint")
+        .w_full()
+        .min_w(0)
+        .truncate()
+        .text_size(11)
+        .text_color(t.dim)
+        .child(hint.text);
+    }
+    return footerNote(t, "zs-learn-note", hint.text, learnFooterTip(this.planWithoutHabit), (cx) =>
+      this.openLearningCard(cx),
+    );
+  }
+
+  /**
+   * The footer's buttons while it shows where the work is about to open.
+   * @param {any} t the theme
+   */
+  renderMoveChoice(t) {
+    const move = this.movePreview;
+    return h_flex()
+      .flex_none()
+      .gap(8)
+      .child(
+        smallButton(t, "zs-move-stay", `Stay in ${shortenMiddle(move.fromName, 110)}`, (cx) => move.choose("stay", cx)),
+      )
+      .child(smallButton(t, "zs-move-cancel", "Cancel", (cx) => move.choose("cancel", cx)));
   }
 
   renderHistoryTab(t) {
@@ -3867,29 +5540,25 @@ export default class RouterModalView extends View {
     const t = theme();
     const installed = this.availableHarnesses;
     const authPool = filterRoutableHarnesses(installed, this.authMap, { authBypass: this.config.authBypass });
-    const selectedModel = modelById(this.model, this.config.extraModels, this.discoveredModels);
-    const supportedEfforts = supportedEffortsForSelection(
-      this.harness,
-      this.model,
-      this.config.extraModels,
-      this.discoveredModels,
-    );
     const hasManualRouteLock = this.harness !== "auto" || this.model !== "auto" || this.effort !== "auto";
-    const handPlace = this.learning.places && this.targetOrigin === "hand";
-    const hasManual = hasManualRouteLock || handPlace || this.launchMode !== this.config.defaultLaunchMode;
+    const overrides = this.overrideCount();
+    const trayShortcut = win()?.platform === "macos" ? "Cmd+;" : "Ctrl+;";
     const canLaunch = hasLaunchableText(this.text) && !this.submitting && !this.noAgentsInstalled;
 
     const auto = this.targetOrigin === "auto" ? this.target.auto : null;
     const autoText = auto ? autoTargetText(auto) : null;
     if (this.viewMode === "compose") this.shownTarget = this.target;
 
+    const targetName = this.target.machine
+      ? `@${this.target.machine}${this.target.spaceName && this.target.spaceName !== `@${this.target.machine}` ? ` · ${this.target.spaceName}` : ""}`
+      : this.target.createNewSpace
+        ? `New: ${this.target.spaceName}`
+        : this.target.spaceName;
     const targetLabel = autoText
       ? autoText.name
-      : this.target.machine
-        ? `@${this.target.machine}${this.target.spaceName && this.target.spaceName !== `@${this.target.machine}` ? ` · ${this.target.spaceName}` : ""}`
-        : this.target.createNewSpace
-          ? `New: ${this.target.spaceName}`
-          : `${this.target.spaceName} · ${tilde(this.target.folder)}`;
+      : this.target.machine || this.target.createNewSpace
+        ? targetName
+        : `${targetName} · ${tilde(this.target.folder)}`;
 
     // Band 1: Fixed 52px Header
     const targetTrigger = h_flex()
@@ -3952,32 +5621,10 @@ export default class RouterModalView extends View {
           .content(this.renderTargetPopover(t)),
       )
       .child(div().flex_1())
-      .child(
-        h_flex()
-          .id("zs-focus-toggle")
-          .h(24)
-          .px(7)
-          .flex_none()
-          .items_center()
-          .rounded(5)
-          .border_1()
-          .border_color(this.focusOnLaunch ? t.border : t.accent)
-          .bg(this.focusOnLaunch ? t.chrome : t.selected)
-          .text_size(11)
-          .text_color(this.focusOnLaunch ? t.muted : t.foreground)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(
-            this.focusOnLaunch
-              ? "Switches focus to the new tab on launch (click for background)"
-              : "Launches quietly in the background without moving focus",
-          )
-          .on_mouse_down("left", stop)
-          .on_click((_e, cx) => {
-            this.focusOnLaunch = !this.focusOnLaunch;
-            cx.notify();
-          })
-          .child(this.focusOnLaunch ? "Focus" : "Background"),
+      .children(
+        this.viewMode === "compose" && !this.noAgentsInstalled
+          ? [this.renderCustomizeToggle(t, overrides, trayShortcut)]
+          : [],
       )
       .child(
         h_flex()
@@ -4110,6 +5757,9 @@ export default class RouterModalView extends View {
           )
       : null;
 
+    // The line above the text box stands in the box's own top margin, so nothing moves when it goes.
+    const lineAbove = this.undoOffer ? this.renderUndoOffer(t) : this.noticeIsDue() ? this.renderLearnNotice(t) : null;
+
     // Band 2: Flexible Editor Pane
     const editorPane = v_flex()
       .id("zs-editor-area")
@@ -4117,7 +5767,9 @@ export default class RouterModalView extends View {
       .min_h(0)
       .w_full()
       .overflow_hidden()
-      .p(16)
+      .px(16)
+      .pb(16)
+      .pt(lineAbove ? 0 : 16)
       .child(
         v_flex()
           .id("zs-editor-shell")
@@ -4200,270 +5852,60 @@ export default class RouterModalView extends View {
             )
         : null;
 
-    // Band 3: Fixed-Height Controls (2 crisp rows = 96px, 0px layout shift)
-    const visibleHarnesses = [
-      { id: "auto", short: "Auto", desc: "Auto-route across your signed-in coding agents." },
-      ...installed.slice(0, 4),
-    ];
-
-    const harnessGroup = h_flex()
-      .id("zs-harness-group")
-      .h(32)
-      .flex_none()
-      .p(2)
-      .gap(2)
-      .rounded(7)
-      .bg(t.background)
-      .border_1()
-      .border_color(t.border)
-      .children(
-        visibleHarnesses.map((h) => {
-          const active = this.harness === h.id;
-          const authSt = h.id !== "auto" ? this.authMap?.[h.id]?.status : null;
-          const isSignedOut = authSt === "signed_out" && !this.config.authBypass;
-          const tip = isSignedOut
-            ? `${h.label} is signed out — skipped in Auto mode (sign in via Settings)`
-            : h.desc || h.label;
-
-          return h_flex()
-            .id(`zs-h-${h.id}`)
-            .flex_none()
-            .min_w(0)
-            .h_full()
-            .gap(5)
-            .px(8)
-            .items_center()
-            .justify_center()
-            .rounded(5)
-            .bg(active ? t.raised : t.background)
-            .when(active, (el) => el.border_1().border_color(t.input).font_semibold())
-            .text_size(11.5)
-            .text_color(active ? t.foreground : isSignedOut ? t.dim : t.muted)
-            .cursor_pointer()
-            .hover((s) => s.text_color(t.foreground).when(!active, (x) => x.bg(t.hover)))
-            .tooltip(tip)
-            .on_mouse_down("left", stop)
-            .on_click((_e, cx) => this.selectHarness(h.id, cx))
-            .when(h.id !== "auto", (el) => el.child(harnessMark(h.id, 12, t, installed, isSignedOut)))
-            .child(div().truncate().child(h.short))
-            .when(authSt === "ready" || isSignedOut, (el) =>
-              el.child(
-                div()
-                  .size(5)
-                  .rounded_full()
-                  .flex_none()
-                  .bg(authSt === "ready" ? t.done : t.working),
-              ),
-            );
-        }),
-      );
-
-    const modelLabel = selectedModel
-      ? selectedModel.label
-      : this.harness === "auto"
-        ? "Auto · Best fit"
-        : `Auto · ${harnessById(this.harness, installed).short}`;
-
-    const modelTrigger = h_flex()
-      .id("zs-model-trigger")
-      .w_full()
-      .min_w(0)
-      .h(32)
-      .px(10)
-      .gap(8)
-      .items_center()
-      .rounded(7)
-      .border_1()
-      .border_color(this.modelMenuOpen ? t.accent : t.input)
-      .bg(t.background)
-      .hover((s) => s.bg(t.hover))
-      .cursor_pointer()
-      .tooltip("Pick a model, or leave it on Auto")
-      .child(
-        harnessMark(
-          selectedModel ? selectedModel.harness : this.harness,
-          13,
-          t,
-          installed,
-          !selectedModel && this.harness === "auto",
-        ),
-      )
-      .child(
-        div()
-          .flex_1()
-          .min_w(0)
-          .truncate()
-          .text_size(12)
-          .font_medium()
-          .text_color(selectedModel ? t.foreground : t.muted)
-          .child(modelLabel),
-      )
-      .child(svg(modIcon("chevron-down")).size(12).flex_none().text_color(t.dim));
-
-    const effortBar = h_flex()
-      .id("zs-effort-group")
-      .flex_1()
-      .min_w(0)
-      .h(32)
-      .p(2)
-      .gap(2)
-      .rounded(7)
-      .bg(t.background)
-      .border_1()
-      .border_color(t.border)
-      .children(
-        EFFORT_LEVELS.map((lvl) => {
-          const enabled = lvl.id === "auto" || supportedEfforts.includes(lvl.id);
-          const active = this.effort === lvl.id;
-          return h_flex()
-            .id(`zs-eff-${lvl.id}`)
-            .flex_1()
-            .min_w(0)
-            .h_full()
-            .items_center()
-            .justify_center()
-            .rounded(5)
-            .text_size(11.5)
-            .when(active, (el) =>
-              el.bg(t.raised).border_1().border_color(t.input).font_semibold().text_color(t.foreground),
-            )
-            .when(!active && enabled, (el) =>
-              el
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover).text_color(t.foreground)),
-            )
-            .when(!enabled, (el) => el.text_color(t.dim).opacity(0.38))
-            .tooltip(enabled ? lvl.desc : `${lvl.label} is not supported by the chosen model`)
-            .when(enabled, (el) => el.on_mouse_down("left", stop).on_click((_e, cx) => this.selectEffort(lvl.id, cx)))
-            .child(lvl.short);
-        }),
-      );
-
-    const pipelineGroup = h_flex()
-      .id("zs-pipeline-group")
-      .w(218)
-      .h(32)
-      .flex_none()
-      .p(2)
-      .gap(2)
-      .rounded(7)
-      .bg(t.background)
-      .border_1()
-      .border_color(t.border)
-      .children(
-        LAUNCH_MODES.map((m) => {
-          const active = this.launchMode === m.id;
-          const needsKey = m.id === "jev_qa" && !cloudRoutingOn(this.config, this.jevKeyStatus);
-          return h_flex()
-            .id(`zs-pipe-${m.id}`)
-            .flex_1()
-            .min_w(0)
-            .h_full()
-            .items_center()
-            .justify_center()
-            .rounded(5)
-            .text_size(11.5)
-            .cursor_pointer()
-            .when(active, (el) =>
-              el.bg(t.raised).border_1().border_color(t.input).font_semibold().text_color(t.foreground),
-            )
-            .when(!active, (el) =>
-              el.text_color(needsKey ? t.dim : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)),
-            )
-            .tooltip(needsKey ? "Add a TypeSafe key and turn Jev on in Settings to use Jev QA" : m.desc)
-            .on_mouse_down("left", stop)
-            .on_click((_e, cx) => this.selectLaunchMode(m.id, cx))
-            .child(m.short);
-        }),
-      );
-
-    const controls = v_flex()
-      .id("zs-controls")
-      .h(96)
-      .flex_none()
-      .px(18)
-      .py(10)
-      .gap(8)
-      .border_t(1)
-      .border_color(t.border)
-      .bg(t.surface)
-      .child(
-        h_flex()
-          .h(32)
-          .gap(10)
-          .items_center()
-          .child(div().w(50).flex_none().text_size(11.5).font_medium().text_color(t.muted).child("Agent"))
-          .child(harnessGroup)
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .child(
-                Popover.new("zs-model-menu")
-                  .anchor("top_right")
-                  .open(this.modelMenuOpen)
-                  .on_open_change((open, cx) => {
-                    this.modelMenuOpen = Boolean(open);
-                    if (!this.modelMenuOpen) this.editor.focus();
-                    cx.notify();
-                  })
-                  .trigger(modelTrigger)
-                  .content(this.renderModelPopover(t)),
-              ),
-          ),
-      )
-      .child(
-        h_flex()
-          .h(32)
-          .gap(10)
-          .items_center()
-          .child(div().w(50).flex_none().text_size(11.5).font_medium().text_color(t.muted).child("Effort"))
-          .child(effortBar)
-          .child(pipelineGroup),
-      );
-
     // Band 4: Fixed 56px Footer (Honest `Est.` preview label!)
+    const named = this.openCandidates();
+    const rewriteJudges = named.length > 0 && this.rewriteCanJudge(this.launchMode);
     const gateInfo = this.text.trim()
       ? shouldTranslatePrompt(this.text.trim(), {
           launchMode: this.launchMode,
           cachedJev: this.matchingCachedJev(),
           hasImages: this.hasImages(),
           attachmentCount: this.attachments.length,
+          placeCandidates: named,
+          canJudgePlaceWithRewrite: rewriteJudges,
         })
       : null;
+    // A rewrite that only says which folder is meant leaves the text as it was typed.
+    const rewrites = Boolean(gateInfo?.translate) && !gateInfo.destinationOnly;
 
     let routeLabel = "";
     if (this.routePlan) {
       if (hasManualRouteLock) {
         routeLabel = `${this.routePlan.summaryLine} (locked)`;
-      } else if (this.launchMode !== "raw" && gateInfo?.translate) {
+      } else if (this.launchMode !== "raw" && rewrites) {
         routeLabel = `Est. · ${this.routePlan.summaryLine}`;
-      } else if (this.launchMode !== "raw" && gateInfo && !gateInfo.translate) {
+      } else if (this.launchMode !== "raw" && gateInfo) {
         routeLabel = `${this.routePlan.summaryLine} · as typed`;
       } else {
         routeLabel = this.routePlan.summaryLine;
       }
     }
+    // Everything the folded tray holds that is not on its usual setting is said here.
+    const setApart = [
+      this.targetOrigin === "hand" ? shortenMiddle(targetName || this.target.folder || "", 200) : "",
+      this.launchMode === "raw" && this.config.defaultLaunchMode !== "raw" ? "Raw" : "",
+      this.focusOnLaunch ? "" : "Background",
+    ].filter(Boolean);
 
+    const move = this.movePreview;
     const statusText = this.error
       ? this.error
-      : this.submitting
-        ? this.stageText
-        : routeLabel
-          ? routeLabel
-          : cloudRoutingOn(this.config, this.jevKeyStatus)
-            ? "⚡ Jev is on · Type to see the route"
-            : "Routing on this computer · Type to see the route";
+      : move
+        ? `Opening in ${shortenMiddle(move.name, 200)}…`
+        : this.submitting
+          ? this.stageText
+          : [routeLabel || this.idleRouteText(), ...setApart].join(" · ");
 
     const gateNote =
       this.routePlan && this.launchMode !== "raw" && gateInfo
-        ? gateInfo.translate
+        ? rewrites
           ? "\nAn estimate: Auto choices are picked again after the rewrite."
-          : "\nNo rewrite needed: it launches as typed."
+          : gateInfo.translate
+            ? "\nIt launches as typed. The rewrite step only checks which folder you mean."
+            : "\nNo rewrite needed: it launches as typed."
         : "";
 
-    const learnLine = this.submitting || this.error ? null : learnFooterLine(this.routePlan, this.kindCache?.kind);
+    const placeHint = this.renderPlaceHint(t, rewriteJudges);
 
     const statusTooltip =
       this.error && this.placeFailure?.short === this.error
@@ -4478,7 +5920,16 @@ export default class RouterModalView extends View {
       .min_w(0)
       .gap(6)
       .items_center()
-      .tooltip(statusTooltip)
+      .cursor_pointer()
+      .tooltip(this.error ? statusTooltip : `${statusTooltip}\nClick to customize this launch (${trayShortcut}).`)
+      .on_mouse_down("left", stop)
+      .on_click(
+        /** @type {(event: any, cx: any) => void} */ (
+          (_e, cx) => {
+            if (!this.submitting) this.toggleCustomize(cx);
+          }
+        ),
+      )
       .when(this.jevLoading || this.submitting, (el) =>
         el.child(svg(modIcon("ring")).size(12).flex_none().text_color(t.accent).spin(900)),
       )
@@ -4501,71 +5952,48 @@ export default class RouterModalView extends View {
       );
 
     const launchLabel = launchButtonText(auto);
-    const footerActions = this.placeCheck
-      ? smallButton(t, "zs-check-cancel", "Cancel", (cx) => {
-          this.stopPlaceCheck();
-          cx.notify();
-        })
-      : this.submitting
-        ? h_flex()
-            .flex_none()
-            .gap(8)
-            .items_center()
-            .child(
-              h_flex()
-                .id("zs-launch-raw-now")
-                .h(32)
-                .px(12)
-                .items_center()
-                .rounded(6)
-                .border_1()
-                .border_color(t.input)
-                .bg(t.raised)
-                .text_size(12)
-                .font_medium()
-                .text_color(t.foreground)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .tooltip("Skip the rewrite and launch your text as typed")
-                .on_mouse_down("left", stop)
-                .on_click((_e, cx) => this.submit(cx, { forceRaw: true }))
-                .child("Launch Raw Now"),
-            )
-        : h_flex()
-            .flex_none()
-            .gap(8)
-            .items_center()
-            .child(
-              h_flex()
-                .id("zs-attach")
-                .h(32)
-                .px(9)
-                .gap(5)
-                .items_center()
-                .rounded(6)
-                .border_1()
-                .border_color(t.border)
-                .bg(t.raised)
-                .text_size(12)
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .tooltip("Attach files or screenshots (you can also drag-drop or press Cmd+V / Ctrl+V)")
-                .on_mouse_down("left", stop)
-                .on_click((_e, cx) => this.openFilePicker(cx))
-                .child(svg(modIcon("clip")).size(13).flex_none())
-                .when(this.attachments.length > 0, (el) =>
-                  el.child(
-                    div().text_size(11).font_semibold().text_color(t.accent).child(String(this.attachments.length)),
-                  ),
-                ),
-            )
-            .when(hasManual, (el) =>
-              el.child(
+    const footerActions = move
+      ? this.renderMoveChoice(t)
+      : this.placeCheck
+        ? smallButton(t, "zs-check-cancel", "Cancel", (cx) => {
+            this.stopPlaceCheck();
+            cx.notify();
+          })
+        : this.submitting
+          ? h_flex()
+              .flex_none()
+              .gap(8)
+              .items_center()
+              .child(
                 h_flex()
-                  .id("zs-reset")
+                  .id("zs-launch-raw-now")
                   .h(32)
-                  .px(10)
+                  .px(12)
+                  .items_center()
+                  .rounded(6)
+                  .border_1()
+                  .border_color(t.input)
+                  .bg(t.raised)
+                  .text_size(12)
+                  .font_medium()
+                  .text_color(t.foreground)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover))
+                  .tooltip("Skip the rewrite and launch your text as typed")
+                  .on_mouse_down("left", stop)
+                  .on_click((_e, cx) => this.submit(cx, { forceRaw: true }))
+                  .child("Launch Raw Now"),
+              )
+          : h_flex()
+              .flex_none()
+              .gap(8)
+              .items_center()
+              .child(
+                h_flex()
+                  .id("zs-attach")
+                  .h(32)
+                  .px(9)
+                  .gap(5)
                   .items_center()
                   .rounded(6)
                   .border_1()
@@ -4575,62 +6003,67 @@ export default class RouterModalView extends View {
                   .text_color(t.muted)
                   .cursor_pointer()
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                  .tooltip("Reset agent, model, effort and mode to the defaults")
+                  .tooltip("Attach files or screenshots (you can also drag-drop or press Cmd+V / Ctrl+V)")
                   .on_mouse_down("left", stop)
-                  .on_click((_e, cx) => this.resetOverrides(cx))
-                  .child("Reset"),
-              ),
-            )
-            .child(
-              h_flex()
-                .id("zs-cancel")
-                .w(68)
-                .h(32)
-                .items_center()
-                .justify_center()
-                .rounded(6)
-                .border_1()
-                .border_color(t.input)
-                .bg(t.raised)
-                .text_size(12)
-                .font_medium()
-                .text_color(t.foreground)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .on_mouse_down("left", stop)
-                .on_click(() => this.closeModal())
-                .child("Cancel"),
-            )
-            .child(
-              h_flex()
-                .id("zs-launch")
-                .when(launchLabel === null, /** @param {any} el */ (el) => el.w(112))
-                .when(
-                  launchLabel !== null,
-                  /** @param {any} el */ (el) => el.max_w(LEARN_LIMITS.launchButtonWidth).px(10),
-                )
-                .h(32)
-                .gap(6)
-                .items_center()
-                .justify_center()
-                .rounded(6)
-                .border_1()
-                .border_color(t.solid)
-                .bg(t.solid)
-                .text_size(12)
-                .font_semibold()
-                .text_color(t.solid_foreground)
-                .when(!canLaunch, (el) => el.opacity(0.45))
-                .when(canLaunch, (el) =>
-                  el
+                  .on_click((_e, cx) => this.openFilePicker(cx))
+                  .child(svg(modIcon("clip")).size(13).flex_none())
+                  .when(this.attachments.length > 0, (el) =>
+                    el.child(
+                      div().text_size(11).font_semibold().text_color(t.accent).child(String(this.attachments.length)),
+                    ),
+                  ),
+              )
+              .when(overrides > 0, (el) =>
+                el.child(
+                  h_flex()
+                    .id("zs-reset")
+                    .h(32)
+                    .px(10)
+                    .items_center()
+                    .rounded(6)
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.raised)
+                    .text_size(12)
+                    .text_color(t.muted)
                     .cursor_pointer()
-                    .hover((s) => s.opacity(0.88))
+                    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                    .tooltip("Reset target, agent, model, effort, mode and focus to Auto")
                     .on_mouse_down("left", stop)
-                    .on_click((_e, cx) => this.submit(cx)),
-                )
-                .tooltip("Press Enter to launch · Shift+Enter for a new line")
-                .child(launchLabel ?? "Launch  ↵"),
-            );
+                    .on_click((_e, cx) => this.resetOverrides(cx))
+                    .child("Reset"),
+                ),
+              )
+              .child(
+                h_flex()
+                  .id("zs-launch")
+                  .when(launchLabel === null, /** @param {any} el */ (el) => el.w(112))
+                  .when(
+                    launchLabel !== null,
+                    /** @param {any} el */ (el) => el.max_w(LEARN_LIMITS.launchButtonWidth).px(10),
+                  )
+                  .h(32)
+                  .gap(6)
+                  .items_center()
+                  .justify_center()
+                  .rounded(6)
+                  .border_1()
+                  .border_color(t.solid)
+                  .bg(t.solid)
+                  .text_size(12)
+                  .font_semibold()
+                  .text_color(t.solid_foreground)
+                  .when(!canLaunch, (el) => el.opacity(0.45))
+                  .when(canLaunch, (el) =>
+                    el
+                      .cursor_pointer()
+                      .hover((s) => s.opacity(0.88))
+                      .on_mouse_down("left", stop)
+                      .on_click((_e, cx) => this.submit(cx)),
+                  )
+                  .tooltip("Press Enter to launch · Shift+Enter for a new line")
+                  .child(launchLabel ?? "Launch  ↵"),
+              );
 
     const footer = h_flex()
       .id("zs-footer")
@@ -4643,20 +6076,13 @@ export default class RouterModalView extends View {
       .border_color(t.border)
       .bg(t.popover)
       .child(
-        learnLine === null
+        placeHint === null
           ? statusLine
-          : v_flex()
-              .id("zs-status-lines")
-              .flex_1()
-              .min_w(0)
-              .child(statusLine)
-              .child(learnNote(t, learnLine, learnFooterTip(this.planWithoutHabit), (cx) => this.openLearningCard(cx))),
+          : v_flex().id("zs-status-lines").flex_1().min_w(0).child(statusLine).child(placeHint),
       )
       .child(footerActions);
 
     const longText = longTextNotice(this.text);
-    // Another notice takes the strip's place, for as long as this dialog is open.
-    if (this.learnStrip && (authBanner || longText || this.error)) this.learnStrip = null;
 
     return v_flex()
       .id("zs-root")
@@ -4671,10 +6097,10 @@ export default class RouterModalView extends View {
       })
       .child(header)
       .when(authBanner !== null, (el) => el.child(authBanner))
-      .children(this.learnStrip ? [this.renderLearnStrip(t)] : [])
+      .children(lineAbove ? [lineAbove] : [])
       .child(editorPane)
       .when(attachmentStrip !== null, (el) => el.child(attachmentStrip))
-      .child(controls)
+      .children(this.customizeOpen ? [this.renderTray(t)] : [])
       .when(longText !== null, (el) =>
         el.child(
           div().id("zs-long-text-note").flex_none().px(18).pb(6).text_size(11.5).text_color(t.working).child(longText),
@@ -4685,6 +6111,7 @@ export default class RouterModalView extends View {
 
   render(cx) {
     if (this.role === "runner") return this.renderRunner();
+    if (this.role === "undo") return this.renderUndo();
     if (this.role === "trigger") return this.renderTrigger(cx);
     return this.renderModal();
   }

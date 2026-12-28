@@ -48,6 +48,14 @@ const places = (name, spec) => ({
   within: BUDGET_MS,
   ...spec,
 });
+// The same places, looked for anywhere in a draft and not only where it starts.
+const candidates = (name, spec) => ({
+  name: `the place finder on ${name}`,
+  by: "candidates",
+  length: 64 * KB,
+  within: BUDGET_MS,
+  ...spec,
+});
 const PLACE_COUNT = 300;
 const LONG_NAME = "very-long-folder-name-".repeat(10);
 
@@ -132,6 +140,24 @@ export const TIMED = [
   }),
   places("64 KB of names that are common words after a leading place", { before: "kestrel: ", unit: "docs web " }),
   places("1 MB of ordinary prose after a leading place", { before: "in kestrel, ", unit: PROSE, length: KB * KB }),
+  // The finder reads 4 KB of a draft and works on 150 words of it: prose, a log of 300 lines and more
+  // text than it reads, then the marks, lines and words that make it work hardest.
+  candidates("64 KB of ordinary prose", { unit: PROSE }),
+  candidates("1 MB of ordinary prose", { unit: PROSE, length: KB * KB }),
+  candidates("a log of 300 lines", { unit: "2026-12-27 10:00:00 ERROR place-1 failed in kestrel\n", length: 300 * 52 }),
+  candidates("4 KB of names", { unit: "place-1 kestrel place-2 the shop 4 ", length: 4 * KB }),
+  candidates("4 KB of names with accents", { unit: "in caf\u00e9-3 cafe\u0301-6 \u0130\u0131 ", length: 4 * KB }),
+  candidates("4 KB of one-letter lines", { unit: "ab\n", length: 4 * KB }),
+  candidates("4 KB of blank lines before a name", { unit: "\n", length: 4 * KB - 16, after: "kestrel" }),
+  candidates("4 KB of quotations that open and close", { unit: "'a' \"b\" \u2018c\u2019 `d` ", length: 4 * KB }),
+  candidates("4 KB of apostrophes that close nothing", { unit: "'a b'c ", length: 4 * KB }),
+  candidates("4 KB of backticks in runs of one and two", { before: "`", unit: "``a", length: 4 * KB }),
+  candidates("4 KB of frames that never close", { unit: "at new ((((((((:1:1\n", length: 4 * KB }),
+  candidates("4 KB of one frame that never closes", { before: "x\nat ", unit: "(:1", length: 4 * KB }),
+  candidates("4 KB of paths with blanks in them", { unit: "~/old kestrel repo/a.sql ", length: 4 * KB }),
+  candidates("4 KB of dots with a letter at the end", { unit: ".", length: 4 * KB - 16, after: "a kestrel" }),
+  candidates("4 KB of common names beside a project", { unit: "docs web repo ", length: 4 * KB }),
+  candidates("4 KB of Japanese prose", { unit: "決済サービス全体をマイクロサービスに分割し、", length: 4 * KB }),
   // Working out the keys of 300 places, which happens once when the places load.
   { name: "the keys of 300 places", by: "placeKeys", unit: "x", length: 1, within: BUDGET_MS },
 ];
@@ -157,6 +183,10 @@ const WORK = {
   places: {
     run: (mods, text) => mods.decidePlace(text, samePlaces(), {}),
     answer: ({ action, place, reason }) => [action, place ? place.name : null, reason],
+  },
+  candidates: {
+    run: (mods, text) => mods.extractPlaceCandidates(text, samePlaces(), {}),
+    answer: ({ candidates: found, reason }) => [found.map(({ place, surface }) => [place.name, surface]), reason],
   },
   placeKeys: {
     run: (mods) => mods.indexPlaces(manyPlaces()),

@@ -1,6 +1,43 @@
 # Changelog
 
-What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D85, are in [docs/decisions.md](docs/decisions.md).
+What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D95, are in [docs/decisions.md](docs/decisions.md).
+
+## [1.3.0] - 2026-12-28
+
+Type, press Enter, done. ZeroShot now works out the folder from an ordinary sentence, shows where the work will open, and gives you one click to take it back. The settings row is folded away until you want it.
+
+**Read this if you update from 1.2.0:** learning is now on by default on macOS and Linux. If you pressed **No thanks**, turned it off or pressed **Forget everything**, it stays off. If you never answered, it comes on, and one line in the dialog says so. The switches are in Settings.
+
+### Added
+
+- **Folders from ordinary sentences.** "Fix the build in kestrel" can now open the work in kestrel. ZeroShot finds the folder's name in your draft on this computer. Then Jev, if you turned it on, or else the agent that rewrites your text, is asked whether you mean to work there. If neither can be asked, the footer shows "Open in kestrel?" for you to click. A draft that starts with the folder still moves at once.
+- What you paste does not choose the folder. Skipped are code blocks, code spans, code indented by one tab or four spaces, quotations, `>` lines up to the next empty line, log lines, `npm ERR!` lines, commands after a `$` or `%` prompt, stack traces, markdown headings, links and paths. So is a document pasted under a markdown or bold heading after a line that ends in a colon. [The exact marks](docs/reference.md#naming-a-place-so-auto-moves). Pasted text with none of them reads as your own words.
+- **Two seconds to say no.** When the rewrite picks the folder after you press Enter, a pill shows "Opening in" and the folder for 2 seconds before anything starts, with **Stay in** and a cross that cancels.
+- **Undo.** After every launch a pill sits in the corner for 8 seconds. **Undo** closes the session it opened, and nothing else, and brings back your text, files and picks. If you are writing something else by then, the dialog offers "Restore previous draft", also the next time it opens, until you take it, dismiss it or quit Herdr. What the launch taught is saved only when the pill goes without Undo. Files the agent already changed stay changed.
+- **Open spaces count as places** while the dialog is open. That is kept in memory only: nothing is saved until you launch there.
+- **Add folder...** in Settings, for any folder on this computer. It replaces the checklist of open spaces.
+- **Jev checks the rewrite by itself** when a task reads as large or unclear, with 12 seconds at most. This needs Jev on.
+
+### Changed
+
+- Agent, model, effort, mode and Focus or Background are folded into **Customize** (`Cmd+;` on a Mac, `Ctrl+;` elsewhere). The button counts what you set by hand, the footer names it, and **Reset** puts it all back on Auto.
+- Local learning is on by default on macOS and Linux. One line says so the first time and goes when you type. It asks nothing. Jev and YOLO stay off until you turn them on.
+- The dialog offers Translate and Raw. The old Jev QA mode is now "Always QA (needs Jev)" in Settings, and a saved choice of it still works.
+- A learning switch turned off is a pause: what was learned is kept, with no question asked. **Forget everything** still asks once more, then deletes the file.
+- The question which agent Auto starts from is gone. "Default agent (before habits form)" in Settings is set to Auto.
+- The separate Cancel button is gone from the footer. `Esc` and the cross close the dialog.
+- The seeded-bug replay is several times faster: it runs the tests nearest to each bug first, and the whole suite only when those miss it. It now plants 928 bugs one at a time, and the tests catch every one. (RT-20)
+- The new rules are D86 to D95 in [docs/decisions.md](docs/decisions.md), each with the test that holds it.
+
+### Security
+
+- When your draft names one of your folders, Jev or the rewrite is told which word of the draft that is, and nothing else about it: no path, no nickname you did not type, no other folder. 1.2.0 sent nothing of the kind. A draft that names none of your folders is sent exactly as before.
+- A short clear prompt is not rewritten. When it names one of your folders and Jev has not answered, it now goes to the rewrite agent for that one question, and still launches as you typed it.
+- The learned file now says whose it is, by this account's home folder. A file from another account is not used. One from 1.2.0 is taken over only when your settings show this account's yes.
+- A settings file that is blank or cannot be read turns learning off and is never written over. Settings says so.
+- An open space in your home folder itself, the downloads folder, a temporary or a hidden folder does not count as a place, also when it is reached through a link.
+- Before a move the rewrite chose, the folder is checked like any other. If it is gone, nothing launches and your draft is kept.
+- [What is sent, to whom and when](docs/reference.md#what-is-sent-to-whom-when), and [the limits](SECURITY.md#learning).
 
 ## [1.2.0] - 2026-12-28
 

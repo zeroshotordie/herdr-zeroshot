@@ -412,6 +412,7 @@ test("a raw launch that is itself on its way cannot be sent again", async () => 
   const { dialog, dispatched } = await openRecorded({ host: noCornerRunner });
   try {
     await dialog.type(CRISP);
+    await dialog.click("zs-customize-toggle");
     await dialog.click("zs-pipe-raw");
     await dialog.pressEnter();
     await dialog.click("zs-launch-raw-now");

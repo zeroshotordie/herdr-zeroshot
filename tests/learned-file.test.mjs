@@ -183,7 +183,7 @@ test("a write cut off by a closed window does not hold back the next one", async
 
 // ---- a launch writing after a Forget or a switch-off ----
 
-test("a launch saves only what is switched on now, for this account's yes", async () => {
+test("a launch saves only what is switched on now", async () => {
   const saves = async (settings, launchMore = {}) => {
     const { host, change, launch, file } = await fresh({ settings });
     let seen = null;
@@ -199,9 +199,11 @@ test("a launch saves only what is switched on now, for this account's yes", asyn
   assert.deepEqual(await saves(ON), { seen: [true, true], reason: "saved", written: true });
   assert.deepEqual((await saves({ ...ON, learnHabits: false })).seen, [true, false]);
   const dropped = { seen: null, reason: "dropped", written: false };
-  assert.deepEqual(await saves({}), dropped, "both switches off");
-  assert.deepEqual(await saves(ON, { realHome: "/home/kestrel" }), dropped, "another account's yes");
-  assert.deepEqual(await saves(ON, { realHome: null }), dropped, "no known home");
+  const off = { learnPlaces: false, learnHabits: false, learnRules: 2 };
+  assert.deepEqual(await saves(off), dropped, "both switches off");
+  assert.deepEqual((await saves({})).seen, [true, true], "on until it is switched off");
+  const noHome = { ...dropped, reason: "no-home" };
+  assert.deepEqual(await saves(ON, { realHome: null }), noHome, "no known home");
   assert.deepEqual(await saves({ ...ON, learnForgotAt: STARTED }), dropped, "Forget came after the start");
   assert.deepEqual(await saves({ ...ON, learnForgotAt: STARTED - 1 }), {
     ...dropped,
@@ -276,13 +278,112 @@ test("a window opened before a Forget cannot switch learning back on", async () 
   assert.equal(habits.config.learnForgotAt, 77);
 });
 
-test("without a learning change to make, settings are saved as they are given", async () => {
+test("without a learning change to make, what the file says of learning stays", async () => {
   const { config, host } = await fresh();
+  const onDisk = () => JSON.parse(host.files.get(config.configPath()));
   await config.saveConfig(ON);
-  assert.equal(JSON.parse(host.files.get(config.configPath())).learnPlaces, true);
+  assert.equal(onDisk().learnPlaces, true);
   await config.saveConfig({ ...ON, yolo: true }, { learnPatch: { learnPlaces: false } });
-  assert.equal(JSON.parse(host.files.get(config.configPath())).learnPlaces, false);
-  host.files.set(config.configPath(), "{ damaged");
-  const saved = await config.saveConfig(ON, { learnPatch: {} });
-  assert.equal(saved.config.learnPlaces, false, "a damaged file holds no yes");
+  assert.equal(onDisk().learnPlaces, false);
+  const { learnPlaces: _places, learnHabits: _habits, ...unaware } = normalizeConfig({});
+  await config.saveConfig({ ...unaware, showFocus: false });
+  assert.equal(onDisk().learnPlaces, false, "a save that says nothing of learning does not switch it on");
+});
+
+test("saving something else leaves learning on for someone who never touched it", async () => {
+  const { config, host } = await fresh();
+  const { config: opened } = await config.loadConfigWithState();
+  assert.deepEqual([opened.learnPlaces, opened.learnHabits], [true, true]);
+  await config.saveConfig({ ...opened, yolo: true }, { learnPatch: {} });
+  const onDisk = JSON.parse(host.files.get(config.configPath()));
+  assert.deepEqual([onDisk.yolo, onDisk.learnPlaces, onDisk.learnHabits], [true, true, true]);
+  const again = await config.loadConfig();
+  assert.deepEqual([again.learnPlaces, again.learnHabits], [true, true]);
+});
+
+test("a damaged settings file blocks learning and is never written over", async () => {
+  const { config, host } = await fresh();
+  const file = config.configPath();
+  host.files.set(file, "{ damaged");
+  const loaded = await config.loadConfigWithState();
+  assert.equal(loaded.learningBlockedByDamage, true);
+  assert.deepEqual(
+    [loaded.config.learnPlaces, loaded.config.learnHabits],
+    [false, false],
+    "a damaged file holds no yes",
+  );
+  for (const more of [undefined, { learnPatch: {} }, { learnPatch: { learnPlaces: true } }]) {
+    const saved = await config.saveConfig({ ...loaded.config, yolo: true }, more);
+    assert.deepEqual([saved.ok, saved.error], [false, config.SETTINGS_DAMAGED_ERROR]);
+    assert.equal(host.files.get(file), "{ damaged");
+  }
+  // Put right on disk while the window was still open: what the window holds is not what the file says.
+  host.files.set(file, JSON.stringify({ yolo: false }));
+  const stale = await config.saveConfig(loaded.config, { learningBlockedByDamage: true });
+  assert.equal(stale.ok, false);
+  assert.deepEqual(JSON.parse(host.files.get(file)), { yolo: false });
+});
+
+test("an empty settings file is a damaged one: only a file that is not there is a fresh start", async () => {
+  for (const empty of ["", " \n\t"]) {
+    const { config, host } = await fresh();
+    const file = config.configPath();
+    assert.equal((await config.loadConfigWithState()).learningBlockedByDamage, false, "no file yet");
+    host.files.set(file, empty);
+    const loaded = await config.loadConfigWithState();
+    assert.equal(loaded.learningBlockedByDamage, true);
+    assert.deepEqual([loaded.config.learnPlaces, loaded.config.learnHabits], [false, false]);
+    const saved = await config.saveConfig(normalizeConfig({}), { learnPatch: { learnPlaces: true } });
+    assert.deepEqual([saved.ok, saved.error], [false, config.SETTINGS_DAMAGED_ERROR]);
+    assert.equal(host.files.get(file), empty);
+  }
+});
+
+test("a settings file that cannot be read is not written over either", async () => {
+  const { config, host } = await fresh();
+  host.files.set(config.configPath(), JSON.stringify({ yolo: true }));
+  host.readTextFile = async () => {
+    throw new Error("permission denied");
+  };
+  assert.equal((await config.loadConfigWithState()).learningBlockedByDamage, true);
+  assert.equal((await config.saveConfig(normalizeConfig({}))).ok, false);
+  assert.deepEqual(JSON.parse(host.files.get(config.configPath())), { yolo: true });
+});
+
+// ---- whose file it is ----
+
+test("the file is marked with the home folder it was made in, and one with none is taken over on this account's yes", async () => {
+  const { host, file, change, launch } = await fresh({ settings: {} });
+  await change(tick(PLACE), { launch });
+  assert.equal(JSON.parse(host.files.get(file)).home, HOME);
+
+  const { home: _none, ...unmarked } = JSON.parse(core.serializeLearned(tick(OTHER)(core.emptyLearned()), TODAY));
+  const nobodys = await fresh({ settings: {} });
+  nobodys.host.files.set(nobodys.file, JSON.stringify(unmarked));
+  assert.equal((await nobodys.change(tick(PLACE), { launch: nobodys.launch })).reason, "other-home");
+  assert.deepEqual(JSON.parse(nobodys.host.files.get(nobodys.file)), unmarked);
+
+  const older = await fresh({ settings: ON });
+  older.host.files.set(older.file, JSON.stringify(unmarked));
+  await older.change(tick(PLACE), { launch: older.launch });
+  const now = JSON.parse(older.host.files.get(older.file));
+  assert.equal(now.home, HOME);
+  assert.equal(now.places.length, 2);
+});
+
+test("another account's file is neither changed nor taken over", async () => {
+  const { host, file, change, launch } = await fresh({ settings: {} });
+  await change(tick(PLACE), { launch });
+  const before = host.files.get(file);
+  const elsewhere = { realHome: "/home/kestrel" };
+  assert.equal((await change(tick(OTHER), { launch: { ...launch, ...elsewhere } })).reason, "other-home");
+  assert.equal((await change(tick(OTHER), elsewhere)).reason, "other-home", "a press in Settings");
+  assert.equal(host.files.get(file), before);
+});
+
+test("the list of written places says learning is on, and how to be rid of it", async () => {
+  const { config, file } = await fresh();
+  const { holds } = config.writtenPlaces().find((entry) => entry.place === file);
+  assert.match(holds, /on until you switch it off in Settings/);
+  assert.match(holds, /Forget everything in Settings removes it/);
 });
