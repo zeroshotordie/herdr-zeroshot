@@ -148,6 +148,7 @@ function shortLabelFromDisplay(label, id) {
  * @typedef {object} AuthStatus
  * @property {"ready" | "signed_out" | "unknown"} status
  * @property {string} detail a few words for the person; never an account name
+ * @property {boolean} [metered] true when the CLI reports API-key or usage-based Enterprise auth
  */
 
 /**
@@ -171,7 +172,10 @@ export function parseClaudeAuthStatus(code, stdout = "", stderr = "") {
         const parsed = JSON.parse(raw.slice(start, end + 1));
         if (parsed && typeof parsed === "object" && typeof parsed.loggedIn === "boolean") {
           if (parsed.loggedIn) {
-            return { status: "ready", detail: "signed in" };
+            const metered = parsed.authMethod === "api_key" || parsed.subscriptionType === "enterprise";
+            return metered
+              ? { status: "ready", detail: "signed in", metered: true }
+              : { status: "ready", detail: "signed in" };
           }
           return { status: "signed_out", detail: "not signed in" };
         }

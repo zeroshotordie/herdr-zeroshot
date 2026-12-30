@@ -94,6 +94,19 @@ import {
   yesMayCount,
 } from "./config-core.js";
 import {
+  anySystemOneConfigured,
+  CLOUDFLARE_MODELS,
+  cloudflareRoutingLapsed,
+  DECISION_LIMITS,
+  DECISION_PROVIDERS,
+  DEFAULT_OLLAMA_ORIGIN,
+  normalizeDecisionOrder,
+  OLLAMA_KNOWN_MODELS,
+  ollamaOriginLapsed,
+  recommendedOllamaPullCommand,
+  resolveDecisionChain,
+} from "./decision-core.js";
+import {
   FRONTIER_HARNESSES,
   FRONTIER_LOGIN_COMMANDS,
   filterRoutableHarnesses,
@@ -107,10 +120,12 @@ import {
 import { readRoutingHistory } from "./history.js";
 import {
   decideRouteFromJev,
-  detectJevKey,
+  detectDecisionProviders,
   formatRouteDiagnostics,
+  queryDecisionRouting,
   queryJevPlaceDestination,
   queryJevRouting,
+  testDecisionProvider,
   testJevConnection,
 } from "./jev.js";
 import { buildJevPlacePayload, freezeLearned } from "./jev-core.js";
@@ -138,6 +153,8 @@ import {
 } from "./learn-core.js";
 import { confirmPlace, plainFileState, removePlainFile, resolveRealPaths } from "./learn-shell.js";
 import { decidePlace, extractPlaceCandidates, indexPlaces } from "./place-core.js";
+import { clearRateLimitCooldown, probeAgentQuotas, readEvaluatedQuotas } from "./quota.js";
+import { freezeQuotaVerdict } from "./quota-core.js";
 import { sanitizeForNetwork } from "./rewrite-core.js";
 import { shouldTranslatePrompt } from "./rewrite-pipeline.js";
 import { extractLocalSignals, readTypedSettings, routeLocally } from "./router-local.js";
@@ -153,6 +170,8 @@ import {
 import {
   autoTargetText,
   CLOUD_ROUTING_NOTICE,
+  CLOUDFLARE_ROUTING_NOTICE,
+  cloudflareRoutingPatch,
   cloudRoutingAllowed,
   cloudRoutingLapsed,
   cloudRoutingOn,
@@ -182,10 +201,14 @@ import {
   matchLaunchedTab,
   neverRows,
   nicknameHelp,
+  OLLAMA_REQUIREMENTS_NOTE,
+  ollamaRoutingNotice,
+  ollamaRoutingPatch,
   PLACE_CHECK_TEXT,
   placeCheckFailure,
   placeRow,
   planUndoClose,
+  QUOTA_AUTOSWITCH_NOTICE,
   shortenMiddle,
   startChoices,
   targetAtEnter,
@@ -560,7 +583,17 @@ function asAttachment(path) {
  *   nobody else will save what it taught
  */
 function openUndoPill({ finalJob, tabTitle, launch, plan, beforeSpaces, beforeTabs }, before) {
-  const { undo: _undo, placeCandidates: _candidates, placeKnown: _known, ...learningJob } = finalJob;
+  const {
+    undo: _undo,
+    placeCandidates: _candidates,
+    placeKnown: _known,
+    quota: _quota,
+    quotaVerdict: _quotaVerdict,
+    quotaSwitchHarness: _quotaSwitch,
+    decisionConfig: _decisionConfig,
+    providerStatus: _providerStatus,
+    ...learningJob
+  } = finalJob;
   const where = finalJob.machine
     ? `@${finalJob.machine}`
     : cleanLabel(finalJob.newSpaceName || finalJob.spaceName) || "a new space";
@@ -1070,18 +1103,50 @@ export default class RouterModalView extends View {
     this.error = null;
     this.activeSubmitSeq = 0;
 
-    // Live routing preview state: the local router's, then Jev's.
+    // Live routing preview state: the local router's, then System One (Jev / Cloudflare Clef / Ollama Clef).
     this.jevKeyStatus = { checked: false, available: false, source: null };
+    /** @type {import("./decision-core.js").DecisionProviderStatus} */
+    this.providerStatus = {
+      typesafe: { checked: false, available: false, source: null },
+      cloudflare: { checked: false, available: false, source: null },
+      ollama: {
+        checked: false,
+        available: false,
+        origin: DEFAULT_OLLAMA_ORIGIN,
+        baseUrl: DEFAULT_OLLAMA_ORIGIN,
+        loopback: true,
+        model: null,
+        pulledModels: [],
+        version: null,
+        tooOld: false,
+        error: null,
+      },
+    };
     this.jevLapsed = false;
+    this.cloudflareLapsed = false;
+    this.ollamaLapsed = false;
     this.jevTestResult = null;
     this.jevTesting = false;
+    /** @type {string | null} */
+    this.providerTesting = null;
+    /** @type {Record<string, any>} */
+    this.providerTestResults = {};
     this.copiedSnippet = false;
+    this.copiedOllamaSnippet = false;
     this.jevSeq = 0;
     this.jevTimer = null;
     this.jevLoading = false;
+    this.ollamaPreviewInFlight = false;
+    /** @type {{ seq: number, promptText: string } | null} */
+    this.ollamaPreviewQueued = null;
     this.jevRaw = null;
     this.jevRawPrompt = "";
     this.jevFallbackReason = null;
+    /** @type {Map<string, import("./quota-core.js").AgentQuotaState>} */
+    this.quotaStates = new Map();
+    this.quotaChecking = false;
+    /** @type {string | null} */
+    this.quotaSwitchHarness = null;
     if (restore) this.takePicks(restore);
     this.routePlan = this.text.trim() ? this.computeLocalPlan() : null;
 
@@ -1171,15 +1236,14 @@ export default class RouterModalView extends View {
         if (!this.closed && this.viewMode === "compose" && !this.noAgentsInstalled) this.editor.focus();
       });
 
-      // Async hydration: config, disk draft, installed agents, live auth/models, stale screenshot prune, and Jev key.
+      // Async hydration: config, disk draft, installed agents, live auth/models, stale screenshot prune, and providers.
       cx.spawn(async (cx) => {
         pruneStalePastedImages(7).catch(() => null);
         restrictToOwner().catch(() => null);
         sweepStaleChannelState(shared, setShared);
-        const [loaded, diskDraft, keyProbe] = await Promise.all([
+        const [loaded, diskDraft] = await Promise.all([
           loadConfigWithState(),
           !this.text && this.attachments.length === 0 ? loadDraft() : Promise.resolve(null),
-          detectJevKey(),
         ]);
         if (this.closed) return;
 
@@ -1189,8 +1253,33 @@ export default class RouterModalView extends View {
         this.launchMode = restore?.picks.launchMode ?? cfg.defaultLaunchMode;
         this.focusOnLaunch = restore?.picks.focusOnLaunch ?? cfg.focusOnLaunch;
         this.applyLearning();
-        this.jevKeyStatus = { checked: true, ...keyProbe };
+
+        const providers = await detectDecisionProviders({
+          forceRefresh: true,
+          checkOllama: cfg.ollamaEnabled === true,
+          consentedOllamaOrigin: cfg.ollamaEnabled ? cfg.ollamaOrigin : null,
+          configuredOllamaModel: cfg.ollamaModel,
+          sleep: (ms) => cx.sleep(ms),
+        });
+        if (this.closed) return;
+        this.providerStatus = providers;
+        this.jevKeyStatus = {
+          checked: true,
+          available: Boolean(providers.typesafe?.available),
+          source: providers.typesafe?.source ?? null,
+        };
         this.lapseCloudRouting(cx);
+
+        if (cfg.quotaEnabled && !this.target.machine) {
+          this.quotaStates = readEvaluatedQuotas(
+            this.availableHarnesses.map((h) => h.id),
+            {
+              machine: this.target.machine,
+              reservePct: cfg.quotaReservePct,
+              modelByHarness: this.modelByHarnessNow(),
+            },
+          );
+        }
 
         if (diskDraft && !this.dirty && !this.text && this.attachments.length === 0) {
           this.text = diskDraft.text;
@@ -1979,6 +2068,20 @@ export default class RouterModalView extends View {
         this.authMap = res.authMap || {};
         this.discoveredModels = Array.isArray(res.discoveredModels) ? res.discoveredModels : [];
         this.discoveryChecking = false;
+        if (!machine && this.config.quotaEnabled) {
+          this.quotaStates = readEvaluatedQuotas(
+            harnessesSnap.map((h) => h.id),
+            {
+              machine,
+              reservePct: this.config.quotaReservePct,
+              modelByHarness: this.modelByHarnessNow(),
+            },
+          );
+          this.runQuotaProbes(cx, { force });
+        } else {
+          this.quotaStates = new Map();
+          this.quotaChecking = false;
+        }
         this.recomputePlan();
         cx.notify();
       } catch {
@@ -1987,6 +2090,110 @@ export default class RouterModalView extends View {
         cx.notify();
       }
     });
+  }
+
+  /**
+   * Active model per installed harness for scoped quota windows (P1-6).
+   * Uses `Object.create(null)` so external agent ids never hit `Object.prototype`.
+   * Under Auto (no hand-picked model), passes `plannedModel` only when explicitly supplied
+   * for a scoped re-evaluation; otherwise `null` so no stale previous plan hides a scoped cap.
+   * @param {{ harness?: string, id?: string } | null} [plannedModel]
+   * @returns {Record<string, string | null>}
+   */
+  modelByHarnessNow(plannedModel = null) {
+    /** @type {Record<string, string | null>} */
+    const map = Object.create(null);
+    const selected = modelById(this.model, this.config.extraModels, this.discoveredModels);
+    for (const h of this.availableHarnesses) {
+      if (selected && selected.harness === h.id) {
+        map[h.id] = selected.id;
+      } else if (plannedModel && plannedModel.harness === h.id && plannedModel.id) {
+        map[h.id] = plannedModel.id;
+      } else {
+        map[h.id] = null;
+      }
+    }
+    return map;
+  }
+
+  /**
+   * @param {any} cx
+   * @param {{ force?: boolean }} [opts]
+   */
+  runQuotaProbes(cx, { force = false } = {}) {
+    const machine = this.target.machine ?? null;
+    if (this.isCheck || this.noAgentsInstalled || machine || !this.config.quotaEnabled) {
+      this.quotaStates = new Map();
+      this.quotaChecking = false;
+      return;
+    }
+    const harnessesSnap = [...this.availableHarnesses];
+    const authSnap = { ...this.authMap };
+    const modelByHarness = this.modelByHarnessNow();
+    this.quotaChecking = true;
+    cx.notify();
+    cx.spawn(async (/** @type {any} */ cx) => {
+      try {
+        const res = await probeAgentQuotas(harnessesSnap, authSnap, {
+          machine,
+          force,
+          enabled: this.config.quotaEnabled,
+          reservePct: this.config.quotaReservePct,
+          modelByHarness,
+          sleep: /** @param {number} ms */ (ms) => cx.sleep(ms),
+        });
+        if (this.closed || (this.target.machine ?? null) !== machine) return;
+        this.quotaStates = res.states ?? new Map();
+        this.quotaChecking = false;
+        this.recomputePlan();
+        cx.notify();
+      } catch {
+        if (this.closed) return;
+        this.quotaChecking = false;
+        cx.notify();
+      }
+    });
+  }
+
+  refreshQuotaEvaluations() {
+    if (this.target.machine || !this.config.quotaEnabled) {
+      this.quotaStates = new Map();
+      return;
+    }
+    this.quotaStates = readEvaluatedQuotas(
+      this.availableHarnesses.map((h) => h.id),
+      {
+        machine: this.target.machine,
+        reservePct: this.config.quotaReservePct,
+        modelByHarness: this.modelByHarnessNow(),
+      },
+    );
+  }
+
+  activeDecisionChain() {
+    /** @type {import("./decision-core.js").DecisionProviderStatus} */
+    const status = {
+      ...this.providerStatus,
+      typesafe: this.jevKeyStatus?.checked ? this.jevKeyStatus : this.providerStatus?.typesafe,
+    };
+    return resolveDecisionChain(this.config, status);
+  }
+
+  hasActiveDecisionProvider() {
+    return this.activeDecisionChain().length > 0;
+  }
+
+  /** @returns {import("./jev-core.js").QuotaRoutingOptions | null} */
+  quotaInput() {
+    if (this.target.machine) return null;
+    const hasStates = this.config.quotaEnabled && this.quotaStates && this.quotaStates.size > 0;
+    if (!hasStates && !this.quotaSwitchHarness) return null;
+    return {
+      states: hasStates ? this.quotaStates : new Map(),
+      autoSwitch: this.config.quotaAutoSwitch === true,
+      paceEffort: this.config.quotaPaceEffort !== false,
+      switchHarness: this.quotaSwitchHarness,
+    };
   }
 
   // ---- Learning ----
@@ -2709,6 +2916,7 @@ export default class RouterModalView extends View {
     this.jevRaw = null;
     this.jevRawPrompt = "";
     this.jevFallbackReason = null;
+    this.quotaSwitchHarness = null;
     this.error = null;
     setShared(DRAFT_SHARED_KEY, null);
     return this.isCheck ? Promise.resolve() : settledWithin(saveDraft(null), DRAFT_CLEAR_WAIT_MS, (ms) => cx.sleep(ms));
@@ -2730,7 +2938,7 @@ export default class RouterModalView extends View {
 
   matchingCachedJev() {
     const trimmed = this.text.trim();
-    if (cloudRoutingOn(this.config, this.jevKeyStatus) && this.jevRaw && this.jevRawPrompt === trimmed) {
+    if (this.hasActiveDecisionProvider() && this.jevRaw && this.jevRawPrompt === trimmed) {
       return this.jevRaw;
     }
     return null;
@@ -2741,6 +2949,7 @@ export default class RouterModalView extends View {
    * @param {import("./jev-core.js").Learned | null} learned
    */
   computeLocalPlan(degradedReason = null, learned = this.learnedNow()) {
+    const quota = this.quotaInput();
     return routeLocally(this.text.trim(), {
       hasImages: this.hasImages(),
       attachmentCount: this.attachments.length,
@@ -2752,6 +2961,7 @@ export default class RouterModalView extends View {
       discoveredModels: this.discoveredModels,
       slots: this.config.slots,
       learned,
+      ...(quota ? { quota } : {}),
       degradedFromJev: Boolean(degradedReason),
       degradedReason,
     });
@@ -2764,6 +2974,7 @@ export default class RouterModalView extends View {
   routeWith(learned) {
     const cached = this.matchingCachedJev();
     if (!cached) return this.computeLocalPlan(this.jevFallbackReason, learned);
+    const quota = this.quotaInput();
     return decideRouteFromJev(cached, {
       overrides: this.currentOverrides(),
       availableHarnesses: this.availableHarnesses,
@@ -2773,6 +2984,7 @@ export default class RouterModalView extends View {
       discoveredModels: this.discoveredModels,
       slots: this.config.slots,
       ...(learned ? { learned, typed: readTypedSettings(this.text.trim()) } : {}),
+      ...(quota ? { quota } : {}),
     });
   }
 
@@ -2782,8 +2994,43 @@ export default class RouterModalView extends View {
       this.routePlan = null;
       return;
     }
+    const ids = this.availableHarnesses.map((h) => h.id);
+    const hasScoped =
+      !this.target.machine &&
+      this.config.quotaEnabled &&
+      (this.quotaStates?.get("claude")?.scopedWindows?.length ?? 0) > 0;
+    if (hasScoped && this.model === "auto") {
+      const base = readEvaluatedQuotas(ids, {
+        machine: this.target.machine,
+        reservePct: this.config.quotaReservePct,
+        modelByHarness: this.modelByHarnessNow(null),
+      });
+      if ((base.get("claude")?.scopedWindows?.length ?? 0) > 0) {
+        this.quotaStates = base;
+      }
+    }
     const learned = this.learnedNow();
-    this.routePlan = this.routeWith(learned);
+    let plan = this.routeWith(learned);
+    // P1-6: when Auto routes to a specific Claude model family and scoped weekly limits exist,
+    // re-evaluate against that exact model family once so an Opus/Sonnet cap is never missed.
+    if (hasScoped && this.model === "auto" && plan.harness === "claude" && plan.model?.id) {
+      const scoped = readEvaluatedQuotas(ids, {
+        machine: this.target.machine,
+        reservePct: this.config.quotaReservePct,
+        modelByHarness: this.modelByHarnessNow(plan.model),
+      });
+      const prevC = this.quotaStates.get("claude");
+      const nextC = scoped.get("claude");
+      if (
+        nextC &&
+        nextC.scopedWindows.length > 0 &&
+        (nextC.status !== prevC?.status || nextC.usable !== prevC?.usable)
+      ) {
+        this.quotaStates = scoped;
+        plan = this.routeWith(learned);
+      }
+    }
+    this.routePlan = plan;
     // For the footer's tooltip: worked out here, once, and not each time the window is drawn.
     if (Object.keys(this.routePlan.habitPicks ?? {}).length > 0) {
       this.planWithoutHabit = this.routeWith({ mainAgent: learned?.mainAgent ?? null, habit: {} });
@@ -2807,8 +3054,9 @@ export default class RouterModalView extends View {
     // The local router runs on every keystroke (its measured time in Herdr's engine: router-local.js).
     this.recomputePlan();
 
-    // Jev then updates the preview, only once the person has turned it on.
-    if (!cloudRoutingOn(this.config, this.jevKeyStatus) || trimmed.length < JEV_MIN_CHARS) {
+    // System One (Jev / Cloudflare Clef / Ollama Clef) then updates the preview once turned on.
+    const chain = this.activeDecisionChain();
+    if (chain.length === 0 || trimmed.length < JEV_MIN_CHARS) {
       this.jevLoading = false;
       return;
     }
@@ -2817,29 +3065,57 @@ export default class RouterModalView extends View {
     }
 
     const seq = ++this.jevSeq;
-    this.jevTimer = cx.timer.after(JEV_DEBOUNCE_MS, (cx) => {
+    const debounceMs = chain[0]?.provider === "ollama" ? DECISION_LIMITS.previewDebounceLocalMs : JEV_DEBOUNCE_MS;
+    this.jevTimer = cx.timer.after(debounceMs, (/** @type {any} */ cx) => {
       this.jevTimer = null;
       this.runJevPreview(seq, trimmed, cx);
     });
   }
 
+  /**
+   * @param {number} seq
+   * @param {string} promptText
+   * @param {any} cx
+   */
   runJevPreview(seq, promptText, cx) {
     if (seq !== this.jevSeq || this.submitting || this.closed) return;
+    const chain = this.activeDecisionChain();
+    if (chain.length === 0) return;
+    const usesOllama = chain.some((target) => target.provider === "ollama");
+    if (usesOllama && this.ollamaPreviewInFlight) {
+      this.ollamaPreviewQueued = { seq, promptText };
+      return;
+    }
+    if (usesOllama) this.ollamaPreviewInFlight = true;
     this.jevLoading = true;
     cx.notify();
 
-    const targetSnapshot = { ...this.target };
     const hasImages = this.hasImages();
     const attCount = this.attachments.length;
+    const useLegacyJev = chain.length === 1 && chain[0]?.provider === "typesafe";
+    const configSnap = { ...this.config };
+    /** @type {import("./decision-core.js").DecisionProviderStatus} */
+    const statusSnap = {
+      ...this.providerStatus,
+      typesafe: this.jevKeyStatus?.checked ? this.jevKeyStatus : this.providerStatus?.typesafe,
+    };
 
-    cx.spawn(async (cx) => {
+    cx.spawn(async (/** @type {any} */ cx) => {
       try {
-        const res = await queryJevRouting(promptText, {
-          folder: targetSnapshot.folder,
-          hasImages,
-          attachmentCount: attCount,
-          sleep: (ms) => cx.sleep(ms),
-        });
+        const res = useLegacyJev
+          ? await queryJevRouting(promptText, {
+              hasImages,
+              attachmentCount: attCount,
+              sleep: /** @param {number} ms */ (ms) => cx.sleep(ms),
+            })
+          : await queryDecisionRouting(promptText, {
+              hasImages,
+              attachmentCount: attCount,
+              decisionConfig: configSnap,
+              providerStatus: statusSnap,
+              purpose: "preview",
+              sleep: /** @param {number} ms */ (ms) => cx.sleep(ms),
+            });
         if (seq !== this.jevSeq || this.closed) return;
         this.jevRaw = res;
         this.jevRawPrompt = promptText;
@@ -2852,8 +3128,19 @@ export default class RouterModalView extends View {
         this.jevRaw = null;
         this.jevRawPrompt = "";
         // Fall back to the local router: never red-error block the user!
-        this.jevFallbackReason = sanitizeForNetwork(err?.message ?? err ?? "Jev unreachable");
+        this.jevFallbackReason = sanitizeForNetwork(
+          /** @type {any} */ (err)?.message ?? err ?? "System One unreachable",
+        );
         this.recomputePlan();
+      } finally {
+        if (usesOllama) {
+          this.ollamaPreviewInFlight = false;
+          const queued = this.ollamaPreviewQueued;
+          this.ollamaPreviewQueued = null;
+          if (queued && queued.seq === this.jevSeq && !this.closed && !this.submitting) {
+            this.runJevPreview(queued.seq, queued.promptText, cx);
+          }
+        }
       }
       cx.notify();
     });
@@ -2878,6 +3165,8 @@ export default class RouterModalView extends View {
     this.targetMenuOpen = false;
     this.error = null;
     if (machineChanged) {
+      this.quotaSwitchHarness = null;
+      this.quotaStates = new Map();
       this.refreshInstalledAgents(cx);
     }
     // Where the work opens says nothing about the draft, so Jev is not asked again.
@@ -2912,6 +3201,7 @@ export default class RouterModalView extends View {
 
   selectHarness(nextHarness, cx) {
     this.harness = nextHarness;
+    this.quotaSwitchHarness = null;
     if (nextHarness === "auto") {
       this.model = "auto";
     } else if (this.model !== "auto") {
@@ -2932,6 +3222,7 @@ export default class RouterModalView extends View {
   }
 
   selectModel(nextModelId, cx) {
+    this.quotaSwitchHarness = null;
     if (!nextModelId || nextModelId === "auto") {
       this.model = "auto";
     } else {
@@ -2950,6 +3241,7 @@ export default class RouterModalView extends View {
     );
     this.modelMenuOpen = false;
     this.error = null;
+    this.refreshQuotaEvaluations();
     this.recomputePlan();
     this.editor.focus();
     cx.notify();
@@ -3012,6 +3304,7 @@ export default class RouterModalView extends View {
     this.launchMode = this.config.defaultLaunchMode;
     this.focusOnLaunch = this.config.focusOnLaunch;
     this.modelMenuOpen = false;
+    this.quotaSwitchHarness = null;
     this.error = null;
     if (this.targetOrigin === "hand") {
       const machineChanged = this.target.machine !== this.startTarget.machine;
@@ -3109,15 +3402,43 @@ export default class RouterModalView extends View {
     this.config = next;
     if ("defaultLaunchMode" in patch) this.launchMode = next.defaultLaunchMode;
     if ("focusOnLaunch" in patch) this.focusOnLaunch = next.focusOnLaunch;
+    const routingChanged =
+      "jevEnabled" in patch ||
+      "cloudflareEnabled" in patch ||
+      "cloudflareModel" in patch ||
+      "ollamaEnabled" in patch ||
+      "ollamaOrigin" in patch ||
+      "ollamaModel" in patch ||
+      "decisionOrder" in patch;
+    if (routingChanged) {
+      this.jevRaw = null;
+      this.jevRawPrompt = "";
+      this.jevFallbackReason = null;
+      this.placeJevCache.clear();
+      this.placeAnswer = null;
+    }
+    if ("quotaEnabled" in patch) {
+      if (next.quotaEnabled && !this.target.machine) {
+        this.refreshQuotaEvaluations();
+        this.runQuotaProbes(cx, { force: false });
+      } else {
+        this.quotaStates = new Map();
+        this.quotaSwitchHarness = null;
+        this.quotaChecking = false;
+      }
+    } else if ("quotaReservePct" in patch) {
+      this.refreshQuotaEvaluations();
+    }
     this.recomputePlan();
-    // Jev may have been switched on or off: its word about the folder comes and goes with that.
+    if (routingChanged) this.updateRoutePreview(cx);
+    // System One may have been switched on or off: its word about the folder comes and goes with that.
     this.followDraft();
     this.askAboutPlaces(cx);
     cx.notify();
     if (!this.isCheck) {
       cx.spawn(async (cx) => {
         const { learningBlockedByDamage } = this;
-        const res = await saveConfig(next, { learnPatch: {}, learningBlockedByDamage });
+        const res = await saveConfig(next, { learnPatch: {}, configPatch: patch, learningBlockedByDamage });
         if (this.closed) return;
         if (res.ok) this.adoptLearnSettings(res.config);
         else {
@@ -3150,9 +3471,21 @@ export default class RouterModalView extends View {
    * @param {any} cx Herdr's context: the host module comes without types
    */
   lapseCloudRouting(cx) {
-    if (!cloudRoutingLapsed(this.config, this.jevKeyStatus)) return;
-    this.jevLapsed = true;
-    this.updateConfigPatch(cloudRoutingPatch(false), cx);
+    /** @type {Record<string, unknown>} */
+    const patch = {};
+    if (cloudRoutingLapsed(this.config, this.jevKeyStatus)) {
+      this.jevLapsed = true;
+      Object.assign(patch, cloudRoutingPatch(false));
+    }
+    if (cloudflareRoutingLapsed(this.config, this.providerStatus?.cloudflare)) {
+      this.cloudflareLapsed = true;
+      Object.assign(patch, cloudflareRoutingPatch(false));
+    }
+    if (ollamaOriginLapsed(this.config, this.providerStatus?.ollama)) {
+      this.ollamaLapsed = true;
+      Object.assign(patch, { ollamaEnabled: false });
+    }
+    if (Object.keys(patch).length > 0) this.updateConfigPatch(patch, cx);
   }
 
   runJevTest(cx) {
@@ -3166,10 +3499,132 @@ export default class RouterModalView extends View {
       this.jevTesting = false;
       this.jevTestResult = res;
       this.jevKeyStatus = { checked: true, available: res.ok || Boolean(res.source), source: res.source ?? null };
+      this.providerStatus = {
+        ...this.providerStatus,
+        typesafe: { ...this.jevKeyStatus },
+      };
       this.lapseCloudRouting(cx);
       this.updateRoutePreview(cx);
       cx.notify();
     });
+  }
+
+  /** @param {any} cx */
+  toggleOllamaRouting(cx) {
+    if (this.isCheck) return;
+    if (this.config.ollamaEnabled) {
+      this.ollamaLapsed = false;
+      this.updateConfigPatch(ollamaRoutingPatch(false, null), cx);
+      return;
+    }
+    if (this.providerTesting === "ollama") return;
+    const shownOrigin = this.providerStatus?.ollama?.origin || this.config.ollamaOrigin || DEFAULT_OLLAMA_ORIGIN;
+    this.providerTesting = "ollama";
+    this.providerTestResults = { ...this.providerTestResults, ollama: null };
+    cx.notify();
+    cx.spawn(async (/** @type {any} */ cx) => {
+      const providers = await detectDecisionProviders({
+        checkOllama: true,
+        configuredOllamaModel: this.config.ollamaModel,
+        sleep: /** @param {number} ms */ (ms) => cx.sleep(ms),
+        forceRefresh: true,
+      });
+      if (this.closed) return;
+      this.providerTesting = null;
+      this.providerStatus = providers;
+      this.jevKeyStatus = {
+        checked: true,
+        available: Boolean(providers.typesafe?.available),
+        source: providers.typesafe?.source ?? null,
+      };
+      const ol = providers.ollama;
+      if (ol.available && ol.origin) {
+        // P2-2: if OLLAMA_HOST changed since the notice was shown, display the new origin and require a second click to confirm.
+        if (ol.origin !== shownOrigin) {
+          this.providerTestResults = {
+            ...this.providerTestResults,
+            ollama: {
+              ok: false,
+              error: `OLLAMA_HOST resolved to ${ol.origin}. Review the notice above and click again to confirm.`,
+            },
+          };
+          cx.notify();
+          return;
+        }
+        this.ollamaLapsed = false;
+        this.updateConfigPatch(ollamaRoutingPatch(true, ol.origin), cx);
+      } else {
+        const pullHint = recommendedOllamaPullCommand({
+          platform: win()?.platform ?? "",
+          configuredModel: this.config.ollamaModel,
+        });
+        const msg =
+          ol.error ||
+          (ol.tooOld
+            ? `Ollama ${ol.version} is too old. Upgrade to Ollama 0.40.1 or newer for Clef.`
+            : `Ollama is not running on this host or has no Clef model installed. Run: ${pullHint}`);
+        this.providerTestResults = { ...this.providerTestResults, ollama: { ok: false, error: msg } };
+        cx.notify();
+      }
+    });
+  }
+
+  /**
+   * @param {"typesafe" | "cloudflare" | "ollama"} providerId
+   * @param {any} cx
+   */
+  runProviderTest(providerId, cx) {
+    if (this.isCheck || this.providerTesting) return;
+    this.providerTesting = providerId;
+    this.providerTestResults = { ...this.providerTestResults, [providerId]: null };
+    cx.notify();
+    cx.spawn(async (/** @type {any} */ cx) => {
+      const res = await testDecisionProvider(providerId, {
+        cloudflareModel: this.config.cloudflareModel,
+        ollamaModel: this.config.ollamaModel,
+        sleep: /** @param {number} ms */ (ms) => cx.sleep(ms),
+      });
+      if (this.closed) return;
+      if (res.status) {
+        this.providerStatus = res.status;
+        this.jevKeyStatus = {
+          checked: true,
+          available: Boolean(res.status.typesafe?.available),
+          source: res.status.typesafe?.source ?? null,
+        };
+      }
+      this.lapseCloudRouting(cx);
+      this.providerTesting = null;
+      this.providerTestResults = { ...this.providerTestResults, [providerId]: res };
+      this.updateRoutePreview(cx);
+      cx.notify();
+    });
+  }
+
+  /**
+   * @param {import("./decision-core.js").DecisionProviderId} providerId
+   * @param {number} delta
+   * @param {any} cx
+   */
+  moveDecisionProvider(providerId, delta, cx) {
+    const order = [...normalizeDecisionOrder(this.config.decisionOrder)];
+    const idx = order.indexOf(providerId);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= order.length) return;
+    const [item] = order.splice(idx, 1);
+    order.splice(nextIdx, 0, item);
+    this.updateConfigPatch({ decisionOrder: order }, cx);
+  }
+
+  /**
+   * @param {string} harnessId
+   * @param {any} cx
+   */
+  clearCooldown(harnessId, cx) {
+    clearRateLimitCooldown(harnessId, { machine: this.target.machine ?? null });
+    this.refreshQuotaEvaluations();
+    this.recomputePlan();
+    cx.notify();
   }
 
   // ---- Submit & Pure-Herdr Corner Runner Handoff ----
@@ -3187,6 +3642,15 @@ export default class RouterModalView extends View {
   draftAtEnter(forceRaw = false) {
     const trimmed = this.text.trim();
     const cachedJev = this.matchingCachedJev();
+    const quota = this.quotaInput();
+    const frozenVerdict = quota ? freezeQuotaVerdict(this.routePlan) : null;
+    const decisionConfig = anySystemOneConfigured(this.config) ? { ...this.config } : null;
+    const statusSnap = decisionConfig
+      ? {
+          ...this.providerStatus,
+          typesafe: this.jevKeyStatus?.checked ? this.jevKeyStatus : this.providerStatus?.typesafe,
+        }
+      : null;
 
     return {
       rawPrompt: trimmed,
@@ -3199,6 +3663,18 @@ export default class RouterModalView extends View {
       yolo: this.config.yolo,
       jevEnabled: cloudRoutingAllowed(this.config),
       jevAvailable: this.jevKeyStatus.available,
+      ...(decisionConfig ? { decisionConfig, providerStatus: statusSnap } : {}),
+      ...(quota
+        ? {
+            quota: {
+              ...quota,
+              states: quota.states instanceof Map ? Object.fromEntries(quota.states) : quota.states,
+              ...(frozenVerdict ? { frozenVerdict } : {}),
+            },
+            quotaVerdict: frozenVerdict,
+            quotaSwitchHarness: this.quotaSwitchHarness,
+          }
+        : {}),
       availableHarnesses: this.availableHarnesses,
       authMap: this.authMap,
       authBypass: this.config.authBypass,
@@ -3490,6 +3966,36 @@ export default class RouterModalView extends View {
         const cachedKnown = cacheMap && typeof cacheMap === "object" ? cacheMap[cacheKey] : null;
         const availableHarnesses = resolveAvailableHarnesses(liveKnown ?? cachedKnown);
         const cachedDisc = readCachedDiscovery(machine);
+        const providerStatus = anySystemOneConfigured(cfg)
+          ? await detectDecisionProviders({
+              checkOllama: cfg.ollamaEnabled === true,
+              consentedOllamaOrigin: cfg.ollamaEnabled ? cfg.ollamaOrigin : null,
+              configuredOllamaModel: cfg.ollamaModel,
+              sleep: (ms) => cx.sleep(ms),
+            }).catch(() => null)
+          : null;
+        const workerModel = modelById(req.overrideModel, cfg.extraModels, cachedDisc.discoveredModels);
+        const quotaStates =
+          !machine && cfg.quotaEnabled
+            ? readEvaluatedQuotas(
+                availableHarnesses.map((h) => h.id),
+                {
+                  machine,
+                  reservePct: cfg.quotaReservePct,
+                  modelByHarness: workerModel ? { [workerModel.harness]: workerModel.id } : undefined,
+                },
+              )
+            : new Map();
+        const workerQuota =
+          !machine && (req.quotaVerdict || req.quotaSwitchHarness || quotaStates.size > 0)
+            ? {
+                states: Object.fromEntries(quotaStates),
+                autoSwitch: cfg.quotaAutoSwitch === true,
+                paceEffort: cfg.quotaPaceEffort !== false,
+                switchHarness: req.quotaSwitchHarness ?? null,
+                frozenVerdict: req.quotaVerdict ?? null,
+              }
+            : null;
         const hydratedJob = {
           ...req,
           availableHarnesses,
@@ -3497,6 +4003,10 @@ export default class RouterModalView extends View {
           discoveredModels: cachedDisc.discoveredModels,
           extraModels: cfg.extraModels,
           slots: cfg.slots,
+          // P0-1: unconditionally overwrite provider & quota fields from on-disk config, never trusting shared.json.
+          decisionConfig: providerStatus ? cfg : null,
+          providerStatus: providerStatus ?? null,
+          quota: workerQuota,
         };
 
         const res = await executeDispatch(
@@ -4195,10 +4705,21 @@ export default class RouterModalView extends View {
                 this.availableHarnesses.map((h) => {
                   const auth = this.authMap?.[h.id];
                   const st = auth?.status || "unknown";
-                  const dotColor = st === "ready" ? t.done : st === "signed_out" ? t.working : t.dim;
+                  const qSt = !this.target.machine ? this.quotaStates?.get(h.id) : null;
+                  const dotColor =
+                    st === "signed_out"
+                      ? t.working
+                      : qSt?.status === "exhausted"
+                        ? t.blocked
+                        : qSt?.status === "reserved" || qSt?.status === "low"
+                          ? t.working
+                          : st === "ready"
+                            ? t.done
+                            : t.dim;
+                  const quotaSuffix = st === "ready" && qSt?.badge ? ` · ${qSt.badge}` : "";
                   const statusLabel =
                     st === "ready"
-                      ? `Ready${auth?.detail ? ` · ${auth.detail}` : ""}`
+                      ? `Ready${auth?.detail ? ` · ${auth.detail}` : ""}${quotaSuffix}`
                       : st === "signed_out"
                         ? "Signed out · skipped in Auto"
                         : h.generic
@@ -4220,6 +4741,26 @@ export default class RouterModalView extends View {
                     .child(harnessMark(h.id, 14, t, this.availableHarnesses))
                     .child(div().text_size(12).font_medium().text_color(t.foreground).child(h.label))
                     .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(statusLabel))
+                    .when(Boolean(qSt?.coolingDown), (/** @type {any} */ el) =>
+                      el.child(
+                        h_flex()
+                          .id(`zs-clear-cooldown-${h.id}`)
+                          .h(22)
+                          .px(8)
+                          .items_center()
+                          .rounded(5)
+                          .border_1()
+                          .border_color(t.input)
+                          .bg(t.raised)
+                          .text_size(10.5)
+                          .text_color(t.foreground)
+                          .cursor_pointer()
+                          .hover((/** @type {any} */ s) => s.bg(t.hover))
+                          .on_mouse_down("left", stop)
+                          .on_click((/** @type {any} */ _e, /** @type {any} */ cx) => this.clearCooldown(h.id, cx))
+                          .child("Clear"),
+                      ),
+                    )
                     .when(st === "signed_out" && canSignIn, (el) =>
                       el.child(
                         h_flex()
@@ -4565,6 +5106,7 @@ export default class RouterModalView extends View {
                   ),
               ]
             : []),
+          ...this.renderExtraDecisionProviders(t, togglePill),
         ]),
       )
       .child(card("zs-card-learning", LEARN_CARD.title, this.learningRows(t, togglePill)))
@@ -4662,7 +5204,549 @@ export default class RouterModalView extends View {
               ),
             ),
         ]),
-      );
+      )
+      .child(card("zs-card-quota", "Quota & Rate Limits", this.renderQuotaCardRows(t, togglePill)));
+  }
+
+  /**
+   * Cloudflare Workers AI Clef, Ollama Local Clef, and priority order inside the Routing card.
+   * @param {any} t the theme
+   * @param {(id: string, on: boolean, label: string, onClick: (event: any, cx: any) => void) => any} togglePill
+   */
+  renderExtraDecisionProviders(t, togglePill) {
+    const cfStatus = this.providerStatus?.cloudflare;
+    const cfOn =
+      this.config.cloudflareEnabled === true && this.config.cloudflareConsent === true && cfStatus?.available;
+    const olStatus = this.providerStatus?.ollama;
+    const olOn =
+      this.config.ollamaEnabled === true &&
+      Boolean(this.config.ollamaOrigin) &&
+      olStatus?.available === true &&
+      olStatus?.origin === this.config.ollamaOrigin;
+    const olOrigin = olStatus?.origin || this.config.ollamaOrigin || DEFAULT_OLLAMA_ORIGIN;
+    const olSnippet = recommendedOllamaPullCommand({
+      platform: win()?.platform ?? "",
+      configuredModel: this.config.ollamaModel,
+    });
+    const cfTest = this.providerTestResults?.cloudflare ?? null;
+    const olTest = this.providerTestResults?.ollama ?? null;
+    const order = normalizeDecisionOrder(this.config.decisionOrder);
+    const activeChain = this.activeDecisionChain();
+    const cfClefModel = CLOUDFLARE_MODELS[0];
+    const cfFlashModel = CLOUDFLARE_MODELS[1];
+
+    const ollamaModelChoices = [
+      { id: "auto", label: "Auto", key: "auto" },
+      { id: OLLAMA_KNOWN_MODELS[0], label: "9B mxfp8", key: "mxfp8" },
+      { id: OLLAMA_KNOWN_MODELS[1], label: "9B q8", key: "q8" },
+      { id: OLLAMA_KNOWN_MODELS[2], label: "9B", key: "9b" },
+    ];
+
+    return [
+      div().h(1).w_full().bg(t.border),
+      // ---- Ollama Local Clef (free on-device) ----
+      h_flex()
+        .gap(10)
+        .items_center()
+        .child(
+          div()
+            .size(8)
+            .rounded_full()
+            .flex_none()
+            .bg(olOn ? t.done : t.dim),
+        )
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(2)
+            .child(
+              div()
+                .text_size(12.5)
+                .font_medium()
+                .text_color(t.foreground)
+                .child(
+                  olOn
+                    ? `${olStatus?.loopback === false ? "Remote" : "Local"} Clef via Ollama is on (${olStatus?.model ?? this.config.ollamaModel})`
+                    : olStatus?.loopback === false
+                      ? "Remote Clef via Ollama (optional)"
+                      : "Free local Clef via Ollama (optional)",
+                ),
+            )
+            .child(
+              div()
+                .text_size(11.5)
+                .text_color(t.muted)
+                .child(
+                  olOn
+                    ? `Pinned to ${this.config.ollamaOrigin}. No API key needed.`
+                    : this.ollamaLapsed
+                      ? "Ollama Clef was switched off because your Ollama address changed. Turn it on again to confirm."
+                      : olStatus?.checked && olStatus?.available
+                        ? `Found ${olStatus.model} on ${olOrigin}. Stays off until you turn it on.`
+                        : "Run Clef Flash on-device via Ollama 0.40.1+ for free calibrated routing.",
+                ),
+            ),
+        )
+        .child(
+          togglePill(
+            "zs-toggle-ollama",
+            olOn,
+            this.providerTesting === "ollama"
+              ? "Checking…"
+              : olOn
+                ? olStatus?.loopback === false
+                  ? "Remote Clef On"
+                  : "Local Clef On"
+                : olStatus?.loopback === false
+                  ? "Use Remote Clef"
+                  : "Use Local Clef",
+            (_e, cx) => this.toggleOllamaRouting(cx),
+          ),
+        ),
+      div()
+        .id("zs-ollama-notice")
+        .text_size(11.5)
+        .text_color(t.muted)
+        .child(ollamaRoutingNotice(olOrigin, olStatus?.loopback !== false)),
+      div().id("zs-ollama-requirements").text_size(11).text_color(t.dim).child(OLLAMA_REQUIREMENTS_NOTE),
+      h_flex()
+        .gap(6)
+        .items_center()
+        .flex_wrap()
+        .child(div().text_size(11).text_color(t.dim).child("Model:"))
+        .children(
+          ollamaModelChoices.map((m) => {
+            const active = (this.config.ollamaModel || "auto") === m.id;
+            return h_flex()
+              .id(`zs-ollama-model-${m.key}`)
+              .h(22)
+              .px(8)
+              .items_center()
+              .rounded(5)
+              .border_1()
+              .border_color(active ? t.accent : t.border)
+              .bg(active ? t.selected : t.raised)
+              .text_size(11)
+              .text_color(active ? t.foreground : t.muted)
+              .cursor_pointer()
+              .hover((/** @type {any} */ s) => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", stop)
+              .on_click((/** @type {any} */ _e, /** @type {any} */ cx) =>
+                this.updateConfigPatch({ ollamaModel: m.id }, cx),
+              )
+              .child(m.label);
+          }),
+        ),
+      h_flex()
+        .gap(8)
+        .items_center()
+        .p(8)
+        .rounded(6)
+        .bg(t.background)
+        .border_1()
+        .border_color(t.border)
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(olSnippet))
+        .child(
+          h_flex()
+            .id("zs-copy-ollama")
+            .h(24)
+            .px(8)
+            .gap(5)
+            .flex_none()
+            .items_center()
+            .rounded(5)
+            .border_1()
+            .border_color(t.input)
+            .bg(t.raised)
+            .text_size(11)
+            .text_color(t.foreground)
+            .cursor_pointer()
+            .hover((/** @type {any} */ s) => s.bg(t.hover))
+            .on_mouse_down("left", stop)
+            .on_click((/** @type {any} */ _e, /** @type {any} */ cx) => {
+              try {
+                cx.write_to_clipboard(olSnippet);
+                this.copiedOllamaSnippet = true;
+                cx.notify();
+                cx.timer.after(1800, (/** @type {any} */ cx) => {
+                  this.copiedOllamaSnippet = false;
+                  cx.notify();
+                });
+              } catch {}
+            })
+            .child(svg(modIcon("copy")).size(11).flex_none())
+            .child(this.copiedOllamaSnippet ? "Copied" : "Copy"),
+        )
+        .child(
+          h_flex()
+            .id("zs-test-ollama")
+            .h(24)
+            .px(9)
+            .flex_none()
+            .items_center()
+            .rounded(5)
+            .border_1()
+            .border_color(t.input)
+            .bg(t.raised)
+            .text_size(11)
+            .font_medium()
+            .text_color(t.foreground)
+            .cursor_pointer()
+            .hover((/** @type {any} */ s) => s.bg(t.hover))
+            .on_mouse_down("left", stop)
+            .on_click((/** @type {any} */ _e, /** @type {any} */ cx) => this.runProviderTest("ollama", cx))
+            .child(this.providerTesting === "ollama" ? "Testing…" : "Test Ollama"),
+        ),
+      ...(olTest
+        ? [
+            div()
+              .id("zs-ollama-test-result")
+              .text_size(11.5)
+              .text_color(olTest.ok ? t.done : t.blocked)
+              .child(olTest.ok ? `Connected to ${olTest.model} in ${olTest.latencyMs}ms.` : olTest.error),
+          ]
+        : []),
+      div().h(1).w_full().bg(t.border),
+      // ---- Cloudflare Workers AI Clef (cloud opt-in) ----
+      h_flex()
+        .gap(10)
+        .items_center()
+        .child(
+          div()
+            .size(8)
+            .rounded_full()
+            .flex_none()
+            .bg(cfOn ? t.done : t.dim),
+        )
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(2)
+            .child(
+              div()
+                .text_size(12.5)
+                .font_medium()
+                .text_color(t.foreground)
+                .child(cfOn ? `Cloudflare Clef is on (${cfStatus?.source})` : "Cloudflare Workers AI Clef (optional)"),
+            )
+            .child(
+              div()
+                .text_size(11.5)
+                .text_color(t.muted)
+                .child(
+                  cfOn
+                    ? `Using ${this.config.cloudflareModel === cfFlashModel ? "Clef Flash" : "Clef"}.`
+                    : cfStatus?.available
+                      ? "Cloudflare credentials were found. Routing stays local until you turn Clef on."
+                      : this.cloudflareLapsed
+                        ? "Cloudflare Clef was switched off: credentials were not found. Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, then turn it on again."
+                        : "Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to use Cloudflare Clef.",
+                ),
+            ),
+        )
+        .when(Boolean(cfStatus?.available), (/** @type {any} */ el) =>
+          el.child(
+            togglePill("zs-toggle-cloudflare", Boolean(cfOn), cfOn ? "Clef On" : "Clef Paused", (_e, cx) =>
+              this.updateConfigPatch(cloudflareRoutingPatch(!cfOn), cx),
+            ),
+          ),
+        ),
+      div().id("zs-cloudflare-notice").text_size(11.5).text_color(t.muted).child(CLOUDFLARE_ROUTING_NOTICE),
+      h_flex()
+        .gap(6)
+        .items_center()
+        .child(div().text_size(11).text_color(t.dim).child("Model:"))
+        .child(
+          h_flex()
+            .id("zs-cf-model-clef")
+            .h(22)
+            .px(8)
+            .items_center()
+            .rounded(5)
+            .border_1()
+            .border_color(this.config.cloudflareModel === cfClefModel ? t.accent : t.border)
+            .bg(this.config.cloudflareModel === cfClefModel ? t.selected : t.raised)
+            .text_size(11)
+            .text_color(this.config.cloudflareModel === cfClefModel ? t.foreground : t.muted)
+            .cursor_pointer()
+            .on_mouse_down("left", stop)
+            .on_click((/** @type {any} */ _e, /** @type {any} */ cx) =>
+              this.updateConfigPatch({ cloudflareModel: cfClefModel }, cx),
+            )
+            .child("Clef (best quality)"),
+        )
+        .child(
+          h_flex()
+            .id("zs-cf-model-clef-flash")
+            .h(22)
+            .px(8)
+            .items_center()
+            .rounded(5)
+            .border_1()
+            .border_color(this.config.cloudflareModel === cfFlashModel ? t.accent : t.border)
+            .bg(this.config.cloudflareModel === cfFlashModel ? t.selected : t.raised)
+            .text_size(11)
+            .text_color(this.config.cloudflareModel === cfFlashModel ? t.foreground : t.muted)
+            .cursor_pointer()
+            .on_mouse_down("left", stop)
+            .on_click((/** @type {any} */ _e, /** @type {any} */ cx) =>
+              this.updateConfigPatch({ cloudflareModel: cfFlashModel }, cx),
+            )
+            .child("Clef Flash (fastest)"),
+        )
+        .child(div().flex_1())
+        .child(
+          h_flex()
+            .id("zs-test-cloudflare")
+            .h(24)
+            .px(9)
+            .flex_none()
+            .items_center()
+            .rounded(5)
+            .border_1()
+            .border_color(t.input)
+            .bg(t.raised)
+            .text_size(11)
+            .font_medium()
+            .text_color(t.foreground)
+            .cursor_pointer()
+            .hover((/** @type {any} */ s) => s.bg(t.hover))
+            .on_mouse_down("left", stop)
+            .on_click((/** @type {any} */ _e, /** @type {any} */ cx) => this.runProviderTest("cloudflare", cx))
+            .child(this.providerTesting === "cloudflare" ? "Testing…" : "Test Cloudflare"),
+        ),
+      ...(cfTest
+        ? [
+            div()
+              .id("zs-cloudflare-test-result")
+              .text_size(11.5)
+              .text_color(cfTest.ok ? t.done : t.blocked)
+              .child(
+                cfTest.ok ? `Connected to ${cfTest.model} in ${cfTest.latencyMs}ms (${cfTest.source}).` : cfTest.error,
+              ),
+          ]
+        : []),
+      div().h(1).w_full().bg(t.border),
+      // ---- Provider priority order ----
+      v_flex()
+        .gap(5)
+        .child(div().text_size(11.5).font_medium().text_color(t.foreground).child("Router priority order"))
+        .child(
+          div()
+            .text_size(11)
+            .text_color(t.dim)
+            .child(
+              "Enabled routers run in this order, falling back to the built-in local router if none answer in time.",
+            ),
+        )
+        .children(
+          order.map((id, idx) => {
+            const meta = DECISION_PROVIDERS[id];
+            const isActive = activeChain.some((target) => target.provider === id);
+            return h_flex()
+              .id(`zs-prov-row-${id}`)
+              .h(28)
+              .px(8)
+              .gap(8)
+              .items_center()
+              .rounded(5)
+              .bg(t.background)
+              .border_1()
+              .border_color(t.border)
+              .child(
+                div()
+                  .size(6)
+                  .rounded_full()
+                  .bg(isActive ? t.done : t.dim),
+              )
+              .child(
+                div()
+                  .text_size(11.5)
+                  .text_color(isActive ? t.foreground : t.muted)
+                  .child(`${idx + 1}. ${meta.label}`),
+              )
+              .child(div().flex_1())
+              .when(idx > 0, (/** @type {any} */ el) =>
+                el.child(
+                  h_flex()
+                    .id(`zs-prov-up-${id}`)
+                    .h(20)
+                    .px(6)
+                    .items_center()
+                    .rounded(4)
+                    .border_1()
+                    .border_color(t.input)
+                    .bg(t.raised)
+                    .text_size(10.5)
+                    .text_color(t.foreground)
+                    .cursor_pointer()
+                    .on_mouse_down("left", stop)
+                    .on_click((/** @type {any} */ _e, /** @type {any} */ cx) => this.moveDecisionProvider(id, -1, cx))
+                    .child("Up"),
+                ),
+              )
+              .when(idx < order.length - 1, (/** @type {any} */ el) =>
+                el.child(
+                  h_flex()
+                    .id(`zs-prov-down-${id}`)
+                    .h(20)
+                    .px(6)
+                    .items_center()
+                    .rounded(4)
+                    .border_1()
+                    .border_color(t.input)
+                    .bg(t.raised)
+                    .text_size(10.5)
+                    .text_color(t.foreground)
+                    .cursor_pointer()
+                    .on_mouse_down("left", stop)
+                    .on_click((/** @type {any} */ _e, /** @type {any} */ cx) => this.moveDecisionProvider(id, 1, cx))
+                    .child("Down"),
+                ),
+              );
+          }),
+        ),
+    ];
+  }
+
+  /**
+   * Rows for the Quota & Rate Limits card in Settings.
+   * @param {any} t the theme
+   * @param {(id: string, on: boolean, label: string, onClick: (event: any, cx: any) => void) => any} togglePill
+   */
+  renderQuotaCardRows(t, togglePill) {
+    if (win()?.platform === "windows") {
+      return [smallText(t, "Live usage checks are available on macOS and Linux.", t.muted)];
+    }
+    const reserveChoices = [0, 15, 25, 35];
+    return [
+      h_flex()
+        .gap(10)
+        .items_center()
+        .justify_between()
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(1)
+            .child(div().text_size(12).font_medium().text_color(t.foreground).child("Live usage checks"))
+            .child(
+              div()
+                .text_size(11)
+                .text_color(t.dim)
+                .child(
+                  "Reads subscription usage for signed-in Claude, Antigravity, and Codex sessions. Stored in memory only.",
+                ),
+            ),
+        )
+        .child(
+          togglePill(
+            "zs-toggle-quota-enabled",
+            this.config.quotaEnabled,
+            this.config.quotaEnabled ? "On" : "Off",
+            (_e, cx) => this.updateConfigPatch({ quotaEnabled: !this.config.quotaEnabled }, cx),
+          ),
+        ),
+      h_flex()
+        .gap(10)
+        .items_center()
+        .justify_between()
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(1)
+            .child(div().text_size(12).font_medium().text_color(t.foreground).child("Interactive reserve"))
+            .child(
+              div()
+                .text_size(11)
+                .text_color(t.dim)
+                .child("Keep this share of quota free for your own chats; tapers down near reset."),
+            ),
+        )
+        .child(
+          h_flex()
+            .p(2)
+            .gap(2)
+            .rounded(7)
+            .bg(t.background)
+            .border_1()
+            .border_color(t.border)
+            .children(
+              reserveChoices.map((pct) => {
+                const active = this.config.quotaReservePct === pct;
+                return h_flex()
+                  .id(`zs-quota-reserve-${pct}`)
+                  .h(24)
+                  .px(8)
+                  .items_center()
+                  .rounded(5)
+                  .text_size(11.5)
+                  .cursor_pointer()
+                  .when(active, (/** @type {any} */ el) => el.bg(t.selected).text_color(t.foreground).font_semibold())
+                  .when(!active, (/** @type {any} */ el) =>
+                    el.text_color(t.muted).hover((/** @type {any} */ s) => s.bg(t.hover).text_color(t.foreground)),
+                  )
+                  .on_mouse_down("left", stop)
+                  .on_click((/** @type {any} */ _e, /** @type {any} */ cx) =>
+                    this.updateConfigPatch({ quotaReservePct: pct }, cx),
+                  )
+                  .child(`${pct}%`);
+              }),
+            ),
+        ),
+      h_flex()
+        .gap(10)
+        .items_center()
+        .justify_between()
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(1)
+            .child(div().text_size(12).font_medium().text_color(t.foreground).child("Auto-switch near limits"))
+            .child(
+              div().id("zs-quota-autoswitch-notice").text_size(11).text_color(t.dim).child(QUOTA_AUTOSWITCH_NOTICE),
+            ),
+        )
+        .child(
+          togglePill(
+            "zs-toggle-quota-autoswitch",
+            this.config.quotaAutoSwitch,
+            this.config.quotaAutoSwitch ? "On" : "Off",
+            (_e, cx) => this.updateConfigPatch({ quotaAutoSwitch: !this.config.quotaAutoSwitch }, cx),
+          ),
+        ),
+      h_flex()
+        .gap(10)
+        .items_center()
+        .justify_between()
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(1)
+            .child(div().text_size(12).font_medium().text_color(t.foreground).child("Pace effort when headroom is low"))
+            .child(
+              div()
+                .text_size(11)
+                .text_color(t.dim)
+                .child(
+                  "Steps built-in thinking effort down one notch when an agent runs low. Never overrides your pick.",
+                ),
+            ),
+        )
+        .child(
+          togglePill(
+            "zs-toggle-quota-pace",
+            this.config.quotaPaceEffort,
+            this.config.quotaPaceEffort ? "On" : "Off",
+            (_e, cx) => this.updateConfigPatch({ quotaPaceEffort: !this.config.quotaPaceEffort }, cx),
+          ),
+        ),
+    ];
   }
 
   /**
@@ -5096,9 +6180,19 @@ export default class RouterModalView extends View {
           const active = this.harness === h.id;
           const authSt = h.id !== "auto" ? this.authMap?.[h.id]?.status : null;
           const isSignedOut = authSt === "signed_out" && !this.config.authBypass;
+          const qSt = h.id !== "auto" && !this.target.machine ? this.quotaStates?.get(h.id) : null;
+          const qDotColor = isSignedOut
+            ? t.working
+            : qSt?.status === "exhausted"
+              ? t.blocked
+              : qSt?.status === "reserved" || qSt?.status === "low"
+                ? t.working
+                : t.done;
           const tip = isSignedOut
             ? `${h.label} is signed out, skipped in Auto mode (sign in via Settings)`
-            : h.desc || h.label;
+            : qSt?.badge
+              ? `${h.desc || h.label} · ${qSt.badge}`
+              : h.desc || h.label;
 
           return h_flex()
             .id(`zs-h-${h.id}`)
@@ -5122,13 +6216,7 @@ export default class RouterModalView extends View {
             .when(h.id !== "auto", (el) => el.child(harnessMark(h.id, 12, t, installed, isSignedOut)))
             .child(div().truncate().child(h.short))
             .when(authSt === "ready" || isSignedOut, (el) =>
-              el.child(
-                div()
-                  .size(5)
-                  .rounded_full()
-                  .flex_none()
-                  .bg(authSt === "ready" ? t.done : t.working),
-              ),
+              el.child(div().size(5).rounded_full().flex_none().bg(qDotColor)),
             );
         }),
       );
@@ -5337,13 +6425,15 @@ export default class RouterModalView extends View {
       this.effort === "auto" ? "" : (effort?.short ?? this.effort),
     ].filter(Boolean);
     if (locked.length > 0) return `Locked: ${locked.join(" · ")}`;
-    return cloudRoutingOn(this.config, this.jevKeyStatus)
-      ? "⚡ Jev is on · Type to see the route"
-      : "Routing on this computer · Type to see the route";
+    const primary = this.activeDecisionChain()[0]?.provider;
+    if (primary === "typesafe") return "⚡ Jev is on · Type to see the route";
+    if (primary === "cloudflare") return "⚡ Clef (CF) is on · Type to see the route";
+    if (primary === "ollama") return "⚡ Clef (Local) is on · Type to see the route";
+    return "Routing on this computer · Type to see the route";
   }
 
   /**
-   * The footer's second line: the place the draft may mean, or the habit in use.
+   * The footer's second line: the place the draft may mean, quota switch/warning, or the habit in use.
    * @param {any} t the theme
    * @param {boolean} rewriteJudges
    * @returns {any} null when there is nothing to say
@@ -5359,13 +6449,41 @@ export default class RouterModalView extends View {
       rewriteJudgeCandidate: rewriteJudges ? candidate : null,
       habitLine: learnFooterLine(this.routePlan, this.kindCache?.kind),
     });
-    if (!hint) return null;
-    if (hint.kind === "chip") {
+    if (hint?.kind === "chip") {
       return footerNote(t, "zs-place-chip", hint.text, "Click to open the work in that folder", (cx) =>
         this.takePlace(hint.place, cx),
       );
     }
-    if (hint.kind === "rewrite-hint") {
+    const suggestion = this.routePlan?.quotaSwitchSuggestion ?? null;
+    if (suggestion) {
+      const altName = harnessById(suggestion.harness, this.availableHarnesses).label;
+      const line = `${this.routePlan.quotaWarning ? `${this.routePlan.quotaWarning} · ` : ""}Switch to ${altName}`;
+      return footerNote(
+        t,
+        "zs-quota-switch",
+        line,
+        `Switch to ${altName} for this launch only. Does not change your habits or rewrite provider unless Auto rewrite follows the chosen agent.`,
+        (cx) => {
+          this.quotaSwitchHarness = suggestion.harness;
+          this.recomputePlan();
+          cx.notify();
+        },
+      );
+    }
+    const urgentQuota =
+      this.routePlan?.quotaWarning &&
+      (this.routePlan.quotaStatus === "reserved" || this.routePlan.quotaStatus === "exhausted");
+    if (urgentQuota) {
+      return div()
+        .id("zs-quota-warning")
+        .w_full()
+        .min_w(0)
+        .truncate()
+        .text_size(11)
+        .text_color(t.working)
+        .child(this.routePlan.quotaWarning);
+    }
+    if (hint?.kind === "rewrite-hint") {
       return div()
         .id("zs-place-rewrite-hint")
         .w_full()
@@ -5375,9 +6493,32 @@ export default class RouterModalView extends View {
         .text_color(t.dim)
         .child(hint.text);
     }
-    return footerNote(t, "zs-learn-note", hint.text, learnFooterTip(this.planWithoutHabit), (cx) =>
-      this.openLearningCard(cx),
-    );
+    if (hint) {
+      return footerNote(t, "zs-learn-note", hint.text, learnFooterTip(this.planWithoutHabit), (cx) =>
+        this.openLearningCard(cx),
+      );
+    }
+    if (this.routePlan?.quotaWarning) {
+      return div()
+        .id("zs-quota-warning")
+        .w_full()
+        .min_w(0)
+        .truncate()
+        .text_size(11)
+        .text_color(t.working)
+        .child(this.routePlan.quotaWarning);
+    }
+    if (this.routePlan?.quotaNote) {
+      return div()
+        .id("zs-quota-note")
+        .w_full()
+        .min_w(0)
+        .truncate()
+        .text_size(11)
+        .text_color(t.dim)
+        .child(this.routePlan.quotaNote);
+    }
+    return null;
   }
 
   /**
@@ -5466,15 +6607,23 @@ export default class RouterModalView extends View {
                       .child(div().w(84).flex_none().text_color(t.dim).child(formatShortTime(rec.timestamp)))
                       .child(
                         div()
-                          .w(56)
+                          .w(64)
                           .flex_none()
                           .px(5)
                           .py(1)
                           .rounded(4)
                           .bg(t.chrome)
                           .text_size(10.5)
-                          .text_color(rec.tier === "jev" ? t.accent : t.muted)
-                          .child(rec.tier === "jev" ? "⚡ Jev" : "Local"),
+                          .text_color(rec.tier && rec.tier !== "local" ? t.accent : t.muted)
+                          .child(
+                            rec.tier === "jev"
+                              ? "⚡ Jev"
+                              : rec.tier === "clef"
+                                ? "⚡ Clef"
+                                : rec.tier === "ollama"
+                                  ? "⚡ Local"
+                                  : "Local",
+                          ),
                       )
                       .child(
                         div()
@@ -5907,12 +7056,17 @@ export default class RouterModalView extends View {
 
     const placeHint = this.renderPlaceHint(t, rewriteJudges);
 
+    const quotaTip = this.routePlan?.quotaWarning
+      ? `\n${this.routePlan.quotaWarning}`
+      : this.routePlan?.quotaNote
+        ? `\n${this.routePlan.quotaNote}`
+        : "";
     const statusTooltip =
       this.error && this.placeFailure?.short === this.error
         ? this.placeFailure.full
         : this.routePlan
-          ? `${this.routePlan.rationale}\n${formatRouteDiagnostics(this.routePlan)}${gateNote}`
-          : "Routing runs on this computer unless Jev is on.";
+          ? `${this.routePlan.rationale}\n${formatRouteDiagnostics(this.routePlan)}${gateNote}${quotaTip}`
+          : "Routing runs on this computer unless a System One router is on.";
 
     const statusLine = h_flex()
       .id("zs-status")

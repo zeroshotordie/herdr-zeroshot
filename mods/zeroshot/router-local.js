@@ -704,8 +704,10 @@ export function routeLocally(
     slots = {},
     degradedFromJev = false,
     degradedReason = null,
+    degradedLabel = null,
     postTranslation = false,
     learned = null,
+    quota = null,
   } = {},
 ) {
   const t0 = Date.now();
@@ -727,7 +729,9 @@ export function routeLocally(
     latencyMs,
     degradedFromJev,
     degradedReason,
+    degradedLabel,
     postTranslation: Boolean(postTranslation || cleanBrief),
+    quota,
     learned,
   });
 }

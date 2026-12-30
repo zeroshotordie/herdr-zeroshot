@@ -16,6 +16,47 @@ import { SCRUB_MAX_CHARS } from "./rewrite-core.js";
 export const CLOUD_ROUTING_NOTICE =
   "With Jev on, your draft is sent to TypeSafe as you type, before you launch. Jev also checks the rewrite of a large or unclear task. When your draft names one of your folders, Jev is asked whether you mean to work there: it sees the word you typed, never the folder's path or your other folders. It stays off until you turn it on here.";
 
+export const CLOUDFLARE_ROUTING_NOTICE =
+  "With Cloudflare Clef on, your scrubbed draft is sent to Cloudflare Workers AI as you type and on launch for calibrated routing (folder checks and rewrite QA stay on TypeSafe Jev). Workers AI's free daily allowance needs no local memory or GPU. If multiple providers are on, failover may send the same draft to the next enabled provider. Stays off until you turn it on here.";
+
+export const OLLAMA_REQUIREMENTS_NOTE =
+  "Minimum hardware: Ollama 0.40.1+, ~11-12 GB disk, and Apple Silicon (16 GB+ memory, 24 GB+ comfortable) or a 12+ GB GPU. CPU-only laptops will time out at 15s (use Cloudflare Workers AI's free daily tier instead). Local Clef Flash handles routing only (folder checks and rewrite QA stay on TypeSafe Jev), takes several seconds per prompt, and may under-rate complex tasks compared to TypeSafe Jev.";
+
+export const QUOTA_AUTOSWITCH_NOTICE =
+  "Off by default so Auto never sends a prompt to another company's agent without your OK. While off, ZeroShot warns in the footer and offers a one-click switch. Locked picks are always honored.";
+
+/**
+ * Plain-English disclosure for Ollama Clef, naming the exact host when non-loopback (P0-2, D100).
+ * @param {string | null | undefined} origin
+ * @param {boolean} loopback
+ * @returns {string}
+ */
+export function ollamaRoutingNotice(origin, loopback) {
+  if (origin && !loopback) {
+    return `Your OLLAMA_HOST points off this computer (${origin}). Turning it on sends scrubbed drafts there as you type for calibrated routing. If OLLAMA_HOST later changes, Ollama switches itself off.`;
+  }
+  return "Runs free on this computer via Ollama (Clef Flash). Drafts stay local (secrets are still blanked) and ZeroShot only calls the exact origin you turn on here. First call may take ~9s while Ollama loads the model.";
+}
+
+/**
+ * Settings patch for toggling Cloudflare Workers AI Clef.
+ * @param {boolean} on
+ * @returns {Partial<import("./config-core.js").Config>}
+ */
+export function cloudflareRoutingPatch(on) {
+  return on ? { cloudflareEnabled: true, cloudflareConsent: true } : { cloudflareEnabled: false };
+}
+
+/**
+ * Settings patch for toggling Ollama Clef Flash, pinning the consented origin (P0-2).
+ * @param {boolean} on
+ * @param {string | null} origin
+ * @returns {Partial<import("./config-core.js").Config>}
+ */
+export function ollamaRoutingPatch(on, origin) {
+  return on && origin ? { ollamaEnabled: true, ollamaOrigin: origin } : { ollamaEnabled: false };
+}
+
 /**
  * The two settings behind cloud routing. Callers hand over whatever was read from the settings
  * file, so a field may be missing or of any type: only exactly `true` counts.

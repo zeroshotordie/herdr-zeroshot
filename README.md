@@ -4,7 +4,7 @@
 
 A mod for [Herdr](https://herdr.dev). Stop thinking about which model, which effort, which window.
 
-It launches Claude Code, Codex, Gemini (Antigravity), Pi or OpenCode. Use Jev, TypeSafe's router? Switch it on in Settings.
+It launches Claude Code, Codex, Gemini (Antigravity), Pi or OpenCode. Want calibrated System One routing? Turn on TypeSafe Jev, Cloudflare Workers AI Clef (free daily tier, no local GPU needed), or free on-device Clef Flash via Ollama (needs ~11-12 GB disk and Apple Silicon 16 GB+ or a 12+ GB GPU) in Settings.
 
 ![ZeroShot](preview.png)
 
@@ -17,7 +17,7 @@ It launches Claude Code, Codex, Gemini (Antigravity), Pi or OpenCode. Use Jev, T
 Paste into any agent in Herdr:
 
 ```text
-Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.3.0: https://github.com/zeroshotordie/herdr-zeroshot
+Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.4.0: https://github.com/zeroshotordie/herdr-zeroshot
 ```
 
 ## Use
@@ -28,6 +28,7 @@ Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.3.0: https://git
 
 - **Undo.** After each launch a small pill sits in the corner for 8 seconds and says where the work opened. **Undo** closes that session and brings your text back. Files the agent already changed stay changed.
 - **Choose yourself.** **Customize** (`⌘;`, or `Ctrl+;` on Linux) opens agent, model, effort and mode. What you pick is never overridden.
+- **Quota headroom & rate limits.** On macOS and Linux, ZeroShot tracks live usage for signed-in Claude, Antigravity, and Codex sessions, reserves interactive headroom, paces effort when quota runs low, and offers a one-click switch (or opt-in Auto-switch) without overriding locked picks.
 - **Big jobs** go to a team lead, briefed to bring helpers.
 
 The mod is free. The rewrite and every session use your own agent accounts.
@@ -48,7 +49,7 @@ It is one plain file on this computer. Not on Windows yet. [How it works and its
 - **Translate sends your text to a model.** Only Claude Code or Pi rewrites: the one you picked, or on Auto the first signed in. No second try if it fails. On Enter it gets your text and attached file names.
 - **Raw skips the rewrite.** With Jev off, your words go only to the agent you launch.
 - **Secrets are blanked, best effort.** Some get through.
-- **Jev (TypeSafe's router) is off.** On, your draft goes to TypeSafe as you type, and Jev also checks the rewrite of a large or unclear task.
+- **System One routers (Jev, Cloudflare Clef, local Ollama Clef) start off.** Nothing is sent to TypeSafe, Cloudflare, or Ollama until you switch a provider on in Settings. Local Ollama Clef keeps drafts on your computer (pinned to the origin you confirm), with secrets scrubbed before every send.
 - **When your draft names one of your folders,** Jev or your rewrite agent is told which word of your draft that is, and asked whether you want to work there. It never gets the folder's path or your other folders. A short clear prompt, which is not rewritten, is sent for that one question too.
 - **The rest of what it learns is sent nowhere.** A draft that names none of your folders goes out exactly as it would with learning off.
 

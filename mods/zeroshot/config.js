@@ -187,12 +187,17 @@ function learnSettingsIn({ config }) {
  *
  * A damaged settings file is never written over: it may hold a "no" that cannot be read.
  * @param {unknown} nextConfig
- * @param {{ learnPatch?: Partial<Config> | null, learningBlockedByDamage?: boolean }} [how]
+ * @param {{ learnPatch?: Partial<Config> | null, configPatch?: Partial<Config> | null, learningBlockedByDamage?: boolean }} [how]
  *   `learningBlockedByDamage` is what loadConfigWithState() said when `nextConfig` was read: those
- *   settings are then not the person's own, and are not saved even if the file was repaired since
+ *   settings are then not the person's own, and are not saved even if the file was repaired since.
+ *   `configPatch` applies only its named keys on top of the latest on-disk settings so a stale
+ *   window cannot turn a paused provider or quota switch back on.
  * @returns {Promise<{ ok: boolean, config?: Config, error?: string }>}
  */
-export async function saveConfig(nextConfig, { learnPatch = null, learningBlockedByDamage = false } = {}) {
+export async function saveConfig(
+  nextConfig,
+  { learnPatch = null, configPatch = null, learningBlockedByDamage = false } = {},
+) {
   if (checking()) return { ok: false, error: "Skipped during check" };
   if (learningBlockedByDamage) return { ok: false, error: SETTINGS_DAMAGED_ERROR };
   const target = configPath();
@@ -208,7 +213,8 @@ export async function saveConfig(nextConfig, { learnPatch = null, learningBlocke
     if (saved.learningBlockedByDamage) return { ok: false, error: SETTINGS_DAMAGED_ERROR };
     const next = /** @type {object} */ (nextConfig);
     const inFile = learnSettingsIn(saved);
-    const clean = normalizeConfig(learnPatch ? { ...next, ...inFile, ...learnPatch } : { ...inFile, ...next });
+    const base = learnPatch ? { ...next, ...inFile, ...learnPatch } : { ...inFile, ...next };
+    const clean = normalizeConfig(configPatch ? { ...saved.config, ...configPatch } : base);
     const text = `${JSON.stringify(clean, null, 2)}\n`;
     if ((before ?? "") === text) return { ok: true, config: clean };
     try {

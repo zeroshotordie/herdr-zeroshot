@@ -67,7 +67,7 @@ export const ALLOWED_HISTORY_KEYS = [
   "overrides",
 ];
 
-export const VALID_TIERS = ["local", "jev"];
+export const VALID_TIERS = ["local", "jev", "clef", "ollama"];
 export const VALID_MODES = ["single", "orchestrator", "team_lead"];
 
 const SECRET_PATTERNS = [
@@ -237,7 +237,9 @@ export function buildHistoryRecord({
   const safeModel = modelById(modelRaw, extraModels)?.id ?? (isSafeModelToken(modelRaw) ? modelRaw : null);
   const effortId = lowerId(effort);
   const signals =
-    normTier === "jev" && isObject(answers) ? normalizeJevSignals(answers) : normalizeLocalSignalsSummary(localSignals);
+    normTier !== "local" && isObject(answers)
+      ? normalizeJevSignals(answers)
+      : normalizeLocalSignalsSummary(localSignals);
 
   return {
     timestamp: isoTimestamp(timestamp),
@@ -297,6 +299,8 @@ export function parseHistoryJsonl(rawText, limit = 50) {
 export function summarizeHistory(entries) {
   const list = Array.isArray(entries) ? entries : [];
   let jevCount = 0;
+  let clefCount = 0;
+  let ollamaCount = 0;
   let localCount = 0;
   /** @type {Record<string, number>} */
   const byMode = { single: 0, orchestrator: 0, team_lead: 0 };
@@ -309,6 +313,10 @@ export function summarizeHistory(entries) {
     if (r.tier === "jev") {
       jevCount += 1;
       if (isNum(r.latency_ms) && r.latency_ms > 0) jevLatencies.push(r.latency_ms);
+    } else if (r.tier === "clef") {
+      clefCount += 1;
+    } else if (r.tier === "ollama") {
+      ollamaCount += 1;
     } else {
       localCount += 1;
     }
@@ -322,6 +330,9 @@ export function summarizeHistory(entries) {
   return {
     total: list.length,
     jevCount,
+    clefCount,
+    ollamaCount,
+    systemOneCount: jevCount + clefCount + ollamaCount,
     localCount,
     byMode,
     byHarness: Object.fromEntries(byHarness),

@@ -1,0 +1,214 @@
+{
+  "mutations": [
+    {
+      "id": "SO01",
+      "file": "config-core.js",
+      "find": "  cloudflareEnabled: false,\n  cloudflareConsent: false,",
+      "replace": "  cloudflareEnabled: true,\n  cloudflareConsent: false,",
+      "what": "Cloudflare Workers AI Clef defaults to on"
+    },
+    {
+      "id": "SO02",
+      "file": "config-core.js",
+      "find": "  cloudflareEnabled: false,\n  cloudflareConsent: false,\n  cloudflareModel: \"clef\",",
+      "replace": "  cloudflareEnabled: false,\n  cloudflareConsent: true,\n  cloudflareModel: \"clef\",",
+      "what": "Cloudflare consent defaults to given"
+    },
+    {
+      "id": "SO03",
+      "file": "config-core.js",
+      "find": "  ollamaEnabled: false,\n  ollamaOrigin: null,",
+      "replace": "  ollamaEnabled: true,\n  ollamaOrigin: null,",
+      "what": "Ollama local Clef defaults to on"
+    },
+    {
+      "id": "SO04",
+      "file": "decision-core.js",
+      "find": "  if (host === \"0.0.0.0\" || host === \"[::]\" || host === \"[0:0:0:0:0:0:0:0]\") {\n    host = \"127.0.0.1\";\n  }",
+      "replace": "",
+      "what": "Ollama 0.0.0.0 / [::] bind addresses are not mapped to loopback 127.0.0.1"
+    },
+    {
+      "id": "SO05",
+      "file": "decision-core.js",
+      "find": "  if (!loopback && scheme !== \"https\") {\n    return { ok: false, origin: null, baseUrl: null, loopback: false, errorCode: \"insecure_host\" };\n  }",
+      "replace": "",
+      "what": "plain HTTP allowed for non-loopback Ollama host"
+    },
+    {
+      "id": "SO06",
+      "file": "decision-core.js",
+      "find": "  if (pathPart.includes(\"..\")) {\n    return { ok: false, origin: null, baseUrl: null, loopback: false, errorCode: \"unreachable\" };\n  }",
+      "replace": "",
+      "what": "path traversal allowed in OLLAMA_HOST"
+    },
+    {
+      "id": "SO07",
+      "file": "decision-core.js",
+      "find": "  if (h === \"localhost\" || h === \"[::1]\" || h === \"::1\") return true;",
+      "replace": "  if (h.startsWith(\"localhost\") || h === \"[::1]\" || h === \"::1\") return true;",
+      "what": "localhost.example spoofs loopback hostname check"
+    },
+    {
+      "id": "SO08",
+      "file": "decision-core.js",
+      "find": "  return Boolean(pre);\n}",
+      "replace": "  return false;\n}",
+      "what": "pre-release Ollama 0.40.1-rc1 passes the 0.40.1 version floor"
+    },
+    {
+      "id": "SO09",
+      "file": "decision-core.js",
+      "find": "    if (name && SAFE_OLLAMA_CLEF_TAG_RE.test(name) && !pulled.includes(name)) pulled.push(name);",
+      "replace": "    if (name && !pulled.includes(name)) pulled.push(name);",
+      "what": "non-Clef Ollama models are accepted for System One routing"
+    },
+    {
+      "id": "SO10",
+      "file": "decision-core.js",
+      "find": "  return /^[0-9a-f]{32}$/.test(s) ? s : null;",
+      "replace": "  return s || null;",
+      "what": "malformed Cloudflare account ID passes into API URL"
+    },
+    {
+      "id": "SO11",
+      "file": "decision-core.js",
+      "find": "    if (useLongContext) headers[\"TypeSafe-Danger-Zone-Long-Context\"] = \"true\";",
+      "replace": "",
+      "what": "TypeSafe long-context header dropped on TypeSafe request"
+    },
+    {
+      "id": "SO12",
+      "file": "decision-core.js",
+      "find": "    if (codes.includes(3036) || codes.includes(4006)) return \"daily_allowance\";",
+      "replace": "",
+      "what": "Cloudflare free daily allowance error code 3036 is not classified"
+    },
+    {
+      "id": "SO13",
+      "file": "decision-core.js",
+      "find": "    if (/does not support decision|non-finite logit/i.test(String(bodyText ?? \"\"))) return \"model_unsupported\";",
+      "replace": "",
+      "what": "Ollama non-finite logit failure is not classified as unsupported model"
+    },
+    {
+      "id": "SO14",
+      "file": "decision-core.js",
+      "find": "        config.cloudflareEnabled === true &&\n        config.cloudflareConsent === true &&\n        status.cloudflare?.available === true",
+      "replace": "        config.cloudflareEnabled === true &&\n        status.cloudflare?.available === true",
+      "what": "Cloudflare Clef runs without recorded consent"
+    },
+    {
+      "id": "SO15",
+      "file": "decision-core.js",
+      "find": "        !st.tooOld &&\n        st.origin === consented &&",
+      "replace": "        !st.tooOld &&",
+      "what": "Ollama runs even after OLLAMA_HOST changed away from the consented origin"
+    },
+    {
+      "id": "SO16",
+      "file": "decision-core.js",
+      "find": "  return !status.origin || status.origin !== consented;\n}",
+      "replace": "  return false;\n}",
+      "what": "ollamaOriginLapsed never lapses when OLLAMA_HOST changes"
+    },
+    {
+      "id": "SO17",
+      "file": "jev.js",
+      "find": "  const ollama =\n    checkOllama && !originMismatch\n      ? await probeOllamaStatus(",
+      "replace": "  const ollama =\n    true\n      ? await probeOllamaStatus(",
+      "what": "detectDecisionProviders probes Ollama over HTTP even when checkOllama is false"
+    },
+    {
+      "id": "SO18",
+      "file": "jev.js",
+      "find": "  const safeState = sanitizePayloadDeep(payload?.state ?? {});",
+      "replace": "  const safeState = payload?.state ?? {};",
+      "what": "raw secrets sent unblanked to System One providers including Ollama"
+    },
+    {
+      "id": "SO19",
+      "file": "rewrite-pipeline.js",
+      "find": "      const jevActiveForTranslator = Boolean(\n        job?.jevEnabled === true &&",
+      "replace": "      const jevActiveForTranslator = Boolean(\n        true &&",
+      "what": "Ollama-only launch falsely tells the translator TypeSafe Jev is configured"
+    },
+    {
+      "id": "SO20",
+      "file": "history-core.js",
+      "find": "    if (r.tier === \"jev\") {\n      jevCount += 1;",
+      "replace": "    if (r.tier !== \"local\") {\n      jevCount += 1;",
+      "what": "TypeSafe jevCount mixes in Cloudflare Clef and Ollama launches"
+    },
+    {
+      "id": "SO21",
+      "file": "config.js",
+      "find": "    const clean = normalizeConfig(configPatch ? { ...saved.config, ...configPatch } : base);",
+      "replace": "    const clean = normalizeConfig(base);",
+      "what": "configPatch clobbers settings saved by another window"
+    },
+    {
+      "id": "SO22",
+      "file": "main.js",
+      "find": "    if (ollamaOriginLapsed(this.config, this.providerStatus?.ollama)) {\n      this.ollamaLapsed = true;\n      Object.assign(patch, { ollamaEnabled: false });\n    }",
+      "replace": "",
+      "what": "dialog does not switch Ollama off when OLLAMA_HOST changes"
+    },
+    {
+      "id": "SO23",
+      "file": "main.js",
+      "find": "          forceRefresh: true,\n          checkOllama: cfg.ollamaEnabled === true,",
+      "replace": "          forceRefresh: true,\n          checkOllama: true,",
+      "what": "dialog probes Ollama over HTTP on open even while Ollama is off"
+    },
+    {
+      "id": "SO24",
+      "file": "decision-core.js",
+      "find": "  const answers = normalizeProviderAnswers(checked, { nativeConfidence: def.nativeConfidence });",
+      "replace": "  const answers = checked;",
+      "what": "Clef replies are not normalized to TypeSafe confidence scale"
+    },
+    {
+      "id": "SO25",
+      "file": "decision-core.js",
+      "find": "      url: `${host.baseUrl}/v1/systemone`,",
+      "replace": "      url: `${host.baseUrl}/api/generate`,",
+      "what": "Ollama request targets wrong endpoint instead of /v1/systemone"
+    },
+    {
+      "id": "SO26",
+      "file": "jev.js",
+      "find": "  const chain =\n    purpose === \"place\" || purpose === \"qa\" ? rawChain.filter((entry) => entry.provider === \"typesafe\") : rawChain;",
+      "replace": "  const chain = rawChain;",
+      "what": "place judging and Auto-QA sent to unmeasured Clef providers instead of TypeSafe only"
+    },
+    {
+      "id": "SO27",
+      "file": "jev.js",
+      "find": "  const ollama =\n    checkOllama && !originMismatch\n      ? await probeOllamaStatus(sec.ollamaHostRaw, { configuredModel: configuredOllamaModel, sleep, fetchFn })",
+      "replace": "  const ollama =\n    checkOllama\n      ? await probeOllamaStatus(sec.ollamaHostRaw, { configuredModel: configuredOllamaModel, sleep, fetchFn })",
+      "what": "detectDecisionProviders sends HTTP GET to a changed OLLAMA_HOST before lapse"
+    },
+    {
+      "id": "SO28",
+      "file": "main.js",
+      "find": "        if (ol.origin !== shownOrigin) {\n          this.providerTestResults = {",
+      "replace": "        if (false) {\n          this.providerTestResults = {",
+      "what": "Ollama opt-in skips second-click confirmation when OLLAMA_HOST changed since opening Settings"
+    },
+    {
+      "id": "SO29",
+      "file": "decision-core.js",
+      "find": "  const isAppleSilicon = isMac && !isIntel;",
+      "replace": "  const isAppleSilicon = true;",
+      "what": "non-Apple-Silicon machines recommend Apple Silicon MLX tag instead of GGUF q8_0"
+    },
+    {
+      "id": "SO30",
+      "file": "main.js",
+      "find": "    const olSnippet = recommendedOllamaPullCommand({\n      platform: win()?.platform ?? \"\",\n      configuredModel: this.config.ollamaModel,\n    });",
+      "replace": "    const olSnippet = \"ollama pull clef-flash:9b-mxfp8\";",
+      "what": "Settings hardcodes Apple Silicon Ollama pull command on Linux and Windows"
+    }
+  ]
+}

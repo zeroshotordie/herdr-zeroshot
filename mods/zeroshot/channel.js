@@ -32,7 +32,8 @@ const PATH_MAX = 4096;
 const TAB_NAMES_MAX = 200;
 const MODEL_HABITS_MAX = 32;
 const PICK_PARTS = ["harness", "model", "effort"];
-const PICK_SOURCES = ["hand", "typed", "pin", "habit", "start", "builtin"];
+const PICK_SOURCES = ["hand", "typed", "pin", "habit", "start", "quota", "builtin"];
+const QUOTA_STATUSES = ["available", "low", "reserved", "exhausted", "unknown"];
 
 /**
  * @param {unknown} value
@@ -95,8 +96,35 @@ function learnedForQueue(value) {
 }
 
 /**
- * The fields a launch carries once learning is on. A job from a dialog with learning off has none
- * of them, and its queued copy is then the one it always was (W7).
+ * The frozen quota verdict captured at Enter, allow-listed for the worker queue (P1-2, D72, D98).
+ * Never carries provider switches or consent flags — the worker reads those from zeroshot.json (P1-3).
+ * @param {unknown} value
+ * @returns {Record<string, unknown> | null}
+ */
+function quotaVerdictForQueue(value) {
+  const given = asRecord(value);
+  if (given?.frozen !== true) return null;
+  const harness = shortText(given.harness, ID_MAX);
+  const status = shortText(given.status, 32);
+  if (!harness || !status || !QUOTA_STATUSES.includes(status)) return null;
+  /** @type {Record<string, unknown>} */
+  const out = { frozen: true, harness, status };
+  const harnessSource = shortText(given.harnessSource, ID_MAX);
+  if (harnessSource && PICK_SOURCES.includes(harnessSource)) out.harnessSource = harnessSource;
+  const switchedFrom = shortText(given.switchedFrom, ID_MAX);
+  if (switchedFrom) out.switchedFrom = switchedFrom;
+  const pacedEffort = shortText(given.pacedEffort, 32);
+  if (pacedEffort) out.pacedEffort = pacedEffort;
+  const fromEffort = shortText(given.fromEffort, 32);
+  if (fromEffort) out.fromEffort = fromEffort;
+  const warning = shortText(given.warning, NOTE_MAX);
+  if (warning) out.warning = warning;
+  return out;
+}
+
+/**
+ * The fields a launch carries for learning or a frozen quota verdict. A plain job with learning off
+ * and no frozen quota carries none of them, keeping its queued copy identical to 1.1.0 (W7, D72, D98).
  * @param {Record<string, unknown>} p the job
  * @returns {Record<string, unknown>}
  */
@@ -123,6 +151,10 @@ function learningFields(p) {
   if (habitNote) fields.habitNote = habitNote;
   const learned = learnedForQueue(p.learned);
   if (learned) fields.learned = learned;
+  const quotaVerdict = quotaVerdictForQueue(p.quotaVerdict);
+  if (quotaVerdict) fields.quotaVerdict = quotaVerdict;
+  const quotaSwitchHarness = shortText(p.quotaSwitchHarness, ID_MAX);
+  if (quotaSwitchHarness) fields.quotaSwitchHarness = quotaSwitchHarness;
   return fields;
 }
 
@@ -138,13 +170,14 @@ export function workerAlive(shared) {
 /**
  * Fallback queue for optional sidebar trigger worker: trims bulky/reconstructible fields
  * (authMap, availableHarnesses, discoveredModels, cachedJev) to essentials only.
+ * @param {any} p
+ * @param {string} id
+ * @param {number} at
  */
-export function enqueueRequest(setShared, payload, now = Date.now()) {
-  const id = `${now}-${Math.random().toString(36).slice(2, 8)}`;
-  const p = payload && typeof payload === "object" ? payload : {};
-  setShared(REQUEST_KEY, {
+function sanitizeQueuedRequest(p, id, at) {
+  return {
     id,
-    at: now,
+    at,
     rawPrompt: typeof p.rawPrompt === "string" ? p.rawPrompt : "",
     spaceId: p.spaceId ?? null,
     spaceName: typeof p.spaceName === "string" ? p.spaceName : "",
@@ -164,13 +197,21 @@ export function enqueueRequest(setShared, payload, now = Date.now()) {
     attachments: Array.isArray(p.attachments) ? p.attachments.filter((x) => typeof x === "string").slice(0, 8) : [],
     hasImages: Boolean(p.hasImages),
     ...learningFields(p),
-  });
+  };
+}
+
+export function enqueueRequest(setShared, payload, now = Date.now()) {
+  const id = `${now}-${Math.random().toString(36).slice(2, 8)}`;
+  const p = payload && typeof payload === "object" ? payload : {};
+  setShared(REQUEST_KEY, sanitizeQueuedRequest(p, id, now));
   return id;
 }
 
 export function readRequest(shared) {
   const req = shared(REQUEST_KEY);
-  return req && typeof req === "object" && typeof req.id === "string" ? req : null;
+  if (!req || typeof req !== "object" || typeof req.id !== "string") return null;
+  const at = typeof req.at === "number" && Number.isFinite(req.at) ? req.at : 0;
+  return sanitizeQueuedRequest(req, req.id, at);
 }
 
 export function clearRequest(setShared, shared, expectedId = null) {

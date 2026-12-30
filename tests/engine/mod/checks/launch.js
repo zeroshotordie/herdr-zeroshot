@@ -89,6 +89,68 @@ function launches(catalog) {
       job: job({ rawPrompt: `${"a".repeat(16 * 1024)} ${TYPED}` }),
       ...rewriteSays({ claude: brief }),
     },
+    {
+      name: "a launch with opt-in quota auto-switch picks the agent with headroom",
+      job: job({
+        launchMode: "raw",
+        quota: {
+          states: {
+            claude: {
+              harness: "claude",
+              status: "exhausted",
+              paymentClass: "included",
+              headroom: 0,
+              usable: 0,
+              tightestUsedPct: 100,
+              roomAtMs: 1798462800000,
+              resetsInMin: 60,
+              ageSec: 5,
+              coolingDown: false,
+              failureCode: null,
+              note: null,
+              windows: [],
+              scopedWindows: [],
+              badge: "At limit",
+            },
+            codex: {
+              harness: "codex",
+              status: "available",
+              paymentClass: "included",
+              headroom: 0.9,
+              usable: 0.85,
+              tightestUsedPct: 10,
+              roomAtMs: null,
+              resetsInMin: 120,
+              ageSec: 5,
+              coolingDown: false,
+              failureCode: null,
+              note: null,
+              windows: [],
+              scopedWindows: [],
+              badge: "5h 10%",
+            },
+          },
+          autoSwitch: true,
+          paceEffort: true,
+        },
+      }),
+      ...rewriteSays({}),
+    },
+    {
+      name: "the rewrite program hits a structured rate limit: sent as typed without retrying",
+      job: job(),
+      ...rewriteSays({
+        claude: {
+          code: 1,
+          stdout: JSON.stringify({
+            is_error: true,
+            api_error_status: 429,
+            result: "You've hit your session limit · resets 3pm",
+          }),
+          stderr: "",
+        },
+      }),
+    },
   ];
 }
 

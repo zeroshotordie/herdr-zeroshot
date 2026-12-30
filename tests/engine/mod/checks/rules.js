@@ -13,6 +13,8 @@ export const RULE_MODULES = [
   "settings-core.js",
   "learn-core.js",
   "place-core.js",
+  "quota-core.js",
+  "decision-core.js",
 ];
 
 const MODES = ["single", "orchestrator", "team_lead"];
@@ -139,6 +141,20 @@ export const RULES = {
     expect(MODES.includes(mode), `unknown mode ${mode}`);
     for (const part of ["harness", "model", "effort"]) {
       expect(PICK_SOURCES.includes(pickSources[part]), `unknown source ${pickSources[part]} for ${part}`);
+    }
+  },
+
+  "quota parsers and Ollama host parser never throw on arbitrary text": (mods, text) => {
+    const claude = mods.parseClaudeUsageOutput(0, text, text, { nowSec: 1798459200 });
+    expect(claude && claude.harness === "claude", "parseClaudeUsageOutput did not return a claude reading");
+    const agy = mods.parseAgyUsageOutput(0, text, text, { nowSec: 1798459200 });
+    expect(agy && agy.harness === "antigravity", "parseAgyUsageOutput did not return an antigravity reading");
+    const codex = mods.parseCodexSessionLine(text, 1798459200);
+    expect(codex === null || codex.harness === "codex", "parseCodexSessionLine returned bad shape");
+    const host = mods.parseOllamaHost(text);
+    expect(typeof host.ok === "boolean", "parseOllamaHost returned non-boolean ok");
+    if (host.ok && !host.loopback) {
+      expect(String(host.origin).startsWith("https://"), "non-loopback Ollama host allowed without https://");
     }
   },
 
@@ -496,6 +512,27 @@ export function fixedAnswers(mods) {
       mods.dayStamp(new Date(2026, 11, 27, 12)),
       mods.dayStamp(new Date(2027, 0, 1, 0, 0, 1)),
       mods.dayStamp(0 / 0),
+    ],
+    quota: [
+      mods.parseClaudeReset("Jan 1, 2027 at 4pm (UTC)", 1798459200, 86400 * 30, { useLocalDate: false }),
+      mods.parseClaudeReset("Jan 2 at 4pm (UTC)", 1798459200, 86400 * 30, { useLocalDate: false }),
+      mods.parseClaudeReset("Jan 1, 2027 at 4pm (America/New_York)", 1798459200, 86400 * 30, { useLocalDate: true }),
+      mods.parseIsoTimestampSec("2027-01-01T16:00:00-05:00"),
+      mods.normalizeReservePct(25),
+      mods.normalizeReservePct(99),
+      mods.monthMinutes(Date.UTC(2028, 2, 1, 0, 0, 0) / 1000),
+    ],
+    decision: [
+      mods.parseOllamaHost(null),
+      mods.parseOllamaHost("0.0.0.0:11434"),
+      mods.parseOllamaHost("http://ollama.example.com:11434"),
+      mods.parseOllamaHost("https://ollama.example.com:8443"),
+      mods.isOllamaVersionTooOld("0.40.0"),
+      mods.isOllamaVersionTooOld("0.40.1"),
+      mods.recommendedOllamaPullCommand({ platform: "macos" }),
+      mods.recommendedOllamaPullCommand({ platform: "linux" }),
+      mods.normalizeCloudflareAccountId("0123456789abcdef0123456789abcdef"),
+      mods.normalizeCloudflareAccountId("bad"),
     ],
   };
 }

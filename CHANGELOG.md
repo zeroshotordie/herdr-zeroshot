@@ -1,6 +1,28 @@
 # Changelog
 
-What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D95, are in [docs/decisions.md](docs/decisions.md).
+What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D103, are in [docs/decisions.md](docs/decisions.md).
+
+## [1.4.0] - 2026-12-30
+
+Live subscription quota headroom, graceful rate-limit handling, and optional free on-device System One routing via Cloudflare Clef on Ollama (plus optional Cloudflare Workers AI Clef).
+
+**Read this if you update from 1.3.0:** on macOS and Linux, live usage checks and built-in effort pacing start on by default (checking CLI version first, running zero-turn `/usage` probes for signed-in Claude Code 2.1.169+ and Antigravity 1.6.1 in a fresh private folder, and reading a bounded 64 KB tail of Codex's latest rollout log). Cross-company Auto-switch, Cloudflare Workers AI Clef, and Ollama Clef Flash all stay off until you turn them on in Settings.
+
+### Added
+
+- **Live quota headroom and interactive reserve.** Tracks remaining 5-hour and weekly quota for signed-in Claude Code, Antigravity, and Codex on macOS and Linux, keeping a tapering interactive reserve (default 25%, configurable 0 to 50%) free for interactive chats. Surfaces color dots, badges, and plain-English footer warnings.
+- **One-click switch chip and opt-in Auto-switch.** When an agent hits your reserve or limit and Auto-switch is off, ZeroShot warns and offers a one-launch footer chip (`Switch to ...`) that leaves habits untouched. Opting into Auto-switch in Settings lets Auto move to a signed-in agent with headroom (or the soonest reset if all are limited), while hand locks and typed directives always win.
+- **Built-in effort pacing.** Steps Auto effort down one notch when an agent is low on quota, never touching hand picks, typed words, or habits.
+- **Graceful rate-limit cooldowns.** Structured rate-limit errors during a local rewrite put that CLI into a 15-minute in-memory cooldown and skip it cleanly on the next launch without switching the rewrite to another company (D36). HTTP 529 overload does not trigger a cooldown. Cooldowns can be cleared in Settings.
+- **Free local System One router (Ollama Clef Flash) and optional Cloudflare Workers AI Clef.** Opt-in calibrated routing using `clef-flash:9b-mxfp8` (~12 GB, Apple Silicon) or `clef-flash:9b-q8_0` (~11 GB, Intel Mac/Linux/Windows) on Ollama 0.40.1+, or Cloudflare Workers AI (`clef` / `clef-flash`, free daily tier with no local GPU/RAM needed), in a user-ordered provider chain with fallback to the built-in local router. Settings discloses minimum hardware requirements (Apple Silicon 16 GB+ or 12+ GB GPU; CPU-only laptops time out at 15s) and platform-appropriate pull commands. Place judging and Auto-QA remain on TypeSafe Jev until Clef thresholds are empirically measured.
+- The seeded-bug replay now plants 991 non-equivalent bugs (1,000 entries total, including 9 documented equivalents) one at a time, and the suite catches every one. (RT-20)
+
+### Security
+
+- Ollama pins the exact origin you confirm (`http://127.0.0.1:11434` by default, mapping `0.0.0.0`/`[::]` to loopback, refusing plain `http://` off-box, and labelling non-loopback hosts as Remote Clef). If `OLLAMA_HOST` changes later, Ollama switches itself off before any HTTP probe is sent.
+- Secrets are scrubbed before every System One provider, local Ollama included. TypeSafe-only headers are never sent to Cloudflare or Ollama.
+- The sidebar worker queue (`zeroshot.request.v1`) allow-lists fields on both write and read, and the worker unconditionally re-derives provider and quota state from disk config.
+- New rules D96 to D103 in [docs/decisions.md](docs/decisions.md). Full details in [docs/reference.md](docs/reference.md) and [SECURITY.md](SECURITY.md).
 
 ## [1.3.0] - 2026-12-28
 

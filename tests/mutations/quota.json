@@ -1,0 +1,235 @@
+{
+  "mutations": [
+    {
+      "id": "QT01",
+      "file": "quota-core.js",
+      "find": "  if (env.num_turns !== 0 || (isFin(env.total_cost_usd) && env.total_cost_usd > 0)) {\n    return fail(\"command_shadowed\");\n  }",
+      "replace": "  if (isFin(env.total_cost_usd) && env.total_cost_usd > 0) {\n    return fail(\"command_shadowed\");\n  }",
+      "what": "Claude /usage check accepts output when num_turns is non-zero or missing"
+    },
+    {
+      "id": "QT02",
+      "file": "quota-core.js",
+      "find": "  if (env.is_error === true || env.subtype !== \"success\" || typeof env.result !== \"string\" || !env.result.trim()) {",
+      "replace": "  if (env.subtype !== \"success\" || typeof env.result !== \"string\" || !env.result.trim()) {",
+      "what": "Claude /usage ignores is_error flag"
+    },
+    {
+      "id": "QT03",
+      "file": "quota-core.js",
+      "find": "  if (env.num_turns !== 0) return fail(\"command_shadowed\");",
+      "replace": "",
+      "what": "Antigravity /usage check accepts output when num_turns is non-zero or missing"
+    },
+    {
+      "id": "QT04",
+      "file": "quota-core.js",
+      "find": "  if (env.status !== \"SUCCESS\" || cmd?.name !== \"usage\" || !groups) return fail(\"invalid_response\");",
+      "replace": "  if (env.status !== \"SUCCESS\" || !groups) return fail(\"invalid_response\");",
+      "what": "Antigravity /usage accepts replies from commands other than usage"
+    },
+    {
+      "id": "QT05",
+      "file": "quota-core.js",
+      "find": "  if (parsed.type !== \"event_msg\" || payload?.type !== \"token_count\") return null;",
+      "replace": "  if (!payload) return null;",
+      "what": "Codex session log parser accepts rate_limits echoed inside assistant messages"
+    },
+    {
+      "id": "QT06",
+      "file": "quota-core.js",
+      "find": "  return Math.max(0.01, Math.min(1, Math.round(share * 100) / 100));",
+      "replace": "  return Math.max(0, Math.min(1, Math.round(share * 100) / 100));",
+      "what": "tiny positive remaining share rounds down to zero"
+    },
+    {
+      "id": "QT07",
+      "file": "quota-core.js",
+      "find": "      isFin(w.resetsAt) && w.resetsAt > nowSec && isFin(w.windowMin) && w.windowMin > 0\n        ? Math.min(1, Math.max(0, (w.resetsAt - nowSec) / (w.windowMin * 60)))\n        : 1;",
+      "replace": "      isFin(w.resetsAt) && w.resetsAt > nowSec && isFin(w.windowMin) && w.windowMin > 0\n        ? Math.min(1, Math.max(0, (w.resetsAt - nowSec) / (w.windowMin * 60)))\n        : 0;",
+      "what": "unknown reset time drops interactive reserve to zero instead of holding full reserve"
+    },
+    {
+      "id": "QT08",
+      "file": "quota-core.js",
+      "find": "  const matchingScoped = targetFamily ? evalScoped.filter((w) => w.family === targetFamily) : [];",
+      "replace": "  const matchingScoped = [];",
+      "what": "Claude model-specific weekly limit is ignored"
+    },
+    {
+      "id": "QT09",
+      "file": "quota-core.js",
+      "find": "    cooldown.untilMs > nowMs &&\n    isFresh(cooldown.startedMs, nowMs, QUOTA_LIMITS.maxCooldownMs)\n      ? cooldown\n      : null;",
+      "replace": "    false\n      ? cooldown\n      : null;",
+      "what": "active rate-limit cooldown is ignored by evaluateAgentQuota"
+    },
+    {
+      "id": "QT10",
+      "file": "quota-core.js",
+      "find": "  if (apiStatus === 529 || envType === \"overloaded_error\" || envStatus === 529) {\n    return { isRateLimit: false, overloaded: true, cooldown: null, message: \"provider temporarily overloaded\" };\n  }",
+      "replace": "  if (apiStatus === 529 || envType === \"overloaded_error\" || envStatus === 529) {\n    return { isRateLimit: true, overloaded: true, cooldown: { startedMs: nowMs, untilMs: nowMs + QUOTA_LIMITS.defaultCooldownMs, reason: \"overloaded\" }, message: \"overloaded\" };\n  }",
+      "what": "HTTP 529 overload sets an account rate-limit cooldown"
+    },
+    {
+      "id": "QT11",
+      "file": "quota-core.js",
+      "find": "    /^(?:error:\\s*)?(?:api error:\\s*)?(?:429\\b|rate_limit_error\\b|rate limit(?:ed| exceeded)?\\b|too many requests\\b|you['’]ve hit your (?:(?:session|5-?hour|weekly|daily|monthly|usage|rate|spend|quota|opus|sonnet|haiku)\\s+){0,3}limit\\b|(?:session|5-?hour|weekly|daily|monthly|usage|rate|spend|quota|opus|sonnet|haiku)\\s+limit reached\\b|quota exceeded\\b)/i;",
+      "replace": "    /(?:429\\b|rate_limit_error\\b|rate limit(?:ed| exceeded)?\\b|too many requests\\b)/i;",
+      "what": "unanchored rate-limit match lets echoed prompt prose forge a cooldown"
+    },
+    {
+      "id": "QT12",
+      "file": "quota-core.js",
+      "find": "  if (!paceEnabled || effortSource !== \"builtin\" || !effort || !agentQuota || agentQuota.status !== \"low\") {",
+      "replace": "  if (!paceEnabled || !effort || !agentQuota || agentQuota.status !== \"low\") {",
+      "what": "quota effort pacing overrides hand, typed, or habit effort"
+    },
+    {
+      "id": "QT13",
+      "file": "quota-core.js",
+      "find": "  if (!paceEnabled || effortSource !== \"builtin\" || !effort || !agentQuota || agentQuota.status !== \"low\") {\n    return unchanged;\n  }",
+      "replace": "  if (!paceEnabled || effortSource !== \"builtin\" || !effort || !agentQuota) {\n    return unchanged;\n  }",
+      "what": "quota effort pacing lowers effort even when agent has plenty of headroom"
+    },
+    {
+      "id": "QT14",
+      "file": "quota.js",
+      "find": "        \"--safe-mode\",\n        \"--setting-sources\",",
+      "replace": "        \"--setting-sources\",",
+      "what": "Claude /usage probe drops --safe-mode"
+    },
+    {
+      "id": "QT15",
+      "file": "quota.js",
+      "find": "        \"--no-session-persistence\",\n        \"--tools\",",
+      "replace": "        \"--tools\",",
+      "what": "Claude /usage probe drops --no-session-persistence"
+    },
+    {
+      "id": "QT16",
+      "file": "quota.js",
+      "find": "  if (checking() || !enabled || machine || win()?.platform === \"windows\") {",
+      "replace": "  if (checking() || !enabled || machine) {",
+      "what": "usage probes run on Windows where they are disabled"
+    },
+    {
+      "id": "QT17",
+      "file": "quota.js",
+      "find": "  if (checking() || !enabled || machine || win()?.platform === \"windows\") {\n    return { states: new Map(), fromCache: true };\n  }",
+      "replace": "  if (checking() || !enabled || win()?.platform === \"windows\") {\n    return { states: new Map(), fromCache: true };\n  }",
+      "what": "usage probes run for paired remote machines"
+    },
+    {
+      "id": "QT18",
+      "file": "jev-core.js",
+      "find": "    quotaAutoSwitch &&\n    !manualHarness &&\n    !promptExplicitAgent &&",
+      "replace": "    quotaAutoSwitch &&\n    !promptExplicitAgent &&",
+      "what": "quota auto-switch overrides a hand-locked agent"
+    },
+    {
+      "id": "QT19",
+      "file": "jev-core.js",
+      "find": "    !manualHarness &&\n    !promptExplicitAgent &&\n    !typedHere?.harness &&",
+      "replace": "    !manualHarness &&\n    !typedHere?.harness &&",
+      "what": "quota auto-switch overrides a typed agent directive"
+    },
+    {
+      "id": "QT20",
+      "file": "jev-core.js",
+      "find": "  const canQuotaAutoSwitch =\n    quotaAutoSwitch &&\n    !manualHarness &&",
+      "replace": "  const canQuotaAutoSwitch =\n    !manualHarness &&",
+      "what": "quota auto-switch switches companies silently when disabled"
+    },
+    {
+      "id": "QT21",
+      "file": "jev-core.js",
+      "find": "  } else if (quotaSwitchChip && !typedHere?.harness) {\n    chosenHarness = quotaSwitchChip;\n    pickSources.harness = \"quota\";",
+      "replace": "  } else if (quotaSwitchChip && !typedHere?.harness) {\n    chosenHarness = quotaSwitchChip;\n    pickSources.harness = \"hand\";",
+      "what": "one-launch quota switch chip counts as a hand pick for habits"
+    },
+    {
+      "id": "QT22",
+      "file": "triage.js",
+      "find": "  if (!machine && activeRateLimitCooldown(id)) {",
+      "replace": "  if (false) {",
+      "what": "cooling-down rewrite CLI is called again instead of skipped"
+    },
+    {
+      "id": "QT23",
+      "file": "triage.js",
+      "find": "    if (!machine && rlInfo?.isRateLimit && rlInfo.cooldown) {\n      recordRateLimitCooldown(id, rlInfo.cooldown);\n    }",
+      "replace": "    if (rlInfo?.isRateLimit && rlInfo.cooldown) {\n      recordRateLimitCooldown(id, rlInfo.cooldown);\n    }",
+      "what": "rate limit on a paired remote machine cools down the local machine"
+    },
+    {
+      "id": "QT24",
+      "file": "channel.js",
+      "find": "  if (given?.frozen !== true) return null;\n  const harness = shortText(given.harness, ID_MAX);",
+      "replace": "  const harness = shortText(given?.harness, ID_MAX);",
+      "what": "unfrozen quota verdict is accepted into the worker queue"
+    },
+    {
+      "id": "QT25",
+      "file": "config-core.js",
+      "find": "  quotaEnabled: true,\n  quotaAutoSwitch: false,",
+      "replace": "  quotaEnabled: true,\n  quotaAutoSwitch: true,",
+      "what": "cross-company quota auto-switch defaults to on"
+    },
+    {
+      "id": "QT26",
+      "file": "channel.js",
+      "find": "  return sanitizeQueuedRequest(req, req.id, at);",
+      "replace": "  return req;",
+      "what": "readRequest trusts raw shared.json object instead of allow-listing"
+    },
+    {
+      "id": "QT27",
+      "file": "main.js",
+      "find": "          // P0-1: unconditionally overwrite provider & quota fields from on-disk config, never trusting shared.json.\n          decisionConfig: providerStatus ? cfg : null,\n          providerStatus: providerStatus ?? null,",
+      "replace": "          ...(providerStatus ? { decisionConfig: cfg, providerStatus } : {}),",
+      "what": "worker leaves forged decisionConfig in req when no provider is configured"
+    },
+    {
+      "id": "QT28",
+      "file": "quota-core.js",
+      "find": "    harness: plan.harness,\n    harnessSource: typeof plan.pickSources?.harness === \"string\" ? plan.pickSources.harness : null,",
+      "replace": "    harness: plan.harness,\n    harnessSource: null,",
+      "what": "frozen quota verdict drops harnessSource so switch chip turns into builtin"
+    },
+    {
+      "id": "QT29",
+      "file": "quota-core.js",
+      "find": "  if (apiStatus === 429 || envType === \"rate_limit_error\" || envStatus === 429 || envSubtype === \"rate_limit\") {",
+      "replace": "  if (envType === \"rate_limit_error\" || envStatus === 429 || envSubtype === \"rate_limit\") {",
+      "what": "Claude 2.1.358 top-level api_error_status 429 is ignored"
+    },
+    {
+      "id": "QT30",
+      "file": "quota.js",
+      "find": "async function probeClaudeQuota({ sleep, isMeteredAuth }) {\n  if (!(await cliVersionAllowedForUsage(\"claude\", sleep))) return null;",
+      "replace": "async function probeClaudeQuota({ sleep, isMeteredAuth }) {",
+      "what": "Claude /usage probe skips minimum CLI version gate"
+    },
+    {
+      "id": "QT31",
+      "file": "quota.js",
+      "find": "async function probeAgyQuota({ sleep }) {\n  if (!(await cliVersionAllowedForUsage(\"antigravity\", sleep))) return null;",
+      "replace": "async function probeAgyQuota({ sleep }) {",
+      "what": "Antigravity /usage probe skips tested CLI version allow-list"
+    },
+    {
+      "id": "QT32",
+      "file": "jev-core.js",
+      "find": "      if (soonest.id !== chosenHarness) {\n        quotaSwitchedFrom = chosenHarness;\n        chosenHarness = soonest.id;\n        pickSources.harness = \"quota\";",
+      "replace": "      if (soonest.id !== chosenHarness) {\n        chosenHarness = soonest.id;",
+      "what": "all-limited auto-switch keeps old habit source and reason after switching agent"
+    },
+    {
+      "id": "QT33",
+      "file": "main.js",
+      "find": "    if (hasScoped && this.model === \"auto\" && plan.harness === \"claude\" && plan.model?.id) {",
+      "replace": "    if (false) {",
+      "what": "recomputePlan fails to re-evaluate Claude scoped weekly limit for the auto-routed model family"
+    }
+  ]
+}

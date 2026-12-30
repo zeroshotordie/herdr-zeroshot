@@ -32,6 +32,7 @@ import {
   normalizeLearned,
   TRANSLATION_GATE_THRESHOLD,
 } from "./jev-core.js";
+import { freezeQuotaVerdict } from "./quota-core.js";
 import {
   AUTO_QA_TIMEOUT_MS,
   assembleFinalPrompt,
@@ -312,6 +313,7 @@ export function buildOrchestrationContext(
             { availableHarnesses: harnesses, yolo },
           )
         : null,
+      // P1-7: jevActive is strictly TypeSafe Jev (never true for Ollama-only or Cloudflare-only launches).
       jevActive: Boolean(job?.jevEnabled === true && (job?.jevAvailable === true || plan?.tier === "jev")),
       machine: job?.machine || null,
     };
@@ -430,13 +432,18 @@ export async function runLaunchPipeline(job, deps = {}) {
     discoveredModels,
     slots,
   };
-  // What launches is routed with what was learned too. The typed setting words are read here, on
-  // this machine, so that they outrank a habit when the route comes from Jev's answers as well (W3).
+  // What launches is routed with what was learned and (on this computer) the frozen quota verdict.
+  // The typed setting words are read here, on this machine, so that they outrank a habit when the
+  // route comes from Jev's answers as well (W3). Neither learned nor quota ever enters `sentOpts`.
   const learnedAtEnter = normalizeLearned(job?.learned);
-  /** @type {import("./jev-core.js").RouteOptions} */
-  const routeOpts = learnedAtEnter
+  const quotaAtEnter = !job?.machine && job?.quota && typeof job.quota === "object" ? job.quota : null;
+  const withLearned = learnedAtEnter
     ? { ...sentOpts, learned: learnedAtEnter, typed: readTypedSettings(rawPrompt) }
     : sentOpts;
+  /** @type {import("./jev-core.js").RouteOptions} */
+  const routeOpts = quotaAtEnter
+    ? { ...withLearned, quota: quotaAtEnter, typed: readTypedSettings(rawPrompt) }
+    : withLearned;
 
   const stages = [];
   const notices = [];
@@ -447,15 +454,18 @@ export async function runLaunchPipeline(job, deps = {}) {
   let jevOffline = false;
   let jevOfflineReason = null;
 
-  // From Enter on, nothing moves what a habit chose (W2). The dialog freezes those picks in the
-  // job. A job that arrives unfrozen is frozen here, before any step runs, on the route the dialog
-  // had on screen: Jev's when its answers came with the job, this machine's own otherwise. No later
-  // step, the rewrite and Jev included, can then change them.
-  if (routeOpts.learned && !routeOpts.learned.frozen) {
+  // From Enter on, nothing moves what a habit or quota chose (W2, D98). The dialog freezes those
+  // picks in the job; a job arriving unfrozen is frozen here before any step runs.
+  if ((routeOpts.learned && !routeOpts.learned.frozen) || (routeOpts.quota && !routeOpts.quota.frozenVerdict?.frozen)) {
     const shown = jevResult
       ? decideRouteFromJev(jevResult, routeOpts)
       : routeLocally(rawPrompt, { hasImages, attachmentCount: attachments.length, ...routeOpts });
-    routeOpts.learned = freezeLearned(shown, routeOpts.learned);
+    if (routeOpts.learned && !routeOpts.learned.frozen) {
+      routeOpts.learned = freezeLearned(shown, routeOpts.learned);
+    }
+    if (routeOpts.quota && !routeOpts.quota.frozenVerdict?.frozen) {
+      routeOpts.quota = { ...routeOpts.quota, frozenVerdict: freezeQuotaVerdict(shown) };
+    }
   }
 
   // How the last route was made, as a function of the options: the same answers or the same text
@@ -463,13 +473,13 @@ export async function runLaunchPipeline(job, deps = {}) {
   /** @type {(opts: import("./jev-core.js").RouteOptions) => ReturnType<typeof routeLocally>} */
   let routeAgain = (opts) => routeLocally(rawPrompt, opts);
 
-  // ---- Helper: Route via Jev or the local router ----
+  // ---- Helper: Route via System One (Jev / Clef / Ollama) or the local router ----
   async function runRouting(rewrittenBrief, stageName, label) {
     if (rewrittenBrief === "" && jevResult) {
       const cached = jevResult;
       routeAgain = (opts) => decideRouteFromJev(cached, opts);
       const p = routeAgain(routeOpts);
-      stages.push({ stage: stageName, tier: "jev", status: "cached", latency_ms: 0 });
+      stages.push({ stage: stageName, tier: p.tier, status: "cached", latency_ms: 0 });
       return p;
     }
 
@@ -489,7 +499,7 @@ export async function runLaunchPipeline(job, deps = {}) {
           const p = routeAgain(routeOpts);
           stages.push({
             stage: stageName,
-            tier: "jev",
+            tier: p.tier,
             status: "ok",
             latency_ms: Number.isFinite(resp.latencyMs) ? resp.latencyMs : nowFn() - t0,
           });
@@ -510,6 +520,7 @@ export async function runLaunchPipeline(job, deps = {}) {
 
     const t0 = nowFn();
     const [offline, offlineReason] = [jevOffline, jevOfflineReason];
+    const offlineLabel = offline && job?.systemOneOnlyNonJev === true ? "System One offline" : null;
     routeAgain = (opts) =>
       routeLocally(rawPrompt, {
         rewrittenBrief,
@@ -518,6 +529,7 @@ export async function runLaunchPipeline(job, deps = {}) {
         ...opts,
         degradedFromJev: offline,
         degradedReason: offlineReason,
+        degradedLabel: offlineLabel,
         postTranslation: Boolean(rewrittenBrief),
       });
     const p = routeAgain(routeOpts);
@@ -672,8 +684,12 @@ export async function runLaunchPipeline(job, deps = {}) {
       const fleetHarnesses = (
         routableForTranslator.routable.length > 0 ? routableForTranslator.routable : harnessesForTranslator
       ).map((h) => h.id);
+      // P1-7: only advertise TypeSafe Jev to the translator when TypeSafe Jev itself is active.
       const jevActiveForTranslator = Boolean(
-        job?.jevEnabled === true && !jevOffline && (job?.jevAvailable === true || Boolean(jevResult)),
+        job?.jevEnabled === true &&
+          !jevOffline &&
+          (job?.jevAvailable === true ||
+            Boolean(jevResult && (!jevResult.provider || jevResult.provider === "typesafe"))),
       );
 
       // The typed text comes last in what the translator is handed, so a cut drops its tail.

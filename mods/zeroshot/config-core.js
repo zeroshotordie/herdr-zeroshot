@@ -2,9 +2,16 @@
 // Safe against prototype pollution: always constructs fresh plain objects with fixed allowlisted keys.
 
 import { normalizeLaunchMode, REWRITE_AGENT_IDS } from "./catalog.js";
+import {
+  normalizeCloudflareModel,
+  normalizeDecisionOrder,
+  normalizeOllamaModel,
+  normalizeOllamaOrigin,
+} from "./decision-core.js";
 import { DEFAULT_SLOTS, parseSlotPin } from "./discovery-core.js";
 import { normalizeOverrides } from "./history-core.js";
 import { CONSENT_WORDING_VERSION, checkConsent, consentStamp } from "./learn-core.js";
+import { normalizeReservePct, QUOTA_LIMITS } from "./quota-core.js";
 import { isFresh } from "./time-core.js";
 
 /**
@@ -16,6 +23,17 @@ import { isFresh } from "./time-core.js";
  * @property {boolean} yolo true to hand the agents their skip-permissions flags
  * @property {boolean} jevEnabled the switch for cloud routing; counts only with `jevConsent`
  * @property {boolean} jevConsent the person said yes to the draft being sent as it is typed
+ * @property {boolean} cloudflareEnabled opt-in switch for Cloudflare Workers AI Clef; counts only with `cloudflareConsent`
+ * @property {boolean} cloudflareConsent the person said yes to sending drafts to Cloudflare Workers AI
+ * @property {"clef" | "clef-flash"} cloudflareModel measured Cloudflare Workers AI model id
+ * @property {boolean} ollamaEnabled opt-in switch for Ollama Clef Flash; counts only while resolved host matches `ollamaOrigin`
+ * @property {string | null} ollamaOrigin exact consented Ollama origin (e.g. `http://127.0.0.1:11434`)
+ * @property {string} ollamaModel `"auto"` or a safe Clef tag such as `"clef-flash:9b-mxfp8"`
+ * @property {import("./decision-core.js").DecisionProviderId[]} decisionOrder ordered System One provider priority
+ * @property {boolean} quotaEnabled read live local CLI usage when agents are signed in (macOS/Linux)
+ * @property {boolean} quotaAutoSwitch opt-in: let Auto switch to another signed-in agent when primary is at reserve/limit
+ * @property {boolean} quotaPaceEffort step Auto effort down one level when an agent is near its limit (85%+)
+ * @property {number} quotaReservePct interactive headroom reserve percentage (0..50)
  * @property {boolean} authBypass launch although no agent reports a sign-in
  * @property {import("./discovery-core.js").SlotPins} slots
  * @property {import("./catalog.js").ModelEntry[]} extraModels at most 32, as written by the
@@ -62,6 +80,19 @@ export const DEFAULT_CONFIG = Object.freeze({
   // jevConsent records that one yes; a config file written before it existed counts as a no.
   jevEnabled: false,
   jevConsent: false,
+  cloudflareEnabled: false,
+  cloudflareConsent: false,
+  cloudflareModel: "clef",
+  ollamaEnabled: false,
+  ollamaOrigin: null,
+  ollamaModel: "auto",
+  decisionOrder: Object.freeze(
+    /** @type {import("./decision-core.js").DecisionProviderId[]} */ (["typesafe", "cloudflare", "ollama"]),
+  ),
+  quotaEnabled: true,
+  quotaAutoSwitch: false,
+  quotaPaceEffort: true,
+  quotaReservePct: QUOTA_LIMITS.defaultReservePct,
   authBypass: false, // Escape hatch ("Test & Continue") for custom API-key/proxy setups
   slots: Object.freeze({ ...DEFAULT_SLOTS }),
   extraModels: Object.freeze([]),
@@ -165,6 +196,8 @@ export function normalizeConfig(raw) {
       : "";
   const tEff = VALID_TRANSLATOR_EFFORTS.has(rawEffort) ? rawEffort : DEFAULT_CONFIG.translatorEffort;
   const jevConsent = has("jevConsent") && obj.jevConsent === true;
+  const cloudflareConsent = has("cloudflareConsent") && obj.cloudflareConsent === true;
+  const ollamaOrigin = has("ollamaOrigin") ? normalizeOllamaOrigin(obj.ollamaOrigin) : null;
   const extraModels = has("extraModels") && Array.isArray(obj.extraModels) ? obj.extraModels.slice(0, 32) : [];
   return {
     defaultLaunchMode: mode,
@@ -174,6 +207,26 @@ export function normalizeConfig(raw) {
     yolo: has("yolo") && typeof obj.yolo === "boolean" ? obj.yolo : DEFAULT_CONFIG.yolo,
     jevEnabled: jevConsent && has("jevEnabled") && obj.jevEnabled === true,
     jevConsent,
+    cloudflareEnabled: cloudflareConsent && has("cloudflareEnabled") && obj.cloudflareEnabled === true,
+    cloudflareConsent,
+    cloudflareModel: has("cloudflareModel") ? normalizeCloudflareModel(obj.cloudflareModel) : "clef",
+    ollamaEnabled: ollamaOrigin !== null && has("ollamaEnabled") && obj.ollamaEnabled === true,
+    ollamaOrigin,
+    ollamaModel: has("ollamaModel") ? normalizeOllamaModel(obj.ollamaModel) : "auto",
+    decisionOrder: has("decisionOrder")
+      ? normalizeDecisionOrder(obj.decisionOrder)
+      : normalizeDecisionOrder(DEFAULT_CONFIG.decisionOrder),
+    quotaEnabled:
+      has("quotaEnabled") && typeof obj.quotaEnabled === "boolean" ? obj.quotaEnabled : DEFAULT_CONFIG.quotaEnabled,
+    quotaAutoSwitch:
+      has("quotaAutoSwitch") && typeof obj.quotaAutoSwitch === "boolean"
+        ? obj.quotaAutoSwitch
+        : DEFAULT_CONFIG.quotaAutoSwitch,
+    quotaPaceEffort:
+      has("quotaPaceEffort") && typeof obj.quotaPaceEffort === "boolean"
+        ? obj.quotaPaceEffort
+        : DEFAULT_CONFIG.quotaPaceEffort,
+    quotaReservePct: has("quotaReservePct") ? normalizeReservePct(obj.quotaReservePct) : DEFAULT_CONFIG.quotaReservePct,
     authBypass: has("authBypass") && typeof obj.authBypass === "boolean" ? obj.authBypass : DEFAULT_CONFIG.authBypass,
     slots: normalizeSlots(has("slots") ? obj.slots : null, extraModels),
     extraModels,

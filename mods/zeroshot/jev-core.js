@@ -16,6 +16,7 @@ import {
 } from "./catalog.js";
 import { filterRoutableHarnesses, parseSlotPin, resolveSlotModelForHarness } from "./discovery-core.js";
 import { LEARN_LIMITS } from "./learn-core.js";
+import { formatQuotaWarning, paceEffortForQuota } from "./quota-core.js";
 import { sanitizeForNetwork } from "./rewrite-core.js";
 
 /**
@@ -104,11 +105,36 @@ import { sanitizeForNetwork } from "./rewrite-core.js";
  * @property {JevMeta | null} [jevMeta]
  * @property {boolean} [degradedFromJev]
  * @property {string | null} [degradedReason]
+ * @property {string | null} [degradedLabel]
  * @property {boolean} [postTranslation]
  * @property {Learned | null} [learned] what was learned on this machine; left out, routing is as
  *   it was before there was anything to learn
  * @property {TypedSettings | null} [typed] the setting words read from the typed text on this
  *   machine. The local router reads them itself; a caller routing from Jev's answers passes them.
+ * @property {QuotaRouteOptions | null} [quota] optional live quota headroom / pacing context;
+ *   left out, routing and plan keys stay identical to v1.3.0
+ */
+
+/**
+ * Quota context handed to decideRouteFromSignals().
+ * @typedef {object} QuotaRouteOptions
+ * @property {Map<string, import("./quota-core.js").AgentQuotaState> | Record<string, import("./quota-core.js").AgentQuotaState> | null} [states]
+ * @property {boolean} [autoSwitch] opt-in cross-company switch on Auto when preferred agent is at reserve/limit
+ * @property {boolean} [paceEffort] step Auto effort down one level when agent is low on quota
+ * @property {string | null} [switchHarness] one-launch switch chosen via the footer quota chip (not a hand lock)
+ * @property {import("./quota-core.js").FrozenQuotaVerdict | null} [frozenVerdict] frozen at Enter
+ */
+
+/**
+ * Quota fields added to a plan ONLY when `quota` was provided.
+ * @typedef {object} QuotaReport
+ * @property {import("./quota-core.js").AgentQuotaState["status"]} quotaStatus
+ * @property {string} quotaBadge
+ * @property {string | null} quotaWarning
+ * @property {string | null} quotaSwitchedFrom
+ * @property {{ harness: string, label: string } | null} quotaSwitchSuggestion
+ * @property {string | null} quotaPacedFrom
+ * @property {string} quotaNote
  */
 
 /**
@@ -835,7 +861,7 @@ export function extractSignalsFromJevAnswers(ans) {
 // outranks what the person typed or pinned.
 
 /** Where a part of a route can come from, strongest first. */
-export const PICK_SOURCES = ["hand", "typed", "pin", "habit", "start", "builtin"];
+export const PICK_SOURCES = ["hand", "typed", "pin", "habit", "start", "quota", "builtin"];
 
 // An agent id is a name that starts with a letter or digit, as in History: text shaped like a
 // command flag or a path is never taken for an agent or a model.
@@ -1056,9 +1082,11 @@ export function decideRouteFromSignals(
     jevMeta = null,
     degradedFromJev = false,
     degradedReason = null,
+    degradedLabel = null,
     postTranslation = false,
     learned = null,
     typed = null,
+    quota = null,
   } = {},
 ) {
   const installed =
@@ -1076,7 +1104,7 @@ export function decideRouteFromSignals(
   // What was learned. `usual` stays null when nothing was passed, and every step below then runs
   // as it did before there was anything to learn.
   const usual = checkLearned(learned);
-  const typedHere = usual ? typedOnThisMachine(typed, tier, signals) : null;
+  const typedHere = usual || quota ? typedOnThisMachine(typed, tier, signals) : null;
   const signedOutIds = authPool.signedOut.map((h) => h.id);
   /**
    * @param {string} id
@@ -1088,6 +1116,37 @@ export function decideRouteFromSignals(
   const pickSources = { harness: "builtin", model: "builtin", effort: "builtin" };
   /** @type {SkippedPick[]} */
   const skipped = [];
+
+  // Optional live quota state lookup (keys live in Map or null-checked plain object).
+  const hasQuota = isPlainObject(quota);
+  const quotaFrozen = hasQuota && quota.frozenVerdict?.frozen === true ? quota.frozenVerdict : null;
+  /**
+   * @param {string} id
+   * @returns {import("./quota-core.js").AgentQuotaState | null}
+   */
+  const quotaStateOf = (id) => {
+    if (!hasQuota || !quota.states) return null;
+    if (quota.states instanceof Map) return quota.states.get(id) ?? null;
+    return Object.hasOwn(quota.states, id) ? (quota.states[id] ?? null) : null;
+  };
+  /** @param {string} id */
+  const quotaLimited = (id) => {
+    const st = quotaStateOf(id)?.status;
+    return st === "reserved" || st === "exhausted";
+  };
+  const quotaAutoSwitch = hasQuota && quota.autoSwitch === true;
+  const quotaPaceEnabled = hasQuota && quota.paceEffort === true;
+  const quotaSwitchChip =
+    hasQuota &&
+    !quotaFrozen &&
+    typeof quota.switchHarness === "string" &&
+    quota.switchHarness !== "auto" &&
+    hasRoutable(quota.switchHarness)
+      ? quota.switchHarness
+      : null;
+  /** @type {string | null} */
+  let quotaSwitchedFrom = quotaFrozen?.switchedFrom ?? null;
+  let allQuotaLimited = false;
 
   // Uncertain middle-band / bimodal flags (meaningful especially for Jev's calibrated probabilities).
   const uncertainSignals = [];
@@ -1260,10 +1319,54 @@ export function decideRouteFromSignals(
   let chosenHarness;
   let harnessReason;
 
+  /**
+   * Rank a pool of routable agent ids by task affinity, optionally breaking close ties by usable headroom
+   * (or soonest reset when all agents are at reserve/limit).
+   * @param {string[]} poolIds
+   * @param {{ useHeadroom?: boolean, preferSoonest?: boolean }} [rankOpts]
+   */
+  const pickBestAffinity = (poolIds, { useHeadroom = false, preferSoonest = false } = {}) => {
+    const scored = poolIds.map((id) => {
+      let score = Number(affinities[id] ?? 0.25);
+      if (id === "claude") score += AFFINITY_MARGIN;
+      const qst = quotaStateOf(id);
+      return {
+        id,
+        score,
+        usable: qst?.usable ?? -1,
+        roomAtMs: qst?.roomAtMs ?? Number.POSITIVE_INFINITY,
+      };
+    });
+    scored.sort((a, b) => {
+      if (preferSoonest && a.roomAtMs !== b.roomAtMs) {
+        return a.roomAtMs - b.roomAtMs;
+      }
+      if (useHeadroom && Math.abs(a.score - b.score) <= AFFINITY_MARGIN && a.usable !== b.usable) {
+        return b.usable - a.usable;
+      }
+      return b.score - a.score;
+    });
+    return scored[0] ?? { id: routableIds[0] || installedIds[0], score: 0 };
+  };
+
   if (manualHarness) {
     chosenHarness = manualHarness;
     harnessReason = `you picked ${harnessById(manualHarness, installed).label}`;
     pickSources.harness = "hand";
+  } else if (quotaFrozen?.harness && hasRoutable(quotaFrozen.harness) && !promptExplicitAgent && !typedHere?.harness) {
+    chosenHarness = quotaFrozen.harness;
+    const validFrozenSources = ["hand", "typed", "habit", "pin", "start", "builtin", "quota"];
+    pickSources.harness =
+      quotaFrozen.harnessSource && validFrozenSources.includes(quotaFrozen.harnessSource)
+        ? quotaFrozen.harnessSource
+        : quotaFrozen.switchedFrom
+          ? "quota"
+          : heldAgent
+            ? (usual?.agentSource ?? "habit")
+            : "builtin";
+    harnessReason = quotaFrozen.switchedFrom
+      ? `${harnessById(chosenHarness, installed).label} (switched from ${harnessById(quotaFrozen.switchedFrom, installed).short} due to quota)`
+      : `${harnessById(chosenHarness, installed).label}, as shown when you pressed Enter`;
   } else if (heldAgent) {
     chosenHarness = heldAgent;
     pickSources.harness = usual.harness === heldAgent ? "habit" : (usual.agentSource ?? "habit");
@@ -1275,6 +1378,10 @@ export function decideRouteFromSignals(
     chosenHarness = promptExplicitAgent;
     harnessReason = `you named ${harnessById(promptExplicitAgent, installed).label} in your text`;
     pickSources.harness = "typed";
+  } else if (quotaSwitchChip && !typedHere?.harness) {
+    chosenHarness = quotaSwitchChip;
+    pickSources.harness = "quota";
+    harnessReason = `switched to ${harnessById(quotaSwitchChip, installed).label} for this launch`;
   } else if (usualAgent) {
     chosenHarness = usualAgent;
     harnessReason = `your usual ${harnessById(usualAgent, installed).label}`;
@@ -1327,6 +1434,41 @@ export function decideRouteFromSignals(
     const skippedNote =
       authPool.signedOut.length > 0 ? `, skipped signed-out ${authPool.signedOut.map((s) => s.short).join("/")}` : "";
     harnessReason = `closest match among the agents ready (${harnessById(bestId, installed).short} ${bestScore.toFixed(2)}${skippedNote})`;
+  }
+
+  // Opt-in quota-aware Auto-switch (D98): never overrides manual lock, typed agent, frozen verdict, or 1-click chip.
+  const canQuotaAutoSwitch =
+    quotaAutoSwitch &&
+    !manualHarness &&
+    !promptExplicitAgent &&
+    !typedHere?.harness &&
+    !quotaFrozen &&
+    !quotaSwitchChip &&
+    routableIds.length > 1;
+  const withQuotaRoom = hasQuota ? routableIds.filter((id) => !quotaLimited(id)) : routableIds;
+  if (hasQuota && routableIds.length > 0 && withQuotaRoom.length === 0) {
+    allQuotaLimited = true;
+    if (canQuotaAutoSwitch) {
+      const soonest = pickBestAffinity(routableIds, { preferSoonest: true });
+      if (soonest.id !== chosenHarness) {
+        quotaSwitchedFrom = chosenHarness;
+        chosenHarness = soonest.id;
+        pickSources.harness = "quota";
+        harnessReason = `${harnessById(chosenHarness, installed).label} (all agents limited; ${harnessById(chosenHarness, installed).short} resets soonest, switched from ${harnessById(quotaSwitchedFrom, installed).short})`;
+      }
+    }
+  } else if (canQuotaAutoSwitch && quotaLimited(chosenHarness) && withQuotaRoom.length > 0) {
+    quotaSwitchedFrom = chosenHarness;
+    const replacement = pickBestAffinity(withQuotaRoom, { useHeadroom: true });
+    chosenHarness = replacement.id;
+    pickSources.harness = "quota";
+    harnessReason = `switched from ${harnessById(quotaSwitchedFrom, installed).short} (at quota limit) to ${harnessById(chosenHarness, installed).label}`;
+  } else if (canQuotaAutoSwitch && pickSources.harness === "builtin" && withQuotaRoom.length > 1) {
+    const balanced = pickBestAffinity(withQuotaRoom, { useHeadroom: true });
+    if (balanced.id !== chosenHarness) {
+      chosenHarness = balanced.id;
+      harnessReason = `more quota headroom among close matches (${harnessById(chosenHarness, installed).short})`;
+    }
   }
 
   // If Orchestrator mode landed on a harness without a native Orchestrator model, keep sequential
@@ -1465,6 +1607,28 @@ export function decideRouteFromSignals(
     }
   }
 
+  // Optional quota effort pacing (D97): steps Auto effort down 1 level when near limit, never overriding hand/typed/habit.
+  /** @type {string | null} */
+  let quotaPacedFrom = null;
+  if (hasQuota) {
+    if (quotaFrozen?.pacedEffort && pickSources.effort === "builtin") {
+      chosenEffort = clampEffortForModel(chosenModel, quotaFrozen.pacedEffort);
+      quotaPacedFrom = quotaFrozen.fromEffort;
+      pickSources.effort = "quota";
+    } else {
+      const paced = paceEffortForQuota(chosenEffort, chosenModel, quotaStateOf(chosenModel.harness), {
+        mode: effectiveLaunchMode,
+        effortSource: pickSources.effort,
+        paceEnabled: quotaPaceEnabled,
+      });
+      if (paced.paced) {
+        chosenEffort = paced.effort;
+        quotaPacedFrom = paced.fromEffort;
+        pickSources.effort = "quota";
+      }
+    }
+  }
+
   const modeLabel =
     effectiveLaunchMode === "team_lead"
       ? `Team Lead (${subAgentCount})`
@@ -1473,12 +1637,20 @@ export function decideRouteFromSignals(
         : "Single";
 
   const effortLabel = chosenEffort ? formatEffortBadge(chosenEffort) : "Auto";
+  const latencySuffix =
+    latencyMs >= 1000 ? ` ${(latencyMs / 1000).toFixed(1)}s` : latencyMs > 0 ? ` ${Math.round(latencyMs)}ms` : "";
   const engineTag =
     tier === "jev"
-      ? `⚡ Jev${latencyMs ? ` ${Math.round(latencyMs)}ms` : ""}`
-      : degradedFromJev
-        ? "Local (Jev offline)"
-        : "Local";
+      ? `⚡ Jev${latencySuffix}`
+      : tier === "clef"
+        ? `⚡ Clef (CF)${latencySuffix}`
+        : tier === "ollama"
+          ? `⚡ Clef (Local)${latencySuffix}`
+          : degradedFromJev
+            ? degradedLabel
+              ? `Local (${degradedLabel})`
+              : "Local (Jev offline)"
+            : "Local";
 
   const summaryLine = `${engineTag} · ${modeLabel} · ${chosenModel.short} · ${effortLabel}`;
   const rationale = `${modeReason}; ${harnessReason} -> ${chosenModel.label} (${effortLabel})`;
@@ -1504,16 +1676,78 @@ export function decideRouteFromSignals(
       model: tier === "jev" ? JEV_MODEL : "local-heuristic",
       latencyMs: Math.round(latencyMs || 0),
       inputTokens: null,
-      questionCount: tier === "jev" ? JEV_SIGNAL_KEYS.length : 0,
+      questionCount: tier !== "local" ? JEV_SIGNAL_KEYS.length : 0,
     },
   };
-  // With nothing passed as learned, the plan is the one this function always gave (W7).
-  /** @type {typeof basePlan & Partial<LearnedReport>} */
-  const plan = basePlan;
-  if (!usual) return plan;
 
   /** @param {string} id */
   const agentName = (id) => cleanLabel(harnessById(id, installed).short, NOTE_LABEL_MAX);
+
+  /** @type {Partial<QuotaReport>} */
+  let quotaExtra = {};
+  if (hasQuota) {
+    const chosenQ = quotaStateOf(chosenModel.harness);
+    let soonestLabel = null;
+    let soonestMin = null;
+    if (allQuotaLimited) {
+      let bestMin = Number.POSITIVE_INFINITY;
+      for (const id of routableIds) {
+        const m = quotaStateOf(id)?.resetsInMin;
+        if (typeof m === "number" && Number.isFinite(m) && m < bestMin) {
+          bestMin = m;
+          soonestLabel = agentName(id);
+          soonestMin = m;
+        }
+      }
+    }
+    const isLocked = Boolean(manualHarness || promptExplicitAgent || typedHere?.harness);
+    const computedWarning = quotaFrozen?.warning
+      ? quotaFrozen.warning
+      : formatQuotaWarning(chosenQ, agentName(chosenModel.harness), {
+          locked: isLocked,
+          allLimited: allQuotaLimited,
+          soonestLabel,
+          soonestMin,
+        });
+    let quotaSwitchSuggestion = null;
+    if (
+      !quotaAutoSwitch &&
+      !isLocked &&
+      !quotaFrozen &&
+      !quotaSwitchChip &&
+      quotaLimited(chosenModel.harness) &&
+      withQuotaRoom.length > 0
+    ) {
+      const alt = pickBestAffinity(withQuotaRoom, { useHeadroom: true });
+      if (alt.id !== chosenModel.harness) {
+        quotaSwitchSuggestion = { harness: alt.id, label: agentName(alt.id) };
+      }
+    }
+    const noteParts = [];
+    if (quotaSwitchedFrom) {
+      noteParts.push(`switched from ${agentName(quotaSwitchedFrom)} (at quota limit)`);
+    }
+    if (quotaPacedFrom && chosenEffort) {
+      noteParts.push(
+        `effort ${formatEffortBadge(quotaPacedFrom)} → ${formatEffortBadge(chosenEffort)} to stretch quota`,
+      );
+    }
+    quotaExtra = {
+      quotaStatus: quotaFrozen?.status ?? chosenQ?.status ?? "unknown",
+      quotaBadge: chosenQ?.badge ?? "",
+      quotaWarning: computedWarning,
+      quotaSwitchedFrom,
+      quotaSwitchSuggestion,
+      quotaPacedFrom,
+      quotaNote: noteParts.join(" · "),
+    };
+  }
+
+  // With nothing passed as learned or quota, the plan has the exact keys it always had (D41).
+  /** @type {typeof basePlan & Partial<LearnedReport> & Partial<QuotaReport>} */
+  const plan = hasQuota ? { ...basePlan, ...quotaExtra, pickSources } : basePlan;
+  if (!usual) return plan;
+
   /** @type {{ harness?: string, model?: string, effort?: string }} */
   const habitPicks = {};
   const usualNames = [];
@@ -1534,9 +1768,9 @@ export function decideRouteFromSignals(
       ? `${agentName(skip.value)}, the agent you start from, is not available`
       : `your usual ${skip.part === "model" ? cleanLabel(skip.value, NOTE_LABEL_MAX) : agentName(skip.value)} is not available`,
   );
-  /** @type {typeof basePlan & Partial<LearnedReport>} */
+  /** @type {typeof basePlan & Partial<LearnedReport> & Partial<QuotaReport>} */
   const reported = {
-    ...basePlan,
+    ...plan,
     pickSources,
     habitPicks,
     habitSkipped: skipped,
@@ -1547,7 +1781,7 @@ export function decideRouteFromSignals(
 }
 
 /**
- * @param {{ answers?: JevAnswers, latencyMs?: number, model?: string, usage?: { input_tokens?: number } } | null} jevResult
+ * @param {{ answers?: JevAnswers, latencyMs?: number, model?: string, historyTier?: string, provider?: string, usage?: { input_tokens?: number } } | null} jevResult
  * @param {RouteOptions & RouteOverrides} [options]
  */
 export function decideRouteFromJev(jevResult, options = {}) {
@@ -1559,8 +1793,9 @@ export function decideRouteFromJev(jevResult, options = {}) {
     !("overrides" in options);
   const overrides = isFlatOverrides ? options : (options.overrides ?? {});
   const signals = extractSignalsFromJevAnswers(jevResult?.answers ?? {});
+  const tier = jevResult?.historyTier === "clef" || jevResult?.historyTier === "ollama" ? jevResult.historyTier : "jev";
   return decideRouteFromSignals(signals, {
-    tier: "jev",
+    tier,
     overrides,
     availableHarnesses: options.availableHarnesses,
     authMap: options.authMap,
@@ -1571,6 +1806,7 @@ export function decideRouteFromJev(jevResult, options = {}) {
     postTranslation: Boolean(options.postTranslation),
     learned: options.learned,
     typed: options.typed,
+    quota: options.quota,
     latencyMs: jevResult?.latencyMs ?? 0,
     jevMeta: {
       model: jevResult?.model ?? JEV_MODEL,

@@ -20,10 +20,12 @@ import {
   rewriteFolderCommand,
   rewriteFolderRemoval,
 } from "./catalog.js";
+import { resolveDecisionChain } from "./decision-core.js";
 import { resolveSlotModelForHarness } from "./discovery-core.js";
 import { appendRoutingHistory } from "./history.js";
-import { queryJevInterrogation, queryJevRouting } from "./jev.js";
+import { queryDecisionInterrogation, queryDecisionRouting, queryJevInterrogation, queryJevRouting } from "./jev.js";
 import { LEARN_LIMITS } from "./learn-core.js";
+import { activeRateLimitCooldown, classifyTranslatorRateLimit, recordRateLimitCooldown } from "./quota.js";
 import {
   extractStructured,
   parseJsonLoose,
@@ -193,11 +195,27 @@ async function runTranslatorCli(
       const { label } = harnessById(providerId);
       throw new Error(`${label} does not know an option the rewrite step needs: update ${label}`);
     }
-    throw new Error(said);
+    const rl = classifyTranslatorRateLimit(providerId, {
+      code: res.code,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      env: parseJsonLoose(res.stdout),
+    });
+    const err = new Error(said);
+    if (rl?.isRateLimit) /** @type {any} */ (err).rateLimitInfo = rl;
+    throw err;
   }
   const env = parseJsonLoose(res.stdout);
   if (providerId === "claude" && env?.is_error) {
-    throw new Error(String(env.result || "Claude Code reported an error"));
+    const rl = classifyTranslatorRateLimit(providerId, {
+      code: res.code,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      env,
+    });
+    const err = new Error(String(env.result || "Claude Code reported an error"));
+    if (rl?.isRateLimit) /** @type {any} */ (err).rateLimitInfo = rl;
+    throw err;
   }
   const structured = extractStructured(env);
   if (!structured?.rewritten_prompt) {
@@ -234,6 +252,16 @@ async function invokeTranslator(
     return { ok: false, error: translatorSpec?.reason || `The rewrite needs ${REWRITE_AGENT_LABELS}, signed in` };
   }
 
+  // P1-4: skip calling a rewrite CLI that is already in a live local rate-limit cooldown (D36 preserved).
+  if (!machine && activeRateLimitCooldown(id)) {
+    const { label } = harnessById(id);
+    return {
+      ok: false,
+      error: `${label} is cooling down after a rate limit`,
+      whatToDo: translatorSpec.ifItFails,
+    };
+  }
+
   const effort = translatorSpec?.effort || "medium";
   const deadline = Date.now() + timeoutMs;
   const model =
@@ -261,9 +289,15 @@ async function invokeTranslator(
   } catch (err) {
     // Also the path for a CLI too old to know a flag it is given (Claude Code before 2.1.169
     // rejects --safe-mode). The text launches as typed under a notice that says so.
+    const rlInfo = /** @type {any} */ (err)?.rateLimitInfo;
+    if (!machine && rlInfo?.isRateLimit && rlInfo.cooldown) {
+      recordRateLimitCooldown(id, rlInfo.cooldown);
+    }
     const error = err?.ranOutOfTime
       ? `${OUT_OF_TIME} (${id} did not answer)`
-      : sanitizeForNetwork(err?.message ?? err ?? `${id} translation failed`);
+      : rlInfo?.isRateLimit
+        ? `${harnessById(id).label} hit a rate limit`
+        : sanitizeForNetwork(err?.message ?? err ?? `${id} translation failed`);
     return { ok: false, error, whatToDo: translatorSpec.ifItFails };
   } finally {
     // The removal is asked for in every case and waited for only while there is time: an empty
@@ -419,8 +453,18 @@ export async function executeDispatch(
   } catch {}
 
   const mode = normalizeLaunchMode(job?.launchMode ?? "translate");
+  const decisionChain =
+    job?.decisionConfig && job?.providerStatus ? resolveDecisionChain(job.decisionConfig, job.providerStatus) : [];
+  const useChain = decisionChain.length > 0;
+  const hasTypesafeInChain = decisionChain.some((entry) => entry.provider === "typesafe");
+  const systemOneOnlyNonJev = useChain && !hasTypesafeInChain;
+
   const result = await runLaunchPipeline(
-    { ...job, launchMode: mode },
+    {
+      ...job,
+      launchMode: mode,
+      ...(useChain ? { jevAvailable: true, systemOneOnlyNonJev } : {}),
+    },
     {
       onStage,
       isCancelled,
@@ -434,6 +478,37 @@ export async function executeDispatch(
           ? (payload, { timeoutMs, ...opts }) =>
               settleWithin(queryJevInterrogation(payload, { ...opts, sleep }), timeoutMs, sleep)
           : null,
+      ...(useChain
+        ? {
+            queryRoutingJev: /** @param {any} prompt @param {any} opts */ (prompt, opts) =>
+              queryDecisionRouting(prompt, {
+                ...opts,
+                decisionConfig: job.decisionConfig,
+                providerStatus: job.providerStatus,
+                purpose: "launch",
+                sleep,
+              }),
+            ...(hasTypesafeInChain
+              ? {
+                  queryInterrogationJev: /** @param {any} payload @param {any} opts */ (
+                    payload,
+                    { timeoutMs, ...opts },
+                  ) =>
+                    settleWithin(
+                      queryDecisionInterrogation(payload, {
+                        ...opts,
+                        decisionConfig: job.decisionConfig,
+                        providerStatus: job.providerStatus,
+                        timeoutMs,
+                        sleep,
+                      }),
+                      timeoutMs,
+                      sleep,
+                    ),
+                }
+              : {}),
+          }
+        : {}),
       callTranslator:
         mode === "raw"
           ? null
@@ -565,19 +640,22 @@ async function openLaunch(job, result, { sleep, onLaunched, getSpaces }) {
         : "";
   const bgNote = focus ? "" : " (background)";
   const habitNote = plan.habitNote ? ` · ${plan.habitNote}` : "";
+  const quotaNote = plan.quotaNote ? ` · ${plan.quotaNote}` : "";
   const cutNote = launch.windowsArgvTruncated
     ? " · Cut to fit the Windows command line: the rest of the text was not sent"
     : launch.promptTruncated
       ? " · Cut to 64 KB: the rest of the text was not sent"
       : "";
 
-  notify({
+  const toast = {
     title: `${DISPLAY_NAME} · ${tabTitle}`,
-    body: `${harnessName} (${launch.model.short}, ${effortStr}) in ${where}${habitNote}${polishNote}${bgNote}${cutNote}`,
+    body: `${harnessName} (${launch.model.short}, ${effortStr}) in ${where}${habitNote}${quotaNote}${polishNote}${bgNote}${cutNote}`,
     level: plan.degradedFromJev || cutNote || notRewritten ? "warning" : "success",
     timeout: 5500,
     ...(job.spaceId && !focus ? { action: { name: "space.select", args: { id: job.spaceId } } } : {}),
-  });
+  };
+  if (plan.quotaStatus === "reserved" || plan.quotaStatus === "exhausted") toast.level = "warning";
+  notify(toast);
 
   const recorded = await settleWithin(historyWrite, HISTORY_WRITE_WAIT_MS, sleep);
   if (!recorded?.ok) {

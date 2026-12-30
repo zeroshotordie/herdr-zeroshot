@@ -203,17 +203,31 @@ For everyone, learning on or off: a tab title that would repeat one already open
 - **Meanwhile neither program has tools.** Asked in a test to write a file, neither could, and neither left your text on disk (Claude Code 2.1.358 and Pi 1.10.0, on a Mac). Codex returns when it has passed the same tests.
 - **Not an operating-system sandbox.** Each program still runs as you, signed in as you.
 
-### Jev (TypeSafe's router)
+### System One routers (TypeSafe Jev, Cloudflare Clef, and local Ollama Clef)
 
-Off until you turn it on in Settings, next to a line that says your draft is sent as you type. A key in your shell files never turns it on. If the dialog opens and finds no key, Jev switches itself off and stays off until you turn it on again.
+All three stay off until you turn them on in Settings, next to a plain disclosure of where scrubbed drafts go. Finding API keys, Cloudflare credentials, or a running Ollama server never turns them on and sends no unsolicited requests. Enabled providers run in the priority order you set in Settings under one bounded launch deadline (10 seconds with cloud providers, 15 seconds for local-only Ollama), falling back to the built-in local router if none answer in time.
 
-While on, your draft goes to `https://api.typesafe.ai/v1/systemone` each time you stop typing, and once more after a rewrite, together with the rewritten text. When the rewrite of a large or unclear task is checked, and with "Always QA" every time, your draft and the rewritten text go there for the check.
+- **TypeSafe Jev (`TYPESAFE_API_KEY` or `JEV_TYPESAFE_API_KEY`):** sends scrubbed drafts to `https://api.typesafe.ai/v1/systemone` as you type, after rewrites, for place judging, and for Auto-QA (12-second cap). Switches itself off if the key disappears.
+- **Cloudflare Workers AI Clef (`CLOUDFLARE_API_TOKEN` and 32-hex `CLOUDFLARE_ACCOUNT_ID`):** sends scrubbed drafts to Cloudflare Workers AI (`clef` or `clef-flash`) for calibrated routing in under a second. Workers AI's free daily allowance (10,000 neurons/day) needs no local memory or GPU and is the recommended free option on smaller or CPU-only laptops. Switches itself off if credentials disappear.
+- **Local Ollama Clef Flash (free, on-device, no API key):** runs `clef-flash:9b-mxfp8` (Apple Silicon, ~12 GB) or `clef-flash:9b-q8_0` (Intel Mac, Linux, Windows, ~11 GB) via Ollama 0.40.1+ (`/v1/systemone`) for calibrated routing. Secrets are still scrubbed before sending. Pins the exact origin you confirmed (`http://127.0.0.1:11434` by default, mapping `0.0.0.0`/`[::]` to loopback, refusing plain `http://` off-box, and labelling non-loopback hosts as Remote Clef). If `OLLAMA_HOST` later changes to another address, Ollama switches itself off before sending any HTTP probe, until you confirm again.
+  - **Minimum hardware & speed:** needs ~11-12 GB disk space and either an Apple Silicon Mac with at least 16 GB unified memory (24 GB+ comfortable) or a GPU with 12+ GB VRAM. CPU-only laptops take 36-41 seconds per prompt and will time out against ZeroShot's 15-second local routing cap (falling back to the built-in local router). Measured live on Apple Silicon (Ollama 0.40.19, `clef-flash:9b-mxfp8`) across all 18 ZeroShot routing questions: ~8.9 seconds on cold load and ~4.3 seconds per fresh warm prompt (5-7 seconds on M4 Max in routr's benchmarks). Local Clef Flash may under-rate complex tasks compared to TypeSafe Jev.
 
-**When your draft names one of your folders,** a request of its own goes to the same address when you stop typing: the draft, blanked first and then cut to 4,000 characters, the words in it that name your folders, five at most, and one question, whether you want the work done in that folder. The request says that these words match folders on your computer. It holds no path, no nickname you did not type, no other folder and no habit. With no folder named there is no such request.
+ZeroShot looks for credentials and `OLLAMA_HOST` in `~/.env`, `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.config/fish/config.fish`, then your login shell. It never reads a project's `.env`.
 
-Jev's reply is checked before it is used. An empty or out-of-range reply is dropped, the pick is made on your machine, and the toast warns.
+**Place judging and Auto-QA stay on TypeSafe Jev.** When your draft names one of your folders and TypeSafe Jev is on, a request of its own goes to TypeSafe Jev when you stop typing (the draft blanked first and cut to 4,000 characters, plus at most five matching folder words). Cloudflare Clef and Ollama Clef handle calibrated routing only until their place-judging and QA thresholds are empirically measured.
 
-The key is `TYPESAFE_API_KEY` or `JEV_TYPESAFE_API_KEY`. ZeroShot looks for it in `.env`, `~/.env`, `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.config/fish/config.fish`, then your login shell. It never reads a project's `.env`.
+Every provider's reply is checked before it is used (D22, D101). An empty or out-of-range reply is dropped, the next enabled provider or the local router takes over, and the footer or toast warns.
+
+### Quota headroom and rate limits
+
+On macOS and Linux, ZeroShot tracks live subscription headroom for signed-in local agents (Settings > **Quota & Rate Limits**, on by default for usage checks and effort pacing; off on Windows and paired machines):
+
+- **CLI version gate and zero-turn checks:** before calling `/usage`, ZeroShot checks the CLI version (`claude >= 2.1.169`, Antigravity `1.6.1`) and runs inside a fresh private `~/.zeroshot-rewrite/` folder requiring `num_turns === 0` and zero cost. Codex reads only a bounded 64 KB tail of its newest `event_msg` `token_count` rollout log entry. Any failed probe disables itself in memory until Re-check or Herdr restarts.
+- **Interactive reserve:** keeps a configurable share (default 25%, presets 0% / 15% / 25% / 35%) free for your own interactive chats, tapering smoothly down as the reset approaches. Unknown reset times hold the full reserve.
+- **Hand locks and typed words win:** if you picked an agent or typed `use claude`, ZeroShot never overrides it; it warns in the footer instead.
+- **Opt-in Auto-switch (off by default):** while off, Auto warns when the preferred agent is at reserve/limit and offers a one-click footer chip (`Switch to …`) for that launch only without changing habits. Turning Auto-switch on lets Auto move to another signed-in agent with headroom (or the soonest reset if all are limited).
+- **Effort pacing (on by default):** steps built-in Auto effort down one notch when an agent is low on quota. Never overrides hand picks, typed words, or habits.
+- **Rate-limit cooldowns:** if a local rewrite hits a structured rate-limit error (such as `api_error_status: 429` or an anchored CLI limit line on `stderr`, never HTTP 529 overload and never raw `stdout` or echoed prompt text), that CLI enters a 15-minute in-memory cooldown, skipped cleanly on the next launch without switching the rewrite to another company (D36). Cooldowns end only on expiry or when you click Clear in Settings > **Agents and sign-in**. Raw usage readings and cooldowns stay in module memory only; only the frozen launch verdict may travel on the short-lived `zeroshot.request.v1` worker queue.
 
 ### Blanked before sending
 
@@ -252,6 +266,7 @@ The agent you launch gets your prompt and the full paths of attached files. Zero
 | Program | Why | When |
 |---|---|---|
 | `claude auth status`, `codex login status`, `agy models`, `pi --list-models` | Which agents are signed in, and their models | When the dialog opens, for installed agents only |
+| `claude --version`, `agy --version`, `claude --print ... -- /usage`, `agy -p /usage --output-format json`, `sh` (bounded 64 KB tail of `~/.codex/sessions`) | Live subscription headroom for signed-in local agents on tested CLI versions (macOS and Linux only, in a fresh private `~/.zeroshot-rewrite/` folder for Claude and Antigravity; disables itself in memory on error until Re-check or restart) | When Usage checks are on (default on macOS and Linux) and the dialog opens or Re-check is clicked |
 | `claude --print`, `pi -p` | The rewrite | On Enter, when a rewrite is needed |
 | `sh`, which runs `id`, `find`, `mkdir`, `chmod`, `rmdir` and `mktemp`; then `rmdir`. On Windows `powershell` for both | Makes the rewrite's new empty folder inside `~/.zeroshot-rewrite/`, clears empty ones older than a day, and removes the new one afterwards | Around each rewrite |
 | `claude auth login`, `agy login`, `codex login` | Sign in, in a new tab | Only when you click Sign in |
@@ -300,6 +315,17 @@ The data folder and the settings, draft, history and learned files are set reada
   "yolo": false,
   "jevEnabled": false,
   "jevConsent": false,
+  "cloudflareEnabled": false,
+  "cloudflareConsent": false,
+  "cloudflareModel": "clef",
+  "ollamaEnabled": false,
+  "ollamaOrigin": null,
+  "ollamaModel": "auto",
+  "decisionOrder": ["typesafe", "cloudflare", "ollama"],
+  "quotaEnabled": true,
+  "quotaAutoSwitch": false,
+  "quotaPaceEffort": true,
+  "quotaReservePct": 25,
   "authBypass": false,
   "slots": { "translator": "auto", "deep": "auto", "balanced": "auto", "fast": "auto" },
   "extraModels": [],
@@ -319,6 +345,10 @@ These are the values of a first start on macOS or Linux. On Windows both learnin
 - `defaultLaunchMode`: `translate`, `raw` or `jev_qa`, which Settings calls "Always QA (needs Jev)".
 - `translatorEffort`: how hard the rewrite thinks. `low`, `medium`, `high` or `xhigh`.
 - `jevEnabled`, `jevConsent`: Jev is on only when both are `true`. Settings sets `jevConsent` the one time you say yes to your draft being sent as you type. When no key is found, ZeroShot sets `jevEnabled` back to `false`.
+- `cloudflareEnabled`, `cloudflareConsent`, `cloudflareModel`: Cloudflare Workers AI Clef (`"clef"` or `"clef-flash"`), off until both switches are `true` and credentials exist.
+- `ollamaEnabled`, `ollamaOrigin`, `ollamaModel`: Free local Clef via Ollama (`"auto"` or a `clef-flash:9b*` tag), active only while the resolved `OLLAMA_HOST` matches the pinned `ollamaOrigin`.
+- `decisionOrder`: ordered priority of `["typesafe", "cloudflare", "ollama"]`.
+- `quotaEnabled`, `quotaAutoSwitch`, `quotaPaceEffort`, `quotaReservePct`: live usage checks (macOS/Linux), opt-in cross-company Auto-switch (default `false`), built-in effort pacing on low headroom (default `true`), and tapering interactive reserve percentage (`0` to `50`, default `25`).
 - `authBypass`: set by Test & Continue, for agents signed in with an API key instead of a login.
 - `slots`: pin a model for a job. `translator` is the `Who does the rewrite` row: `auto` means same as the agent, otherwise a Claude Code or Pi model such as `claude:opus`; a value naming any other agent is read as `auto`. `deep` takes hard tasks and team leads, `balanced` everyday work, `fast` small fixes; write `claude:opus` or just a model name.
 - `learnPlaces`, `learnHabits`: the two learning switches, `true` or `false`. Anything else turns both off.
@@ -334,7 +364,7 @@ These are the values of a first start on macOS or Linux. On Windows both learnin
 
 ## Install by hand
 
-1. Get the release: `git clone --depth 1 --branch v1.3.0 https://github.com/zeroshotordie/herdr-zeroshot`
+1. Get the release: `git clone --depth 1 --branch v1.4.0 https://github.com/zeroshotordie/herdr-zeroshot`
 2. Copy its `mods/zeroshot/` folder into `~/.config/herdr-app/mods/`.
 3. Add the shortcut line from its `keys.json` to yours, under `global`: `"cmd-i": "mod.open:zeroshot"`.
 
@@ -369,13 +399,13 @@ Built, used and tested on a Mac.
 
 ## Releases
 
-Install by tag. `v1.3.0` is current. 1.0.0 and 1.0.1 are withdrawn: if you installed either, update to 1.3.0. What changed in each: [CHANGELOG.md](../CHANGELOG.md). What the review before 1.1.0 found, by number: [security-review.md](security-review.md). The rules made from it: [decisions.md](decisions.md).
+Install by tag. `v1.4.0` is current. 1.0.0 and 1.0.1 are withdrawn: if you installed either, update to 1.4.0. What changed in each: [CHANGELOG.md](../CHANGELOG.md). What the review before 1.1.0 found, by number: [security-review.md](security-review.md). The rules made from it: [decisions.md](decisions.md).
 
 ## Development
 
 The mod has no dependencies and no build step. Checking it needs Node 22 or newer for the tests, 24 or newer for every check. The commands and the rules for a change are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-`npm run test:engine` runs the parts of the mod that do not talk to Herdr inside Herdr's own engine, and eight whole launches, from the dialog's hand-over to the toast. It fails when one of them starts a different program, opens a different tab or space, shows a different toast or writes a different History line than the same launch does in Node. Herdr's own calls are stood in for there: no program really starts and no tab really opens.
+`npm run test:engine` runs the parts of the mod that do not talk to Herdr inside Herdr's own engine, and ten whole launches, from the dialog's hand-over to the toast. It fails when one of them starts a different program, opens a different tab or space, shows a different toast or writes a different History line than the same launch does in Node. Herdr's own calls are stood in for there: no program really starts and no tab really opens.
 
 ```bash
 npm test                                             # the tests, offline
