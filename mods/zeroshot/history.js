@@ -51,6 +51,7 @@ async function appendOne(recordArgs, moved) {
     const line = serializeHistoryRecord(record);
     const target = historyPath();
     let lastError = "Failed to append history";
+    let written = false;
 
     for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
       moved();
@@ -61,16 +62,18 @@ async function appendOne(recordArgs, moved) {
             .map((l) => l.trim())
             .filter(Boolean)
         : [];
+      // It was there all along, and only the look at it had failed.
+      if (written && lines.includes(line)) return { ok: true, record };
       const nextText = `${[...lines, line].slice(-MAX_RECORDS).join("\n")}\n`;
       try {
         await writeTextFile(target, nextText, before);
-        if (before !== null) return { ok: true, record };
-        await restrictToOwner();
-        // Two programs can both find no file and both create it. Read the first write back and
-        // go round again when the other one's file has replaced this line.
+        written = true;
+        if (before === null) await restrictToOwner();
+        // Two programs can both find the same file, or none, and both write it. Read the line back
+        // and go round again when the other one's file has replaced it.
         const after = await readTextFile(target).catch(() => null);
         if (after?.split(/\r?\n/).includes(line)) return { ok: true, record };
-        lastError = "The history file was replaced while it was being created";
+        lastError = "The history file was replaced while the line was being added";
       } catch (err) {
         lastError = String(err?.message ?? err);
         if (before === null) await ensureDir(dataDir());

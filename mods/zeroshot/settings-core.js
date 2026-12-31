@@ -104,7 +104,7 @@ function launchLineSkipsPermissions(run) {
  * @returns {{ label: string, note: string }}
  */
 export function permissionSwitchText(yolo, availableHarnesses) {
-  const always = "Safe by default. Flip this only if you mean it — passes CLI skip-permissions flags.";
+  const always = "Safe by default. Flip this only if you mean it: passes CLI skip-permissions flags.";
   if (yolo) return { label: "YOLO On", note: always };
   const names = (Array.isArray(availableHarnesses) ? availableHarnesses : [])
     .filter((harness) => launchLineSkipsPermissions(harness?.run))

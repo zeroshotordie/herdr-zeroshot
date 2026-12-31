@@ -36,7 +36,16 @@ function makeState(
   harness,
   status,
   usable,
-  { roomAtMs = NOW_MS + 3600000, resetsInMin = 60, tightestUsedPct = 20, badge = "", coolingDown = false } = {},
+  {
+    roomAtMs = NOW_MS + 3600000,
+    resetsInMin = 60,
+    tightestUsedPct = 20,
+    badge = "",
+    coolingDown = false,
+    ageSec = 5,
+    kept = false,
+    failureCode = null,
+  } = {},
 ) {
   return {
     harness,
@@ -47,9 +56,10 @@ function makeState(
     tightestUsedPct,
     roomAtMs,
     resetsInMin,
-    ageSec: 5,
+    ageSec,
+    kept,
     coolingDown,
-    failureCode: null,
+    failureCode,
     note: null,
     windows: [],
     scopedWindows: [],
@@ -601,4 +611,285 @@ test("triage: skips cooling-down rewrite CLI, records cooldown on local 429, nev
     },
   });
   assert.equal(toasts.at(-1).level, "warning", "reserved/exhausted quota raises warning toast");
+});
+
+// ---- Decision D104: the auto-switch is on from the start ----
+
+const PROMPT = "fix the payment webhook retry bug";
+const room = (usable = 0.6) => ["available", usable];
+/** Routes PROMPT with the auto-switch on. `readings` maps an agent to makeState()'s arguments. */
+function routed(readings, { quota = {}, ...more } = {}) {
+  const states = new Map(Object.entries(readings).map(([id, reading]) => [id, makeState(id, ...reading)]));
+  return routerLocal.routeLocally(more.prompt ?? PROMPT, {
+    availableHarnesses: THREE_AGENTS,
+    authMap: READY_AUTH,
+    quota: { states, autoSwitch: true, paceEffort: true, ...quota },
+    ...more,
+  });
+}
+const PICKED = routerLocal.routeLocally(PROMPT, { availableHarnesses: THREE_AGENTS, authMap: READY_AUTH }).harness;
+const [OTHER, THIRD] = ["claude", "codex", "antigravity"].filter((id) => id !== PICKED);
+const stayed = (plan) => {
+  assert.equal(plan.harness, PICKED);
+  assert.equal(plan.quotaSwitchedFrom, null);
+  assert.equal(plan.quotaStaySuggestion, null);
+};
+
+test("quota routing: an agent with room is never left for one with more room", () => {
+  for (const status of ["available", "low", "unknown"]) {
+    const plan = routed({ [PICKED]: [status, 0.05], [OTHER]: room(0.95), [THIRD]: room(0.9) });
+    stayed(plan);
+    assert.equal(plan.pickSources.harness, "builtin");
+  }
+});
+
+test("quota routing: the auto-switch goes only to an agent known to be signed in and to have room", () => {
+  for (const status of ["reserved", "exhausted"]) {
+    const limited = { [PICKED]: [status, 0] };
+    const plan = routed({ ...limited, [OTHER]: room() });
+    assert.deepEqual([plan.harness, plan.quotaSwitchedFrom, plan.pickSources.harness], [OTHER, PICKED, "quota"]);
+    assert.equal(routed({ ...limited, [OTHER]: ["low", 0.05] }).harness, OTHER, "near its limit is still room");
+
+    // No reading, or one that says nothing: the agent stays, and the other one is offered.
+    for (const readings of [limited, { ...limited, [OTHER]: ["unknown", 0] }]) {
+      const unsure = routed(readings);
+      stayed(unsure);
+      assert.ok(unsure.quotaWarning);
+      assert.ok(unsure.quotaSwitchSuggestion, "one click still switches");
+    }
+    for (const authMap of [
+      { [PICKED]: { status: "ready" } },
+      { [PICKED]: { status: "ready" }, [OTHER]: { status: "unknown" }, [THIRD]: { status: "unknown" } },
+    ]) {
+      stayed(routed({ ...limited, [OTHER]: room(), [THIRD]: room() }, { authMap }));
+    }
+  }
+});
+
+const STALE = [
+  ["a second over the hour", { ageSec: 3601 }],
+  ["20 hours old", { ageSec: 20 * 3600 }],
+  ["kept after a check that failed", { ageSec: 60, kept: true, failureCode: "no_response" }],
+  ["kept", { ageSec: 60, kept: true }],
+  ["from a failed check", { ageSec: 60, failureCode: "no_response" }],
+  ["of no known age", { ageSec: null }],
+  ["from the future", { ageSec: -1 }],
+];
+
+test("quota routing: a reading moves a launch for an hour, and is good for a click after that", () => {
+  const limited = { [PICKED]: ["reserved", 0] };
+  for (const ageSec of [0, 5, 3600]) {
+    assert.equal(routed({ ...limited, [OTHER]: ["available", 0.6, { ageSec }] }).harness, OTHER, `${ageSec} s old`);
+  }
+  for (const [what, more] of STALE) {
+    for (const status of ["available", "low"]) {
+      const plan = routed({ ...limited, [OTHER]: [status, 0.6, more], [THIRD]: ["exhausted", 0] });
+      stayed(plan);
+      assert.ok(plan.quotaWarning, what);
+      assert.equal(plan.quotaSwitchSuggestion?.harness, OTHER, `${what}: one click still switches`);
+    }
+  }
+  const old = { ageSec: 25 * 3600 };
+  stayed(routed({ ...limited, [OTHER]: ["unknown", 0, old], [THIRD]: ["unknown", 0, old] }));
+  // The limited side needs no fresh reading: a limit holds until its reset.
+  const limitedLongAgo = { [PICKED]: ["reserved", 0, { ageSec: 20 * 3600, kept: true }] };
+  assert.equal(routed({ ...limitedLongAgo, [OTHER]: room() }).harness, OTHER);
+});
+
+test("quota routing: with every agent limited, an old reading does not say who is free again sooner", () => {
+  const at = (minutes, more) => ["exhausted", 0, { roomAtMs: NOW_MS + minutes * 60000, ...more }];
+  for (const [what, more] of STALE) {
+    const readings = { [PICKED]: at(60), [OTHER]: at(30, more), [THIRD]: at(90) };
+    stayed(routed(readings));
+    const cooling = routed({ ...readings, [OTHER]: at(30, { ...more, coolingDown: true }) });
+    assert.equal(cooling.harness, OTHER, `${what}: when a cooldown ends is known all the same`);
+  }
+});
+
+test("quota routing: with every agent limited, only a reset known to be sooner is worth a switch", () => {
+  const at = (minutes) => ["exhausted", 0, { roomAtMs: minutes === null ? null : NOW_MS + minutes * 60000 }];
+  const all = (mine, other, third) => routed({ [PICKED]: at(mine), [OTHER]: at(other), [THIRD]: at(third) });
+  const sooner = all(60, 30, 90);
+  assert.deepEqual([sooner.harness, sooner.quotaSwitchedFrom], [OTHER, PICKED]);
+  assert.match(sooner.rationale, /resets sooner/);
+  assert.equal(all(60, 30, 10).harness, THIRD, "the soonest of them");
+  assert.equal(all(null, null, 90).harness, THIRD, "a known time is sooner than an unknown one");
+  stayed(all(60, 60, 60));
+  stayed(all(60, null, null));
+  stayed(all(null, null, null));
+  stayed(all(10, 30, 60));
+  // Where the sign-in is not known, a sooner reset does not count.
+  stayed(
+    routed(
+      { [PICKED]: at(60), [OTHER]: at(5), [THIRD]: at(70) },
+      { authMap: { ...READY_AUTH, [OTHER]: { status: "unknown" } } },
+    ),
+  );
+});
+
+test("quota routing: after a switch the way back is offered, with why, and at no other time", () => {
+  for (const [reading, reason] of [
+    [["reserved", 0], "at reserve"],
+    [["exhausted", 0], "at quota limit"],
+    [["exhausted", 0, { coolingDown: true }], "cooling down"],
+  ]) {
+    const readings = { [PICKED]: reading, [OTHER]: room() };
+    assert.deepEqual(routed(readings).quotaStaySuggestion, { harness: PICKED, reason });
+    const off = routed(readings, { quota: { autoSwitch: false } });
+    stayed(off);
+    assert.ok(off.quotaSwitchSuggestion);
+    const frozen = quotaCore.freezeQuotaVerdict(routed(readings));
+    assert.equal(routed(readings, { quota: { frozenVerdict: frozen } }).quotaStaySuggestion, null);
+  }
+});
+
+test("quota routing: an agent kept for one launch stays, warned about, and touches no habit", () => {
+  const later = ["exhausted", 0, { roomAtMs: NOW_MS + 7200000 }];
+  const sooner = ["exhausted", 0, { roomAtMs: NOW_MS + 60000 }];
+  for (const readings of [
+    { [PICKED]: ["reserved", 0], [OTHER]: room() },
+    { [PICKED]: later, [OTHER]: sooner, [THIRD]: sooner },
+  ]) {
+    assert.notEqual(routed(readings).harness, PICKED);
+    const kept = routed(readings, { quota: { stayHarness: PICKED } });
+    stayed(kept);
+    assert.equal(kept.pickSources.harness, "quota");
+    assert.ok(kept.quotaWarning);
+    assert.equal(kept.quotaSwitchSuggestion, null, "the question was just answered");
+    assert.equal(routed(readings, { quota: { stayHarness: PICKED, autoSwitch: false } }).pickSources.harness, "quota");
+    const habit = routed(readings, { quota: { stayHarness: PICKED }, learned: { habit: { harness: PICKED } } });
+    assert.deepEqual([habit.harness, habit.pickSources.harness], [PICKED, "quota"]);
+  }
+});
+
+test("quota routing: keeping an agent never picks it, and ends when it has room again", () => {
+  const readings = { [PICKED]: room(), [OTHER]: ["exhausted", 0], [THIRD]: room() };
+  const plan = routed(readings, { quota: { stayHarness: OTHER } });
+  assert.deepEqual([plan.harness, plan.pickSources.harness], [PICKED, "builtin"]);
+  const roomy = routed(readings, { quota: { stayHarness: PICKED } });
+  assert.equal(roomy.pickSources.harness, "builtin");
+  // Another agent's name does not hold back a switch.
+  const limited = { [PICKED]: ["exhausted", 0], [OTHER]: room() };
+  assert.equal(routed(limited, { quota: { stayHarness: THIRD } }).harness, OTHER);
+  // A pick by hand is a pick by hand, kept or not.
+  const hand = routed(limited, { quota: { stayHarness: PICKED }, overrides: { overrideHarness: PICKED } });
+  assert.equal(hand.pickSources.harness, "hand");
+});
+
+test("quota routing: a saved habit is switched away from too, for one launch", () => {
+  const plan = routed({ [OTHER]: ["exhausted", 0], [PICKED]: room() }, { learned: { habit: { harness: OTHER } } });
+  assert.deepEqual([plan.harness, plan.pickSources.harness, plan.quotaSwitchedFrom], [PICKED, "quota", OTHER]);
+});
+
+// ---- The agent that does the rewrite ----
+
+const spec = (harness) => ({ candidates: [harness, "codex"], pinned: false });
+
+test("the rewrite is held back only at the reserve or the limit of an agent nobody named for it", () => {
+  const { checkTranslatorQuotaLimit } = quotaCore;
+  const check = (reading, more = {}) =>
+    checkTranslatorQuotaLimit({
+      translatorSpec: spec("claude"),
+      quotaStates: { claude: makeState("claude", ...reading), codex: makeState("codex", "exhausted", 0) },
+      ...more,
+    });
+  assert.deepEqual(check(["reserved", 0]), { harness: "claude", reason: "Claude Code is at your quota reserve" });
+  assert.deepEqual(check(["exhausted", 0]), { harness: "claude", reason: "Claude Code is at its quota limit" });
+  for (const status of ["available", "low", "unknown"]) assert.equal(check([status, 0.1]), null, status);
+  for (const slots of [null, {}, { translator: "auto" }, { translator: null }]) {
+    assert.ok(check(["exhausted", 0], { slots }), JSON.stringify(slots));
+  }
+  assert.equal(check(["exhausted", 0], { slots: { translator: "claude" } }), null, "named in Settings");
+  for (const nothing of [
+    { translatorSpec: null },
+    { translatorSpec: { candidates: [] } },
+    { quotaStates: null },
+    { quotaStates: {} },
+  ]) {
+    assert.equal(check(["exhausted", 0], nothing), null, JSON.stringify(nothing));
+  }
+  const states = new Map([["claude", makeState("claude", "exhausted", 0)]]);
+  assert.ok(check(["available", 1], { quotaStates: states }), "a Map is read as well");
+});
+
+test("the frozen verdict carries the rewrite's limit only when there is one", () => {
+  const plan = { harness: "codex" };
+  const limited = { harness: "claude", reason: "x" };
+  assert.deepEqual(quotaCore.freezeQuotaVerdict(plan, limited).translatorLimited, limited);
+  assert.equal("translatorLimited" in quotaCore.freezeQuotaVerdict(plan), false);
+  assert.equal(quotaCore.freezeQuotaVerdict(null, limited), null);
+});
+
+const LONG_DRAFT =
+  "hey so our checkout page is kinda sluggish and i think maybe we should rethink how we load coupons and also make sure mobile spacing looks clean and add tests so it doesnt break again";
+/** A launch with these readings; `asked` has each call that asked an agent for the rewrite. */
+async function rewritten(readings, { frozenVerdict, ...more } = {}) {
+  const asked = [];
+  const states = new Map(Object.entries(readings).map(([id, reading]) => [id, makeState(id, ...reading)]));
+  const result = await rewritePipeline.runLaunchPipeline(
+    {
+      rawPrompt: LONG_DRAFT,
+      launchMode: "translate",
+      jevEnabled: false,
+      jevAvailable: false,
+      availableHarnesses: THREE_AGENTS,
+      authMap: READY_AUTH,
+      quota: { states, autoSwitch: true, paceEffort: true, ...(frozenVerdict ? { frozenVerdict } : {}) },
+      ...more,
+    },
+    {
+      callTranslator: async (call) => {
+        asked.push(call);
+        return { ok: true, structured: { title: "Checkout", rewritten_prompt: "Fix checkout.", workstreams: [] } };
+      },
+      now: () => NOW_MS,
+    },
+  );
+  return { asked, result };
+}
+const sentAsTyped = ({ asked, result }, reason) => {
+  assert.deepEqual(asked, [], "no agent was asked, of this company or another");
+  assert.equal(result.usedRewrite, false);
+  assert.match(result.rewriteFailure, reason);
+  assert.ok(result.finalPrompt.includes(LONG_DRAFT));
+};
+
+test("a rewrite whose agent is limited is left out, and the text goes as typed", async () => {
+  for (const [status, words] of [
+    ["reserved", /^Claude Code is at your quota reserve$/],
+    ["exhausted", /^Claude Code is at its quota limit$/],
+  ]) {
+    sentAsTyped(await rewritten({ claude: [status, 0], codex: room(), antigravity: room() }), words);
+  }
+});
+
+test("a rewrite is made when its agent has room, even if the task's own agent has none", async () => {
+  const { asked, result } = await rewritten({ claude: room(), codex: ["exhausted", 0], antigravity: room() });
+  assert.equal(asked.length, 1);
+  assert.equal(result.usedRewrite, true);
+});
+
+test("a rewrite agent named in Settings is asked at its limit too", async () => {
+  const { asked, result } = await rewritten(
+    { claude: ["exhausted", 0], codex: room(), antigravity: room() },
+    { slots: { ...discoveryCore.DEFAULT_SLOTS, translator: "claude:sonnet" } },
+  );
+  assert.equal(asked.length, 1);
+  assert.equal(result.usedRewrite, true);
+});
+
+test("what was settled at Enter about the rewrite holds, for the agent it was settled for", async () => {
+  const verdict = { frozen: true, harness: "codex", harnessSource: "builtin", status: "available" };
+  const reason = "Claude Code is at your quota reserve";
+  const readings = { claude: room(), codex: room(), antigravity: room() };
+  const held = { ...verdict, translatorLimited: { harness: "claude", reason } };
+  sentAsTyped(await rewritten(readings, { frozenVerdict: held }), /^Claude Code is at your quota reserve/);
+  const another = { ...verdict, translatorLimited: { harness: "codex", reason: "x" } };
+  assert.equal((await rewritten(readings, { frozenVerdict: another })).asked.length, 1);
+  // Settled as fine at Enter: a reading that came in later stops nothing.
+  const late = { ...readings, claude: ["exhausted", 0] };
+  assert.equal((await rewritten(late, { frozenVerdict: verdict })).asked.length, 1);
+  // The same for one that was named in Settings.
+  const slots = { ...discoveryCore.DEFAULT_SLOTS, translator: "claude:sonnet" };
+  assert.equal((await rewritten(readings, { frozenVerdict: held, slots })).asked.length, 1);
 });

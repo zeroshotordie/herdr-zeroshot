@@ -183,3 +183,38 @@ test("the places a draft names, and their paths, never reach the queue", () => {
     }
   }
 });
+
+// Decision D104: what the dialog settled about quota at Enter.
+test("the agent kept for one launch reaches the worker, and nothing but a short name does", () => {
+  assert.equal(queued({ ...PLAIN_JOB, quotaStayHarness: "claude" }).quotaStayHarness, "claude");
+  assert.equal(queued({ ...PLAIN_JOB, quotaStayHarness: "k".repeat(96) }).quotaStayHarness.length, 96);
+  for (const odd of [undefined, null, "", 7, true, ["claude"], { id: "claude" }, "k".repeat(97)]) {
+    assert.equal("quotaStayHarness" in queued({ ...PLAIN_JOB, quotaStayHarness: odd }), false, JSON.stringify(odd));
+  }
+});
+
+test("a rewrite skipped for quota reaches the worker with its agent and its reason, or not at all", () => {
+  const verdict = { frozen: true, harness: "codex", harnessSource: "builtin", status: "available" };
+  const limited = (translatorLimited) =>
+    queued({ ...PLAIN_JOB, quotaVerdict: { ...verdict, translatorLimited } }).quotaVerdict;
+  const good = { harness: "claude", reason: "Claude Code is at its quota limit" };
+  assert.deepEqual(limited(good).translatorLimited, good);
+  assert.deepEqual(limited({ ...good, other: "kestrel" }).translatorLimited, good);
+  for (const odd of [
+    undefined,
+    null,
+    "claude",
+    true,
+    [good],
+    {},
+    { harness: "claude" },
+    { reason: "x" },
+    { ...good, harness: 7 },
+    { ...good, harness: "k".repeat(97) },
+    { ...good, reason: "k".repeat(201) },
+  ]) {
+    const read = limited(odd);
+    assert.equal("translatorLimited" in read, false, JSON.stringify(odd)?.slice(0, 60));
+    assert.equal(read.harness, "codex", "the rest of the verdict is kept");
+  }
+});

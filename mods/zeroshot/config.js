@@ -4,7 +4,7 @@
 
 import { appHome, checking, exec, home, readTextFile, window as win, writeTextFile } from "herdr";
 import { CONFIG_FILENAME, DATA_SUBDIR, SHARED_PREFIX } from "./brand.js";
-import { REWRITE_BASE_NAME } from "./catalog.js";
+import { psLiteral, REWRITE_BASE_NAME } from "./catalog.js";
 import {
   draftRecord,
   LEARN_KEYS,
@@ -17,6 +17,7 @@ import {
 } from "./config-core.js";
 import { checkLearnedHome, emptyLearned, readLearned, serializeLearned, stampLearnedHome } from "./learn-core.js";
 import { registerHomePath, sanitizeForNetwork } from "./rewrite-core.js";
+import { appendNoteContent, NOTES_FILENAME, NOTES_FILES_DIRNAME, removeBuiltInNote } from "./save-core.js";
 import { isFresh } from "./time-core.js";
 
 export { DEFAULT_CONFIG, normalizeConfig, normalizeSlots } from "./config-core.js";
@@ -48,6 +49,14 @@ export function historyPath() {
 
 export function learnedPath() {
   return `${dataDir()}/learned.json`;
+}
+
+export function notesPath() {
+  return `${dataDir()}/${NOTES_FILENAME}`;
+}
+
+export function notesFilesDir() {
+  return `${dataDir()}/${NOTES_FILES_DIRNAME}`;
 }
 
 /**
@@ -86,6 +95,16 @@ export function writtenPlaces() {
     },
     { place: `${pastedDir()}/`, holds: "Screenshots pasted into the box. Removed after 7 days." },
     {
+      place: notesPath(),
+      holds:
+        "Your own saved notes in plain text (Save without launching). Never sent anywhere, and never deleted by Forget or uninstall: move it somewhere safe before removing the data folder.",
+    },
+    {
+      place: `${notesFilesDir()}/`,
+      holds:
+        "Copies of pasted screenshots linked from your saved notes, kept outside the 7-day cleanup. Never deleted by Forget or uninstall.",
+    },
+    {
       place: `${appBaseDir()}/shared.json`,
       holds: `Herdr's own state file. This mod's entries are the ones named ${SHARED_ENTRY_NAMES.map((name) => `${SHARED_PREFIX}${name}`).join(", ")}: the unsent draft (same rules as above), which agents and models were found, and short-lived launch bookkeeping.`,
     },
@@ -118,9 +137,9 @@ export async function ensureDir(dir) {
 export async function restrictToOwner() {
   if (checking() || win()?.platform === "windows") return;
   await exec("chmod", ["700", dataDir()], { timeout: 5000 }).catch(() => null);
-  await exec("chmod", ["600", configPath(), draftPath(), historyPath(), learnedPath()], { timeout: 5000 }).catch(
-    () => null,
-  );
+  await exec("chmod", ["600", configPath(), draftPath(), historyPath(), learnedPath(), notesPath()], {
+    timeout: 5000,
+  }).catch(() => null);
 }
 
 /** @typedef {import("./config-core.js").Config} Config */
@@ -180,12 +199,23 @@ function learnSettingsIn({ config }) {
 }
 
 /**
+ * The save command as it stands in a settings file, when it is one that cannot be used.
+ * @param {string | null} text
+ * @returns {{ saveCommand?: unknown }}
+ */
+function brokenSaveCommandIn(text) {
+  const raw = JSON.parse(text ?? "{}");
+  return Object.hasOwn(raw, "saveCommand") ? { saveCommand: raw.saveCommand } : {};
+}
+
+/**
  * Saves the settings. With `learnPatch` (an empty one included) the learning settings are the ones
  * now in the file with that change on top, whatever `nextConfig` says about them: a window opened
  * before a Forget must not switch learning back on when something else is changed in it. Without
  * it, a learning setting that `nextConfig` leaves out stays as the file has it.
  *
- * A damaged settings file is never written over: it may hold a "no" that cannot be read.
+ * A damaged settings file is never written over: it may hold a "no" that cannot be read. A save
+ * command that cannot be used stays in the file as the person typed it until another one is set.
  * @param {unknown} nextConfig
  * @param {{ learnPatch?: Partial<Config> | null, configPatch?: Partial<Config> | null, learningBlockedByDamage?: boolean }} [how]
  *   `learningBlockedByDamage` is what loadConfigWithState() said when `nextConfig` was read: those
@@ -215,14 +245,15 @@ export async function saveConfig(
     const inFile = learnSettingsIn(saved);
     const base = learnPatch ? { ...next, ...inFile, ...learnPatch } : { ...inFile, ...next };
     const clean = normalizeConfig(configPatch ? { ...saved.config, ...configPatch } : base);
-    const text = `${JSON.stringify(clean, null, 2)}\n`;
+    const typed = saved.config.saveCommandInvalid && clean.saveCommandInvalid ? brokenSaveCommandIn(before) : {};
+    const text = `${JSON.stringify({ ...clean, ...typed }, null, 2)}\n`;
     if ((before ?? "") === text) return { ok: true, config: clean };
     try {
       await writeTextFile(target, text, before);
       if (before === null) await restrictToOwner();
       return { ok: true, config: clean };
     } catch (err) {
-      if (tries === 1) return { ok: false, error: sanitizeForNetwork(err?.message ?? err) };
+      if (tries === 1) return { ok: false, error: sanitizeForNetwork(/** @type {Error} */ (err)?.message ?? err) };
     }
   }
   return { ok: false, error: "Could not save config" };
@@ -257,32 +288,31 @@ async function dropMissingPastedImages(attachments) {
   };
   const ours = attachments.filter((a) => isOurs(a.path));
   if (ours.length === 0) return attachments;
+  const windows = win()?.platform === "windows";
   let present = null;
   try {
-    const res =
-      win()?.platform === "windows"
-        ? await exec(
-            "powershell",
-            [
-              "-NoProfile",
-              "-Command",
-              "$args | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }",
-              ...ours.map((a) => a.path),
-            ],
-            { timeout: 4000 },
-          )
-        : await exec(
-            "sh",
-            ["-c", 'for f do [ -f "$f" ] && printf "%s\\n" "$f"; done; exit 0', "sh", ...ours.map((a) => a.path)],
-            { timeout: 4000 },
-          );
+    // PowerShell may print a letter such as an umlaut as another one, so it answers with numbers.
+    const res = windows
+      ? await exec(
+          "powershell",
+          [
+            "-NoProfile",
+            "-Command",
+            `$n = 0; @(${ours.map((a) => psLiteral(a.path)).join(", ")}) | ForEach-Object { if (Test-Path -LiteralPath $_ -PathType Leaf) { $n }; $n++ }`,
+          ],
+          { timeout: 4000 },
+        )
+      : await exec(
+          "sh",
+          ["-c", 'for f do [ -f "$f" ] && printf "%s\\n" "$f"; done; exit 0', "sh", ...ours.map((a) => a.path)],
+          { timeout: 4000 },
+        );
     if (res?.code === 0) {
-      present = new Set(
-        String(res.stdout ?? "")
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean),
-      );
+      const lines = String(res.stdout ?? "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      present = new Set(windows ? lines.map((n) => ours[Number(n)]?.path) : lines);
     }
   } catch {}
   if (!present) return attachments; // Could not check: keep the draft as it was.
@@ -488,4 +518,111 @@ export function forgetLearned(removeFile) {
     const reason = await removeFile(learnedPath());
     return { ok: reason === "removed" || reason === "absent", reason, changed: reason === "removed" };
   });
+}
+
+// ---- Built-in notes file (D105) ----
+
+const NOTES_TRIES = 20;
+const NOTES_PAUSE_MIN_MS = 15;
+const NOTES_PAUSE_SPREAD_MS = 35;
+
+/**
+ * Whether the note stands in the file, at the start of a line.
+ * @param {string | null} text
+ * @param {string} block
+ */
+const holdsNote = (text, block) => Boolean(text?.startsWith(block) || text?.includes(`\n${block}`));
+
+/**
+ * Appends one formatted note block to `notes.md` with compare-and-retry, owner-only permissions,
+ * and (on POSIX) a plain-file / non-symlink check (D68). Never treats a read error as absent (P1-7).
+ * The note is read back before it counts as saved: the window and a command line can both find the
+ * file unchanged and both write it, and then one note is gone.
+ * @param {string} block formatted by formatBuiltInNote()
+ * @param {{ plainFile?: FileTest, sleep?: import("./time-core.js").HostSleep | null }} [opts] `sleep`
+ *   spreads out the tries of programs that save in the same moment
+ * @returns {Promise<{ ok: boolean, path?: string, error?: string }>}
+ */
+export async function appendBuiltInNote(block, { plainFile, sleep = null } = {}) {
+  if (checking()) return { ok: false, error: "Skipped during check" };
+  const target = notesPath();
+  const isWindows = win()?.platform === "windows";
+  let error = "Could not save to notes.md.";
+  let written = false;
+  for (let attempt = 0; attempt < NOTES_TRIES; attempt++) {
+    if (attempt > 0) await sleep?.(NOTES_PAUSE_MIN_MS + Math.floor(Math.random() * NOTES_PAUSE_SPREAD_MS));
+    if (!isWindows && typeof plainFile === "function") {
+      const state = await plainFile(target);
+      if (state !== "plain" && state !== "absent") {
+        return {
+          ok: false,
+          error:
+            state === "other"
+              ? "notes.md or its folder is a link or folder, not a plain file."
+              : "Could not verify notes.md before saving.",
+        };
+      }
+    }
+    /** @type {string | null} */
+    let before;
+    try {
+      before = await readTextFile(target);
+    } catch {
+      return { ok: false, error: "Could not read notes.md (it may be over 1 MiB or unreadable). Your draft is kept." };
+    }
+    // It was there all along, and only the look at it had failed.
+    if (written && holdsNote(before, block)) return { ok: true, path: target };
+    const appended = appendNoteContent(before, block);
+    if (!appended.ok || typeof appended.text !== "string") {
+      return { ok: false, error: appended.error || "Could not format note." };
+    }
+    if (before === null) await ensureDir(dataDir());
+    try {
+      await writeTextFile(target, appended.text, before);
+      written = true;
+      if (before === null) await restrictToOwner();
+      const after = await readTextFile(target).catch(/** @returns {null} */ () => null);
+      if (holdsNote(after, block)) return { ok: true, path: target };
+      error = "notes.md was replaced by another program while the note was being saved.";
+    } catch (err) {
+      error = sanitizeForNetwork(/** @type {Error} */ (err)?.message ?? err);
+    }
+  }
+  return { ok: false, error };
+}
+
+/**
+ * Removes the exact appended note block from `notes.md` on Save Undo. Refuses to modify `notes.md`
+ * if the file is not plain (D68) or if the block was edited or duplicated ambiguously.
+ * @param {string} block
+ * @param {{ plainFile?: FileTest }} [opts]
+ * @returns {Promise<{ ok: boolean, reason?: string }>}
+ */
+export async function undoBuiltInNote(block, { plainFile } = {}) {
+  if (checking()) return { ok: false, reason: "checking" };
+  const target = notesPath();
+  const isWindows = win()?.platform === "windows";
+  for (let tries = NOTES_TRIES; tries > 0; tries--) {
+    if (!isWindows && typeof plainFile === "function") {
+      const state = await plainFile(target);
+      if (state !== "plain") return { ok: false, reason: state };
+    }
+    /** @type {string | null} */
+    let before;
+    try {
+      before = await readTextFile(target);
+    } catch {
+      return { ok: false, reason: "unreadable" };
+    }
+    if (typeof before !== "string") return { ok: false, reason: "absent" };
+    const removed = removeBuiltInNote(before, block);
+    if (!removed.ok || typeof removed.text !== "string") return { ok: false, reason: "changed" };
+    try {
+      await writeTextFile(target, removed.text, before);
+      return { ok: true };
+    } catch {
+      if (tries === 1) return { ok: false, reason: "write-failed" };
+    }
+  }
+  return { ok: false, reason: "write-failed" };
 }

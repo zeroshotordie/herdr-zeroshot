@@ -17,6 +17,8 @@ test.after(sandbox.cleanup);
 const { default: Dialog } = await sandbox.importCopy("main.js");
 const clipboard = await sandbox.importCopy("clipboard.js");
 const config = await sandbox.importCopy("config.js");
+const configCore = await sandbox.importCopy("config-core.js");
+const catalog = await sandbox.importCopy("catalog.js");
 
 const DAYS = 7;
 const HOUR_MS = 60 * 60 * 1000;
@@ -50,11 +52,60 @@ test("on Windows the same 7 days are asked of PowerShell", async () => {
   const host = sandbox.setHost(memoryHost({ platform: "windows" }));
   await clipboard.pruneStalePastedImages();
   assert.equal(host.execs.length, 1);
-  const [{ bin, args }] = host.execs;
-  assert.equal(bin, "powershell");
+  const [{ args }] = host.execs;
+  const script = powershellScript(host.execs[0]);
+  assert.ok(script.startsWith(`$d = ('${config.pastedDir()}'); if (Test-Path -LiteralPath $d)`), script);
   assert.ok(args[2].includes("-Filter 'clip-*.png' -File"));
   assert.ok(args[2].includes(`$_.LastWriteTime -lt (Get-Date).AddDays(-${DAYS})`));
-  assert.equal(args.at(-1), config.pastedDir());
+});
+
+/** The one script of a PowerShell call: what comes after it would be read as more of the command. */
+function powershellScript({ bin, args }) {
+  assert.deepEqual([bin, args.length, args.slice(0, 2)], ["powershell", 3, ["-NoProfile", "-Command"]]);
+  assert.ok(!args[2].includes("$args"), "$args is empty after -Command");
+  return args[2];
+}
+
+test("a path stands in a PowerShell command as one text, whatever is in it", () => {
+  for (const [text, literal] of [
+    ["C:\\Homes\\me\\clip-1.png", "('C:\\Homes\\me\\clip-1.png')"],
+    ["C:\\Homes\\O'Brien", "('C:\\Homes\\O''Brien')"],
+    ["a\u2018b\u2019c\u201ad\u201be", "('a\u2018\u2018b\u2019\u2019c\u201a\u201ad\u201b\u201be')"],
+    ["$(calc); `$x %PATH%", "('$(calc); `$x %PATH%')"],
+    ['say "hi"', "('say '+[char]34+'hi'+[char]34+'')"],
+    ["one\r\ntwo\0", "('one'+[char]13+''+[char]10+'two')"],
+    ["", "('')"],
+    [null, "('')"],
+  ]) {
+    assert.equal(catalog.psLiteral(text), literal);
+  }
+});
+
+test("on Windows a screenshot is pasted to, and looked for at, the path in the command itself", async () => {
+  const appHome = "C:\\Homes\\O'Brien\\herdr-app";
+  const onWindows = (exec, files = {}) =>
+    sandbox.setHost({ ...memoryHost({ platform: "windows", exec, files }), appHome: () => appHome });
+  const quotedDir = `C:\\Homes\\O''Brien\\herdr-app${config.pastedDir().split("herdr-app")[1]}`;
+
+  const pasting = onWindows(() => ({ code: 0, stdout: "", stderr: "" }));
+  const pasted = await clipboard.grabClipboardImage();
+  assert.equal(pasted.ok, true);
+  const save = pasting.execs.find(({ args }) => String(args[2]).includes("GetImage()"));
+  assert.ok(powershellScript(save).includes(`$img.Save(('${pasted.path.replace("'", "''")}'), `));
+
+  // Of two screenshots the second is gone. A file of the person's own is not asked about.
+  const attachments = ["clip-1.png", "clip-2.png"].map((name) => ({ path: `${config.pastedDir()}/${name}` }));
+  attachments.push({ path: "D:\\own\\plan.pdf" });
+  const drafts = { text: "an idea", attachments, savedAt: Date.now() };
+  const files = { [config.draftPath()]: JSON.stringify(configCore.draftRecord(drafts, Date.now())) };
+  const restoring = onWindows(() => ({ code: 0, stdout: "0\r\n", stderr: "" }), files);
+  const draft = await config.loadDraft();
+  assert.deepEqual(
+    draft.attachments.map((file) => file.path),
+    [attachments[0].path, attachments[2].path],
+  );
+  const look = powershellScript(restoring.execs[0]);
+  assert.ok(look.includes(`@(('${quotedDir}/clip-1.png'), ('${quotedDir}/clip-2.png')) | ForEach-Object`), look);
 });
 
 test("a real find removes a screenshot that is 7 days old and keeps a younger one", {

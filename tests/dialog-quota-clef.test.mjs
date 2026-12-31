@@ -3,7 +3,7 @@ import test from "node:test";
 import { createDialogSandbox, openDialog, SANDBOX_HOME } from "./dialog-harness.mjs";
 import { importMod } from "./helpers.mjs";
 
-const { CONFIG_FILENAME } = await importMod("brand.js");
+const { CONFIG_FILENAME, sharedKey } = await importMod("brand.js");
 const channel = await importMod("channel.js");
 const jevCore = await importMod("jev-core.js");
 const submitCore = await importMod("submit-core.js");
@@ -463,4 +463,409 @@ test("dialog P1-6: Auto-routed Claude Opus picks up capped Opus weekly limit eve
 
   await dialog.close();
   quota.resetQuotaMemory();
+});
+
+// ---- The auto-switch in the dialog (D104) ----
+
+const learning = await importMod("learn-core.js");
+const { KESTREL, filesWith, learningOn, LEARNED_FILE, shellHost, storeWith } = await import("./fixtures/learning.mjs");
+const WORDS = "write a product announcement and explain our rollout plan";
+// 1.4.0 wrote this "off" on every save, whoever asked for it.
+const FROM_1_4 = { quotaEnabled: true, quotaReservePct: 25, quotaAutoSwitch: false, learnNoticeShown: true };
+const READY = { claude: { status: "ready" }, codex: { status: "ready" }, antigravity: { status: "ready" } };
+const settingsIn = (dialog) => JSON.parse(dialog.host.files.get(SETTINGS_PATH));
+const launchesIn = (dialog) => dialog.host.commands.filter(({ name }) => name === "tab.new");
+const SWITCH_KEYS = ["quotaAutoSwitch", "quotaRules", "quotaNoticeShown"];
+const switchIn = (dialog) => SWITCH_KEYS.map((key) => settingsIn(dialog)[key]);
+
+/** A usage reading, as quota.js gives it. */
+const reading = (harness, status, more = {}) => ({
+  harness,
+  status,
+  paymentClass: "included",
+  headroom: status === "available" ? 0.85 : 0.1,
+  usable: status === "available" ? 0.8 : 0,
+  tightestUsedPct: status === "available" ? 15 : 90,
+  roomAtMs: Date.now() + 3600000,
+  resetsInMin: 60,
+  ageSec: 5,
+  coolingDown: false,
+  failureCode: null,
+  note: null,
+  windows: [],
+  scopedWindows: [],
+  badge: "5h",
+  ...more,
+});
+/** Readings as they come in while the dialog is open. Nothing is drawn by it. */
+function readingsArrive(dialog, states) {
+  dialog.view.authMap = READY;
+  dialog.view.quotaStates = new Map(
+    Object.entries(states).map(([id, [status, more]]) => [id, reading(id, status, more)]),
+  );
+  dialog.view.recomputePlan();
+}
+const CLAUDE_LOW = { claude: ["reserved"], codex: ["available"] };
+const opened = [];
+test.afterEach(async () => {
+  for (const dialog of opened.splice(0)) await dialog.close();
+  for (let k = 0; k < 6; k++) await (await openDialog(sandbox, Dialog, {})).close();
+});
+/** Opens the dialog of someone whose text goes to Claude; `settings` null for no settings file. */
+async function openSwitching({ settings = { learnNoticeShown: true }, mode = "raw", files = {}, host = {} } = {}) {
+  quota.resetQuotaMemory();
+  const text = settings && JSON.stringify({ defaultLaunchMode: mode, ...settings });
+  const dialog = await openDialog(sandbox, Dialog, {
+    agents: ["claude", "codex"],
+    files: { ...(text ? { [SETTINGS_PATH]: text } : {}), ...files },
+    host,
+  });
+  opened.push(dialog);
+  return dialog;
+}
+
+test("the auto-switch is on from the start, acts on screen, and Settings switches it off and on", async () => {
+  const dialog = await openSwitching({ settings: null });
+  assert.equal(dialog.view.config.quotaAutoSwitch, true);
+  assert.equal(dialog.find("zs-quota-notice"), null, "nothing changed for someone new");
+  await dialog.type(WORDS);
+  assert.equal(dialog.view.routePlan.harness, "claude");
+  readingsArrive(dialog, CLAUDE_LOW);
+  assert.equal(dialog.view.routePlan.harness, "codex");
+  assert.match(dialog.textIn("zs-status"), /Codex/);
+  assert.match(dialog.textIn("zs-quota-stay"), /^Claude Code at reserve, switched · Use Claude Code anyway$/);
+
+  dialog.view.quotaStayHarness = "claude";
+  dialog.view.openDrawer("settings", dialog.cx);
+  await dialog.click("zs-toggle-quota-autoswitch");
+  assert.deepEqual(switchIn(dialog), [false, 2, true]);
+  assert.equal(dialog.view.quotaStayHarness, null, "there is nothing left to stay out of");
+  dialog.view.closeDrawer(dialog.cx);
+  assert.equal(dialog.view.routePlan.harness, "claude");
+  assert.ok(dialog.find("zs-quota-switch"), "off, it offers the switch instead");
+  dialog.view.openDrawer("settings", dialog.cx);
+  await dialog.click("zs-toggle-quota-autoswitch");
+  assert.deepEqual(switchIn(dialog), [true, 2, true]);
+});
+
+test("an old reading, or one kept after a failed check, moves nothing and is offered as a click", async () => {
+  for (const more of [{ ageSec: 20 * 3600 }, { kept: true, failureCode: "no_response" }]) {
+    const dialog = await openSwitching();
+    await dialog.type(WORDS);
+    readingsArrive(dialog, { claude: ["reserved"], codex: ["available", more] });
+    assert.equal(dialog.view.routePlan.harness, "claude");
+    assert.equal(dialog.find("zs-quota-stay"), null);
+    await dialog.click("zs-quota-switch");
+    assert.equal(dialog.view.routePlan.harness, "codex", "one click switches");
+  }
+});
+
+test("someone from 1.4.0 is told first: nothing switches in the window that says so", async () => {
+  const dialog = await openSwitching({ settings: FROM_1_4 });
+  await dialog.type(WORDS);
+  readingsArrive(dialog, CLAUDE_LOW);
+  assert.equal(dialog.view.routePlan.harness, "claude", "typed before the line was ever on screen");
+  assert.ok(dialog.textIn("zs-quota-notice").includes(submitCore.QUOTA_MIGRATION_NOTICE));
+  assert.ok(dialog.find("zs-quota-switch"), "and the switch is offered as in 1.4.0");
+  assert.equal(settingsIn(dialog).quotaNoticeShown, undefined, "looking at it writes nothing yet");
+
+  await dialog.type(`${WORDS} for everyone`);
+  await dialog.advance(2000);
+  assert.ok(dialog.find("zs-quota-notice"), "typing on does not take it away");
+  assert.equal(settingsIn(dialog).quotaNoticeShown, undefined);
+  assert.equal(dialog.view.routePlan.harness, "claude");
+
+  await dialog.close();
+  assert.deepEqual(switchIn(dialog), [true, 2, true]);
+  const again = await openSwitching({ files: Object.fromEntries(dialog.host.files), settings: null });
+  assert.equal(again.find("zs-quota-notice"), null, "said once");
+  await again.type(WORDS);
+  readingsArrive(again, CLAUDE_LOW);
+  assert.equal(again.view.routePlan.harness, "codex", "from now on it acts");
+});
+
+test("the switch in Settings is an answer of its own, also before the line was read", async () => {
+  const dialog = await openSwitching({ settings: FROM_1_4 });
+  dialog.view.openDrawer("settings", dialog.cx);
+  await dialog.click("zs-toggle-quota-autoswitch");
+  assert.deepEqual(switchIn(dialog), [false, 2, true]);
+  await dialog.click("zs-toggle-quota-autoswitch");
+  assert.deepEqual(switchIn(dialog), [true, 2, true]);
+  dialog.view.closeDrawer(dialog.cx);
+  await dialog.type(WORDS);
+  readingsArrive(dialog, CLAUDE_LOW);
+  assert.equal(dialog.view.routePlan.harness, "codex", "turned on by hand, it acts at once");
+  assert.equal(dialog.find("zs-quota-notice"), null);
+});
+
+test("Turn off beside the line is kept, also when the window closes at once", async () => {
+  const dialog = await openSwitching({ settings: FROM_1_4 });
+  assert.ok(dialog.find("zs-quota-notice"));
+  const closing = dialog.click("zs-quota-notice-off");
+  await dialog.close();
+  await closing;
+  assert.deepEqual(switchIn(dialog), [false, 2, true]);
+  assert.equal(dialog.find("zs-quota-notice"), null);
+  await dialog.type(WORDS);
+  readingsArrive(dialog, CLAUDE_LOW);
+  assert.equal(dialog.view.routePlan.harness, "claude");
+  const again = await openSwitching({ files: Object.fromEntries(dialog.host.files), settings: null });
+  assert.equal(again.view.config.quotaAutoSwitch, false);
+  assert.equal(again.find("zs-quota-notice"), null);
+
+  const open = await openSwitching({ settings: FROM_1_4 });
+  await open.click("zs-quota-notice-off");
+  await open.settle();
+  assert.deepEqual(switchIn(open), [false, 2, true], "the press itself is the answer, with the window still open");
+});
+
+test("the line counts as read by a launch or by closing, and not when it was never drawn", async () => {
+  const closed = await openSwitching({ settings: FROM_1_4 });
+  assert.ok(closed.find("zs-quota-notice"));
+  await closed.close();
+  assert.deepEqual(switchIn(closed), [true, 2, true]);
+
+  const unseen = await openSwitching({ settings: FROM_1_4 });
+  await unseen.close();
+  assert.equal(settingsIn(unseen).quotaNoticeShown, undefined);
+
+  const launched = await openSwitching({ settings: FROM_1_4 });
+  await launched.type(WORDS);
+  readingsArrive(launched, CLAUDE_LOW);
+  assert.ok(launched.find("zs-quota-notice"));
+  await launched.pressEnter();
+  assert.match(JSON.stringify(launchesIn(launched)[0].args), /claude/, "this launch goes where the screen said");
+  assert.deepEqual(switchIn(launched), [true, 2, true]);
+});
+
+test("the line waits behind what blocks the dialog, goes before the one about learning, and needs usage checks", async () => {
+  const dialog = await openSwitching({ settings: { ...FROM_1_4, learnNoticeShown: false } });
+  dialog.view.learning = { ...dialog.view.learning, places: true };
+  assert.ok(dialog.find("zs-quota-notice"));
+  assert.equal(dialog.find("zs-learn-notice"), null);
+  dialog.view.error = "Could not pick folder";
+  assert.equal(dialog.find("zs-quota-notice"), null);
+  dialog.view.error = null;
+  dialog.view.authMap = { claude: { status: "signed_out" }, codex: { status: "signed_out" } };
+  assert.ok(dialog.find("zs-auth-banner"));
+  assert.equal(dialog.find("zs-quota-notice"), null);
+
+  const off = await openSwitching({ settings: { ...FROM_1_4, quotaEnabled: false } });
+  assert.equal(off.find("zs-quota-notice"), null, "without readings nothing ever switches");
+});
+
+test("Enter launches the agent on screen when a reading comes in after it was drawn", async () => {
+  // Claude is on screen and a late reading would move it to Codex; then the other way round.
+  for (const [drawn, late, agent, other] of [
+    [{ claude: ["available"], codex: ["available"] }, CLAUDE_LOW, "claude", "codex"],
+    [CLAUDE_LOW, { claude: ["available"], codex: ["available"] }, "codex", "claude"],
+  ]) {
+    const dialog = await openSwitching();
+    await dialog.type(WORDS);
+    readingsArrive(dialog, drawn);
+    dialog.screenText();
+    assert.equal(dialog.view.routePlan.harness, agent);
+    readingsArrive(dialog, late);
+    assert.equal(dialog.view.routePlan.harness, other, "the late reading did move it");
+    const job = dialog.view.draftAtEnter();
+    assert.equal(job.quotaVerdict.harness, agent);
+    assert.equal(job.quotaVerdict.switchedFrom, agent === "codex" ? "claude" : null);
+    await dialog.pressEnter();
+    assert.match(JSON.stringify(launchesIn(dialog)[0].args), new RegExp(`"${agent}"`));
+  }
+});
+
+test("Enter goes by the new route when the person changed the text or the agent since it was drawn", async () => {
+  const dialog = await openSwitching();
+  await dialog.type(WORDS);
+  readingsArrive(dialog, CLAUDE_LOW);
+  dialog.screenText();
+  await dialog.click("zs-quota-stay");
+  assert.equal(dialog.view.draftAtEnter().quotaVerdict.harness, "claude", "pressed just before Enter, it counts");
+
+  dialog.view.quotaStayHarness = null;
+  readingsArrive(dialog, { claude: ["available"], codex: ["available"] });
+  dialog.screenText();
+  readingsArrive(dialog, CLAUDE_LOW);
+  await dialog.type(`${WORDS}, and the pricing page`);
+  assert.equal(dialog.view.draftAtEnter().quotaVerdict.harness, "codex", "another text was never on screen");
+});
+
+test("Use it anyway keeps the agent for one launch, and Undo brings that choice back", async () => {
+  const dialog = await openSwitching();
+  await dialog.type(WORDS);
+  readingsArrive(dialog, { claude: ["exhausted", { coolingDown: true }], codex: ["available"] });
+  assert.match(dialog.textIn("zs-quota-stay"), /^Claude Code cooling down/);
+  await dialog.click("zs-quota-stay");
+  const plan = dialog.view.routePlan;
+  assert.deepEqual([plan.harness, plan.pickSources.harness], ["claude", "quota"]);
+  assert.equal(dialog.view.harness, "auto", "no agent is locked by it");
+  assert.equal(dialog.find("zs-quota-stay"), null);
+  assert.equal(dialog.find("zs-quota-switch"), null);
+  assert.ok(dialog.find("zs-quota-warning"), "the limit is still said");
+
+  await dialog.pressEnter();
+  assert.match(JSON.stringify(launchesIn(dialog)[0].args), /"claude"/);
+  assert.equal(dialog.view.quotaStayHarness, null, "for this launch only");
+  const [asked] = dialog.host.overlays.filter((spec) => spec.props.role === "undo");
+  assert.equal("quotaStayHarness" in asked.props.undoData.learningJob, false);
+  await dialog.close();
+  const [pill] = await dialog.openPills();
+  pill.view.launchedTab = { tabId: "tab-9", spaceId: "space-1", wasNewSpace: false };
+  await pill.click("zs-undo-btn");
+  const again = await dialog.openBeside({ props: {} });
+  assert.deepEqual([again.view.text, again.view.quotaStayHarness], [WORDS, "claude"]);
+  await again.close();
+});
+
+test("every new choice of agent, model, machine or usage check ends Use it anyway", async () => {
+  const dialog = await openSwitching();
+  const remote = { ...dialog.view.target, machine: "studio" };
+  for (const [what, act] of Object.entries({
+    agent: () => dialog.view.selectHarness("codex", dialog.cx),
+    model: () => dialog.view.selectModel("auto", dialog.cx),
+    reset: () => dialog.view.resetOverrides(dialog.cx),
+    machine: () => dialog.view.selectTarget(remote, dialog.cx),
+    checks: () => dialog.view.updateConfigPatch({ quotaEnabled: false }, dialog.cx),
+    cleared: () => dialog.view.clearDraft(dialog.cx),
+  })) {
+    await dialog.type(WORDS);
+    dialog.view.quotaStayHarness = "claude";
+    act();
+    assert.equal(dialog.view.quotaStayHarness, null, what);
+  }
+  await dialog.settle();
+});
+
+test("a place to click and a usage chip share the footer's second line, and both work", async () => {
+  const shell = shellHost();
+  const long = `${KESTREL}-and-a-very-long-name-that-goes-on-and-on`;
+  const openNamed = async (settings) => {
+    const dialog = await openSwitching({
+      settings: learningOn({ learnNoticeShown: true, ...settings }),
+      files: { [LEARNED_FILE]: filesWith({ store: storeWith([long]) })[LEARNED_FILE] },
+      host: { exec: shell.exec },
+    });
+    await dialog.advance(100);
+    const name = learning.placeLabel(dialog.view.learned.store.places[0]);
+    await dialog.type(`explain how the ${name} repo handles the product announcement`);
+    readingsArrive(dialog, CLAUDE_LOW);
+    return dialog;
+  };
+  for (const [settings, chip, agent] of [
+    [{}, "zs-quota-stay", "claude"],
+    [{ quotaAutoSwitch: false, quotaRules: 2 }, "zs-quota-switch", "codex"],
+  ]) {
+    const dialog = await openNamed(settings);
+    assert.ok(dialog.find("zs-footer-chips"));
+    const words = [dialog.textIn(chip), dialog.textIn("zs-place-chip")];
+    assert.match(words[0], chip === "zs-quota-stay" ? /anyway$/ : /^Switch to Codex$/);
+    assert.match(words[1], /^Open in kestre[^…]*…[^…]*\?$/);
+    const width = words.reduce((sum, text) => sum + submitCore.textWidth(text), 12);
+    assert.ok(width <= 490, `two chips of ${width} do not fit beside the buttons`);
+    await dialog.click(chip);
+    assert.equal(dialog.view.routePlan.harness, agent);
+    await dialog.click("zs-place-chip");
+    assert.equal(dialog.view.target.folder, long);
+    assert.equal(dialog.find("zs-footer-chips"), null, "one thing left to say");
+  }
+});
+
+test("with the rewrite's agent at its limit no rewrite is promised, started or judged", async () => {
+  const messy =
+    "so i was thinking maybe the checkout thing, kestrel style, is slow and like we should fix that somehow??";
+  const shell = shellHost();
+  const openMessy = async (slots) => {
+    const dialog = await openSwitching({
+      mode: "translate",
+      settings: learningOn({ learnNoticeShown: true, ...(slots ? { slots } : {}) }),
+      files: { [LEARNED_FILE]: filesWith({ store: storeWith([KESTREL]) })[LEARNED_FILE] },
+      host: { exec: shell.exec },
+    });
+    await dialog.advance(100);
+    await dialog.type(messy);
+    return dialog;
+  };
+  const runners = (dialog) => dialog.host.overlays.filter((spec) => spec.props.role === "runner");
+
+  const dialog = await openMessy();
+  readingsArrive(dialog, { claude: ["available"], codex: ["available"] });
+  assert.equal(dialog.view.rewriteCanJudge("translate"), true);
+  assert.match(dialog.textIn("zs-status"), /^\s*Est\. ·/);
+  assert.ok(dialog.find("zs-place-rewrite-hint"));
+
+  readingsArrive(dialog, CLAUDE_LOW);
+  assert.equal(dialog.view.rewriteCanJudge("translate"), false);
+  assert.match(dialog.textIn("zs-status"), /as typed/);
+  assert.match(dialog.find("zs-status").tip, /Claude Code is at your quota reserve, so there is no rewrite/);
+  assert.equal(dialog.find("zs-place-rewrite-hint"), null);
+  assert.ok(dialog.find("zs-place-chip"), "nobody checks the folder, so the person is asked");
+  await dialog.pressEnter();
+  await dialog.advance(1000);
+  assert.deepEqual(runners(dialog), [], "no window waits for a rewrite that will not come");
+  assert.match(JSON.stringify(launchesIn(dialog)[0].args), /"codex"/);
+  const said = dialog.host.toasts.at(-1).body;
+  assert.match(said, /Not rewritten \(sent as typed\): Claude Code is at your quota reserve/);
+  assert.equal(said.split("sent as typed").length, 2, "said once");
+
+  const pinned = await openMessy({ translator: "claude:sonnet" });
+  readingsArrive(pinned, CLAUDE_LOW);
+  assert.equal(pinned.view.rewriteCanJudge("translate"), true, "named in Settings, it is asked at its limit too");
+  await pinned.pressEnter();
+  assert.equal(runners(pinned).length, 1);
+  assert.equal(runners(pinned)[0].props.job.quotaVerdict.translatorLimited, undefined);
+});
+
+test("the sidebar worker holds to the line not yet shown and to Use it anyway", async () => {
+  const on = { quotaAutoSwitch: true, quotaRules: 2, quotaNoticeShown: true, learnNoticeShown: true };
+  const codexLine = JSON.stringify({
+    type: "event_msg",
+    timestamp: new Date(Date.now() - 30000).toISOString(),
+    payload: {
+      type: "token_count",
+      rate_limits: {
+        primary: { used_percent: 15, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 3600 },
+      },
+    },
+  });
+  const exec = async (bin, args) =>
+    bin === "sh" && String(args.at(-1)).includes("token_count")
+      ? { code: 0, stdout: `${codexLine}\n`, stderr: "" }
+      : { code: 1, stdout: "", stderr: "" };
+  for (const [settings, more, agent] of [
+    [on, {}, "codex"],
+    [FROM_1_4, {}, "claude"],
+    [on, { quotaStayHarness: "claude" }, "claude"],
+  ]) {
+    const worker = await openSwitching({ settings, host: { exec } });
+    const agents = ["claude", "codex"].map((id) => ({ id, installed: true, assumed: false }));
+    await quota.probeAgentQuotas([agents[1]], READY, { enabled: true, force: true });
+    quota.recordRateLimitCooldown("claude", {
+      startedMs: Date.now(),
+      untilMs: Date.now() + 600000,
+      reason: "Rate limit hit",
+    });
+    worker.host.sharedState.set(sharedKey("discovery.v2"), {
+      __local__: { authMap: READY, discoveredModels: [], checkedAt: Date.now(), modelsAt: Date.now() },
+    });
+    worker.view.runWorkerJob(
+      {
+        id: `worker-${agent}-${Object.keys(more).length}`,
+        at: Date.now(),
+        rawPrompt: WORDS,
+        launchMode: "raw",
+        spaceId: "space-1",
+        spaceName: "sandbox",
+        folder: "/srv/sandbox/project",
+        overrideHarness: "auto",
+        overrideModel: "auto",
+        overrideEffort: "auto",
+        ...more,
+      },
+      worker.cx,
+    );
+    await worker.advance(200);
+    assert.equal(launchesIn(worker).length, 1);
+    assert.match(JSON.stringify(launchesIn(worker)[0].args), new RegExp(`"${agent}"`), JSON.stringify(more));
+  }
 });

@@ -150,14 +150,14 @@
     {
       "id": "HI07",
       "file": "history.js",
-      "find": "        if (before !== null) return { ok: true, record };\n",
-      "replace": "        return { ok: true, record };\n",
-      "what": "a new history file is not closed to other accounts and not read back"
+      "find": "if (after?.split(/\\r?\\n/).includes(line)) return { ok: true, record };",
+      "replace": "return { ok: true, record };",
+      "what": "a line that another program wrote over is called saved"
     },
     {
       "id": "HI08",
       "file": "history.js",
-      "find": "        await restrictToOwner();\n",
+      "find": "        if (before === null) await restrictToOwner();\n",
       "replace": "",
       "what": "a new history file is not closed to other accounts"
     },
@@ -188,6 +188,13 @@
       "find": "\"overrides\",\n];",
       "replace": "\"overrides\",\n  \"title\",\n];",
       "what": "a tenth field is expected in a history line (every write fails)"
+    },
+    {
+      "id": "HI20",
+      "file": "history.js",
+      "find": "if (written && lines.includes(line)) return { ok: true, record };",
+      "replace": "",
+      "what": "a line is added twice when the look at it failed once"
     }
   ]
 }

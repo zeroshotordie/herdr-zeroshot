@@ -17,7 +17,7 @@ npm run verify    # every check below that needs no network; the last one, the s
 | `npm run test:parity` | The suite again, with Node made to behave like Herdr's engine. |
 | `npm run lint` | Formatting and lint rules (Biome). |
 | `npm run typecheck` | Types, from the JSDoc comments (TypeScript, no build). |
-| `npm run coverage` | The suite with a floor on how much of the mod it runs: 56% of lines, 85% of branches, 92% of functions. The figure moves by about half a point from run to run with nothing changed: each test file runs in its own process, and Node joins their results in an order that differs from run to run. Measured on 2026-12-27 over 18 runs, 17 on macOS and one on Linux: 57.72 to 57.91 of lines, 86.62 to 87.22 of branches, 93.00 of functions every time. The floors sit a point and a half under the lowest of those, so that a run with nothing changed does not fail. Node 24 or newer, and so `npm run verify` needs it too. |
+| `npm run coverage` | The suite with a floor on how much of the mod it runs: 64% of lines, 87% of branches, 88% of functions. The figure moves a little from run to run with nothing changed: each test file runs in its own process, and Node joins their results in an order that differs from run to run. Measured on 2026-12-31 over 3 runs on macOS: 66.06 to 66.07 of lines, 88.86 to 89.07 of branches, 89.87 of functions every time. The floors sit about two points under the lowest of those, so that a run with nothing changed does not fail. Node 24 or newer, and so `npm run verify` needs it too. |
 | `npm run mutate` | Plants each bug listed in `tests/mutations`, one at a time, and counts how many the suite catches. The slowest check by far. `-- --area <name>` replays one file of the list. |
 | `npm run lint:workflows` | The workflow files (actionlint, downloaded and checked against a pinned checksum). |
 | `npm run check` | Loads the mod in Herdr. Needs Herdr installed. |
@@ -62,7 +62,7 @@ Dependabot's update proposals are landed the same way.
 
 ## Releases
 
-1. Set the version in `package.json` and `package-lock.json`, give `CHANGELOG.md` a dated section for it, and put the same tag in the README's install line and in the clone line of `docs/reference.md`. `npm test` fails while any of them disagree.
+1. Set the version in `package.json`, `package-lock.json` and `mods/zeroshot/version.js`, give `CHANGELOG.md` a dated section for it, and put the same tag in the README's install line and in the clone line of `docs/reference.md`. `npm test` fails while any of them disagree.
 2. Run `npm run verify`. It includes the seeded-bug replay, which the release workflow does not run.
 3. Tag the commit `vX.Y.Z` on `main` and push the tag.
 4. The release workflow runs the checks a push gets on the tagged commit, packs the mod folder, `keys.json`, `RECIPE.md` and `LICENSE` into one archive, signs a record of the build, and publishes the release with that version's notes. In the notes, a link to a page of the repository is written out in full at the tag, because the release page is read away from the repository's folders.

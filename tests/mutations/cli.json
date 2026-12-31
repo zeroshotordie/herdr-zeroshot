@@ -1,0 +1,585 @@
+{
+  "mutations": [
+    {
+      "id": "CLI01",
+      "file": "cli-core.js",
+      "find": "return nodePlatform === \"win32\" ? \"windows\" : \"linux\";",
+      "replace": "return \"linux\";",
+      "what": "Windows is taken for Linux, where learning and usage checks run"
+    },
+    {
+      "id": "CLI02",
+      "file": "cli-core.js",
+      "find": "OK: 0, RUNTIME: 1, REFUSED: 2",
+      "replace": "OK: 0, RUNTIME: 2, REFUSED: 1",
+      "what": "the exit codes of a failure and a refusal are swapped"
+    },
+    {
+      "id": "CLI03",
+      "file": "cli-core.js",
+      "find": "export const CLI_SCHEMA_VERSION = 1;",
+      "replace": "export const CLI_SCHEMA_VERSION = 2;",
+      "what": "the JSON calls itself another version of the contract"
+    },
+    {
+      "id": "CLI04",
+      "file": "cli-core.js",
+      "find": "const refused = (error) => ({ ok: false, exitCode: CLI_EXIT.REFUSED, error, opts: null });",
+      "replace": "const refused = (error) => ({ ok: false, exitCode: CLI_EXIT.RUNTIME, error, opts: null });",
+      "what": "a wrong command line ends with the code of a failed launch"
+    },
+    {
+      "id": "CLI05",
+      "file": "cli-core.js",
+      "find": "      words.push(...given.slice(i + 1));\n      break;",
+      "replace": "      continue;",
+      "what": "a flag in the prompt after -- is obeyed"
+    },
+    {
+      "id": "CLI06",
+      "file": "cli-core.js",
+      "find": "      return refused(`Unknown option ${quoted(word)}. Put -- before a prompt that starts with a dash.`);",
+      "replace": "      words.push(arg);\n      continue;",
+      "what": "a mistyped flag becomes part of the prompt and the launch goes ahead"
+    },
+    {
+      "id": "CLI07",
+      "file": "cli-core.js",
+      "find": "if (equals !== -1) return refused(`${name} takes no value.`);",
+      "replace": "",
+      "what": "--json=no switches JSON on"
+    },
+    {
+      "id": "CLI08",
+      "file": "cli-core.js",
+      "find": "if (name !== \"--attach\" && seen.has(name)) return",
+      "replace": "if (false) return",
+      "what": "of a flag given twice the last one silently wins"
+    },
+    {
+      "id": "CLI09",
+      "file": "cli-core.js",
+      "find": "if (i >= given.length || given[i].startsWith(\"-\")) return",
+      "replace": "if (i >= given.length) return",
+      "what": "a flag whose value was forgotten swallows the next flag"
+    },
+    {
+      "id": "CLI10",
+      "file": "cli-core.js",
+      "find": "if (/[\\0\\r\\n]/.test(value) || value.length > VALUE_MAX_CHARS) return",
+      "replace": "if (value.length > VALUE_MAX_CHARS) return",
+      "what": "a flag's value may hold a line break"
+    },
+    {
+      "id": "CLI11",
+      "file": "cli-core.js",
+      "find": " && Number(value) <= TIMEOUT_MAX_SEC",
+      "replace": "",
+      "what": "--timeout takes any number of seconds"
+    },
+    {
+      "id": "CLI12",
+      "file": "cli-core.js",
+      "find": "  [\"--auto-place\", \"--no-auto-place\"],\n];",
+      "replace": "];",
+      "what": "--auto-place and --no-auto-place are taken together"
+    },
+    {
+      "id": "CLI13",
+      "file": "cli-core.js",
+      "find": "if (opts.attach.length > ATTACH_MAX) return",
+      "replace": "if (false) return",
+      "what": "more files can be attached than the window takes"
+    },
+    {
+      "id": "CLI14",
+      "file": "cli-core.js",
+      "find": "if (opts.readStdin && words.length > 0) return",
+      "replace": "if (false) return",
+      "what": "a prompt beside - is dropped without a word"
+    },
+    {
+      "id": "CLI15",
+      "file": "cli-core.js",
+      "find": "  focus: false,\n  noYolo: false,",
+      "replace": "  focus: true,\n  noYolo: false,",
+      "what": "a launch from a script takes the window over"
+    },
+    {
+      "id": "CLI16",
+      "file": "cli-core.js",
+      "find": "payload.focus = job.focusOnLaunch === true;",
+      "replace": "payload.focus = job.focusOnLaunch !== false;",
+      "what": "a launch that says nothing about focus takes the window over"
+    },
+    {
+      "id": "CLI17",
+      "file": "cli-core.js",
+      "find": "const around = root !== \"\" && root !== pathKey(home) &&",
+      "replace": "const around = root !== \"\" &&",
+      "what": "a space at the home folder takes every launch below it"
+    },
+    {
+      "id": "CLI18",
+      "file": "cli-core.js",
+      "find": "key.startsWith(`${root}/`)",
+      "replace": "key.startsWith(root)",
+      "what": "a folder whose name only begins like a space's folder goes to that space"
+    },
+    {
+      "id": "CLI19",
+      "file": "cli-core.js",
+      "find": "if (found.length > 1) return",
+      "replace": "if (false) return",
+      "what": "of two open spaces with one name a guess is made"
+    },
+    {
+      "id": "CLI20",
+      "file": "cli-core.js",
+      "find": "if (machine && machine !== named.machine)",
+      "replace": "if (false)",
+      "what": "--space and --machine that disagree are taken"
+    },
+    {
+      "id": "CLI21",
+      "file": "cli-core.js",
+      "find": "if (remote && folder && !isAbsolute(folder) && !/^~(?:\\/|$)/.test(folder)) {",
+      "replace": "if (false) {",
+      "what": "a folder given from here is used on another machine"
+    },
+    {
+      "id": "CLI22",
+      "file": "cli-core.js",
+      "find": "targetOrigin: wanted || newSpace || machine || folder ? \"hand\" : \"start\",",
+      "replace": "targetOrigin: \"start\",",
+      "what": "a place named in the text overrides --folder"
+    },
+    {
+      "id": "CLI23",
+      "file": "cli-core.js",
+      "find": "if (size > (windows ? CLI_HERDR_DO_MAX_BYTES_WINDOWS : CLI_HERDR_DO_MAX_BYTES_POSIX)) {",
+      "replace": "if (false) {",
+      "what": "a prompt too long for Herdr is refused only after everything else was done"
+    },
+    {
+      "id": "CLI24",
+      "file": "cli-core.js",
+      "find": "windows ? CLI_HERDR_DO_MAX_BYTES_WINDOWS : CLI_HERDR_DO_MAX_BYTES_POSIX",
+      "replace": "CLI_HERDR_DO_MAX_BYTES_POSIX",
+      "what": "the shorter command line of Windows is not minded"
+    },
+    {
+      "id": "CLI25",
+      "file": "cli-core.js",
+      "find": "if (exitCode !== 0 || answer?.error) {",
+      "replace": "if (answer?.error) {",
+      "what": "a launch that Herdr ended with an error counts as done"
+    },
+    {
+      "id": "CLI26",
+      "file": "cli-core.js",
+      "find": "    ok: true,\n    terminal: safeId(answer?.terminal),",
+      "replace": "    ok: answer !== null,\n    terminal: safeId(answer?.terminal),",
+      "what": "a tab that did open is reported as failed, so a script opens it twice"
+    },
+    {
+      "id": "CLI27",
+      "file": "cli-core.js",
+      "find": "typeof value === \"string\" && TERMINAL_ID.test(value) ? value : null",
+      "replace": "typeof value === \"string\" && value ? value : null",
+      "what": "an odd terminal id ends up in a line people paste in a shell"
+    },
+    {
+      "id": "CLI28",
+      "file": "cli-core.js",
+      "find": "one?.terminal === terminalId",
+      "replace": "Boolean(one?.terminal)",
+      "what": "the answer names a tab the launch did not open"
+    },
+    {
+      "id": "CLI29",
+      "file": "cli-core.js",
+      "find": "...(dryRun ? { finalPrompt: String(result.finalPrompt ?? \"\") } : {}),",
+      "replace": "finalPrompt: String(result.finalPrompt ?? \"\"),",
+      "what": "a real launch prints the prompt into the logs of whatever started it"
+    },
+    {
+      "id": "CLI30",
+      "file": "cli-core.js",
+      "find": "const dryRun = result.dryRun === true;",
+      "replace": "const dryRun = Boolean(result.dryRun);",
+      "what": "a launch that is not clearly a dry run prints its prompt"
+    },
+    {
+      "id": "CLI31",
+      "file": "cli-core.js",
+      "find": "terminal ? `herdr-app do pane.focus --terminal ${terminal}` : null",
+      "replace": "terminal ? `http://localhost/${terminal}` : null",
+      "what": "the answer holds a web link that works on one person's computer only"
+    },
+    {
+      "id": "CLI32",
+      "file": "cli-core.js",
+      "find": "    [\"Place\", report.place && placeLine(report.place)],\n",
+      "replace": "",
+      "what": "the output does not say that the launch went to another place"
+    },
+    {
+      "id": "CLI33",
+      "file": "cli-core.js",
+      "find": "    place: placeOrNull(result.place),\n",
+      "replace": "",
+      "what": "a field goes missing from the JSON"
+    },
+    {
+      "id": "CLI34",
+      "file": "cli-run.js",
+      "find": "autoSwitch: quotaAutoSwitchEffective(config),",
+      "replace": "autoSwitch: config.quotaAutoSwitch === true,",
+      "what": "a script switches agents before the window said that it does"
+    },
+    {
+      "id": "CLI35",
+      "file": "cli-run.js",
+      "find": "const may = opts.autoPlace === true;",
+      "replace": "const may = true;",
+      "what": "a place only mentioned moves the launch without --auto-place"
+    },
+    {
+      "id": "CLI36",
+      "file": "cli-run.js",
+      "find": "if (result.judgedPlace && opts.autoPlace === true) {",
+      "replace": "if (result.judgedPlace) {",
+      "what": "the rewrite moves a launch without --auto-place"
+    },
+    {
+      "id": "CLI37",
+      "file": "cli-run.js",
+      "find": " || opts.autoPlace === false) return none;",
+      "replace": ") return none;",
+      "what": "--no-auto-place does not hold for a place the text starts with"
+    },
+    {
+      "id": "CLI38",
+      "file": "cli-run.js",
+      "find": "if (target.targetOrigin === \"hand\" || target.machine",
+      "replace": "if (target.machine",
+      "what": "a place the text starts with overrides a flag that says where"
+    },
+    {
+      "id": "CLI39",
+      "file": "cli-run.js",
+      "find": "const meant = verdict?.veto !== true;",
+      "replace": "const meant = true;",
+      "what": "Jev cannot take back a place the text only happens to start with"
+    },
+    {
+      "id": "CLI40",
+      "file": "cli-run.js",
+      "find": "  if (moved) await mustStillBeThere(moved, sleep);\n",
+      "replace": "",
+      "what": "a place the rewrite chose is not looked at again before the launch"
+    },
+    {
+      "id": "CLI41",
+      "file": "cli-run.js",
+      "find": "  if (run.damaged) {\n    throw refused(",
+      "replace": "  if (false) {\n    throw refused(",
+      "what": "with settings that cannot be read a note goes to a file nobody chose"
+    },
+    {
+      "id": "CLI42",
+      "file": "cli-run.js",
+      "find": "if (config.saveCommandInvalid) {",
+      "replace": "if (false) {",
+      "what": "with a save command that cannot be used the text goes to the notes file"
+    },
+    {
+      "id": "CLI43",
+      "file": "cli-run.js",
+      "find": "  if (opts.dryRun) return { ...report, saved: false };\n",
+      "replace": "",
+      "what": "a dry run of --save saves"
+    },
+    {
+      "id": "CLI44",
+      "file": "cli-run.js",
+      "find": "  if (opts.dryRun) return { ...report, finalPrompt: result.finalPrompt };\n",
+      "replace": "",
+      "what": "a dry run launches"
+    },
+    {
+      "id": "CLI45",
+      "file": "cli-run.js",
+      "find": "const rewrites = launchMode !== \"raw\" && (!opts.dryRun || opts.rewrite);",
+      "replace": "const rewrites = launchMode !== \"raw\";",
+      "what": "a dry run pays for a rewrite nobody asked for"
+    },
+    {
+      "id": "CLI46",
+      "file": "cli-run.js",
+      "find": "const ended = await runHerdrDo(name, payload, { timeout });",
+      "replace": "let ended = await runHerdrDo(name, payload, { timeout });\n  if (ended.timedOut) ended = await runHerdrDo(name, payload, { timeout });",
+      "what": "a launch that got no answer in time is sent again"
+    },
+    {
+      "id": "CLI47",
+      "file": "cli-run.js",
+      "find": "  if (ended.timedOut) throw failed(\"Timed out waiting for Herdr (the session may have started).\");\n",
+      "replace": "",
+      "what": "nothing says that a launch without an answer may have started"
+    },
+    {
+      "id": "CLI48",
+      "file": "cli-run.js",
+      "find": "yolo: config.yolo === true && !opts.noYolo,",
+      "replace": "yolo: config.yolo === true,",
+      "what": "--no-yolo does nothing"
+    },
+    {
+      "id": "CLI49",
+      "file": "cli-run.js",
+      "find": "config.quotaEnabled && !opts.noQuota &&",
+      "replace": "config.quotaEnabled &&",
+      "what": "--no-quota looks up the usage all the same"
+    },
+    {
+      "id": "CLI50",
+      "file": "cli-run.js",
+      "find": "!opts.noQuota && overrides.overrideHarness === \"auto\";",
+      "replace": "!opts.noQuota;",
+      "what": "usage is looked up although the agent is named"
+    },
+    {
+      "id": "CLI51",
+      "file": "cli-run.js",
+      "find": "? checkTranslatorQuotaLimit({ translatorSpec, slots, quotaStates: quota.states })",
+      "replace": "? null",
+      "what": "a rewrite from a script eats into the reserve"
+    },
+    {
+      "id": "CLI52",
+      "file": "cli-run.js",
+      "find": "if (run.committed) return new Promise(() => {});\n",
+      "replace": "",
+      "what": "a launch that went ahead is reported as never started"
+    },
+    {
+      "id": "CLI53",
+      "file": "cli-run.js",
+      "find": "if (machine && !/^(?:\\/|[a-z]:[\\\\/])/i.test(typed)) {",
+      "replace": "if (false) {",
+      "what": "a file is attached for another machine by a path that only means something here"
+    },
+    {
+      "id": "CLI54",
+      "file": "cli-run.js",
+      "find": "if (!machine && (await pathKind(path)) !== \"file\") throw",
+      "replace": "if (false) throw",
+      "what": "a file that is not there is attached"
+    },
+    {
+      "id": "CLI55",
+      "file": "cli-run.js",
+      "find": "  if ((await pathKind(folder)) !== \"folder\") throw",
+      "replace": "  if (false) throw",
+      "what": "an agent is sent to a folder that is not there"
+    },
+    {
+      "id": "CLI56",
+      "file": "cli-run.js",
+      "find": ".allConfirmedSignedOut) {",
+      "replace": ".allConfirmedSignedOut && false) {",
+      "what": "a launch goes ahead with every agent signed out"
+    },
+    {
+      "id": "CLI57",
+      "file": "cli-run.js",
+      "find": "const json = opts?.json ?? head.includes(\"--json\");",
+      "replace": "const json = opts?.json ?? argv.includes(\"--json\");",
+      "what": "--json in the prompt changes how an error is printed"
+    },
+    {
+      "id": "CLI58",
+      "file": "cli-run.js",
+      "find": ": { exitCode, stdout: \"\", stderr: text, result };",
+      "replace": ": { exitCode, stdout: text, stderr: \"\", result };",
+      "what": "an error is piped on as if it were the answer"
+    },
+    {
+      "id": "CLI59",
+      "file": "cli-run.js",
+      "find": "opts.readStdin || !opts.prompt ? String(",
+      "replace": "opts.readStdin ? String(",
+      "what": "text piped in without a - is left unread"
+    },
+    {
+      "id": "CLI60",
+      "file": "cli-run.js",
+      "find": "if (there?.spaceId) return",
+      "replace": "if (false) return",
+      "what": "a folder reached through a link gets a second space"
+    },
+    {
+      "id": "CLI61",
+      "file": "cli-run.js",
+      "find": "const { finalPrompt: _none, ...report } = JSON.parse(text);",
+      "replace": "const report = JSON.parse(text);",
+      "what": "a dry run of --save prints an empty prompt field"
+    },
+    {
+      "id": "CLI62",
+      "file": "cli-run.js",
+      "find": "if (!opts.dryRun) throw failed(`Herdr did not answer",
+      "replace": "if (false) throw failed(`Herdr did not answer",
+      "what": "a launch goes ahead blind when Herdr does not answer"
+    },
+    {
+      "id": "CLI63",
+      "file": "cli-host.mjs",
+      "find": "if (readNow(file) !== expected) throw new Error(`${path.basename(file)} changed",
+      "replace": "if (false) throw new Error(`${path.basename(file)} changed",
+      "what": "a script writes over what a window saved in the same moment"
+    },
+    {
+      "id": "CLI64",
+      "file": "cli-host.mjs",
+      "find": "process.kill(-child.pid, \"SIGKILL\");",
+      "replace": "process.kill(child.pid, \"SIGKILL\");",
+      "what": "what a program started lives on after its time is over"
+    },
+    {
+      "id": "CLI65",
+      "file": "cli-host.mjs",
+      "find": "[\"exec\", ...where, \"--\", bin, ...args]",
+      "replace": "[\"exec\", ...where, bin, ...args]",
+      "what": "the flags of a program on a paired machine are read by hc"
+    },
+    {
+      "id": "CLI66",
+      "file": "cli-host.mjs",
+      "find": "const lock = await takeLock(target);",
+      "replace": "const lock = { isOurs: () => true, release: () => {} };",
+      "what": "two scripts that write in the same moment lose one of the two texts"
+    },
+    {
+      "id": "CLI67",
+      "file": "cli-host.mjs",
+      "find": "const target = realTarget(file);",
+      "replace": "const target = file;",
+      "what": "a settings file that is a link is replaced by a file"
+    },
+    {
+      "id": "CLI68",
+      "file": "cli-host.mjs",
+      "find": "Math.abs(Date.now() - made) > LOCK_STALE_MS",
+      "replace": "false",
+      "what": "a script that was ended in the middle of a write stops all later ones"
+    },
+    {
+      "id": "CLI69",
+      "file": "cli-host.mjs",
+      "find": "Math.abs(Date.now() - made) > LOCK_STALE_MS",
+      "replace": "true",
+      "what": "a script takes the lock away from another one at work"
+    },
+    {
+      "id": "CLI70",
+      "file": "cli-host.mjs",
+      "find": "      if (!lock.isOurs()) throw new Error(`${path.basename(file)} is in use by another program`);\n",
+      "replace": "",
+      "what": "a script that lost its lock writes all the same"
+    },
+    {
+      "id": "CLI71",
+      "file": "cli-host.mjs",
+      "find": "release: () => isOurs() && fs.rmSync",
+      "replace": "release: () => fs.rmSync",
+      "what": "a script removes the lock of another one"
+    },
+    {
+      "id": "CLI72",
+      "file": "cli-run.js",
+      "find": "tabTitle: opts.dryRun ? title : null,",
+      "replace": "tabTitle: title,",
+      "what": "a real launch prints the first words of the prompt as the tab's title"
+    },
+    {
+      "id": "CLI73",
+      "file": "cli-run.js",
+      "find": "spaceName: spaceNamedByPrompt ? null : session.spaceName || report.spaceName,",
+      "replace": "spaceName: session.spaceName || report.spaceName,",
+      "what": "a real launch prints the first words of the prompt as the name of the new space"
+    },
+    {
+      "id": "CLI74",
+      "file": "cli-run.js",
+      "find": "const spaceNamedByPrompt = target.createNewSpace && !target.newSpaceName;",
+      "replace": "const spaceNamedByPrompt = target.createNewSpace;",
+      "what": "the name given with --new-space is left out of the answer"
+    },
+    {
+      "id": "CLI75",
+      "file": "cli-run.js",
+      "find": "spaceNamedByPrompt ? (opts.dryRun ? title : null) : target.spaceName",
+      "replace": "spaceNamedByPrompt ? null : target.spaceName",
+      "what": "a dry run does not say what the new space would be called"
+    },
+    {
+      "id": "CLI76",
+      "file": "cli-core.js",
+      "find": "const [word] = typed.split(/\\s/, 1);",
+      "replace": "const word = typed;",
+      "what": "a prompt that starts with a dash is repeated in the error"
+    },
+    {
+      "id": "CLI77",
+      "file": "cli-run.js",
+      "find": "const save = opts?.save ?? head.includes(\"--save\");",
+      "replace": "const save = opts?.save === true;",
+      "what": "a save with a mistyped flag is reported as a launch"
+    },
+    {
+      "id": "CLI78",
+      "file": "cli-run.js",
+      "find": "const dryRun = opts?.dryRun ?? head.includes(\"--dry-run\");",
+      "replace": "const dryRun = opts?.dryRun === true;",
+      "what": "a dry run with a mistyped flag is reported as a real one"
+    },
+    {
+      "id": "CLI79",
+      "file": "cli-run.js",
+      "find": "if (result.action !== \"save\") return text;",
+      "replace": "if (!result.saveMode) return text;",
+      "what": "a refused save leaves out the fields that say nothing was saved"
+    },
+    {
+      "id": "CLI80",
+      "file": "cli-run.js",
+      "find": "throw Object.assign(err, run.saving);",
+      "replace": "throw err;",
+      "what": "a save that failed does not say where the text was to go"
+    },
+    {
+      "id": "CLI81",
+      "file": "cli.mjs",
+      "find": "opts?.readStdin ? opts.timeoutSec * 1000 : CLI_STDIN_TIMEOUT_MS",
+      "replace": "CLI_STDIN_TIMEOUT_MS",
+      "what": "with - a program that writes for longer than 5 seconds is cut off"
+    },
+    {
+      "id": "CLI82",
+      "file": "cli-core.js",
+      "find": "absoluteFolder(expandHome(folder, home), cwd)",
+      "replace": "absoluteFolder(folder, cwd)",
+      "what": "--folder=~/x means a folder called ~ in the current one"
+    },
+    {
+      "id": "CLI83",
+      "file": "cli-run.js",
+      "find": "absolutePath(cwd, expandHome(opts.folder, home()))",
+      "replace": "absolutePath(cwd, opts.folder)",
+      "what": "--folder=~/x is refused before the home folder is put in"
+    }
+  ]
+}

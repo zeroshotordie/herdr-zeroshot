@@ -12,6 +12,7 @@ import { DEFAULT_SLOTS, parseSlotPin } from "./discovery-core.js";
 import { normalizeOverrides } from "./history-core.js";
 import { CONSENT_WORDING_VERSION, checkConsent, consentStamp } from "./learn-core.js";
 import { normalizeReservePct, QUOTA_LIMITS } from "./quota-core.js";
+import { validateSaveArgv } from "./save-core.js";
 import { isFresh } from "./time-core.js";
 
 /**
@@ -31,9 +32,18 @@ import { isFresh } from "./time-core.js";
  * @property {string} ollamaModel `"auto"` or a safe Clef tag such as `"clef-flash:9b-mxfp8"`
  * @property {import("./decision-core.js").DecisionProviderId[]} decisionOrder ordered System One provider priority
  * @property {boolean} quotaEnabled read live local CLI usage when agents are signed in (macOS/Linux)
- * @property {boolean} quotaAutoSwitch opt-in: let Auto switch to another signed-in agent when primary is at reserve/limit
+ * @property {boolean} quotaAutoSwitch let Auto switch to another signed-in agent when the chosen one
+ *   is at its reserve or limit; acts only as quotaAutoSwitchEffective() says
  * @property {boolean} quotaPaceEffort step Auto effort down one level when an agent is near its limit (85%+)
  * @property {number} quotaReservePct interactive headroom reserve percentage (0..50)
+ * @property {number} quotaRules which release's rules the auto-switch was last settled under: 0
+ *   before 1.5.0, QUOTA_RULES_VERSION from there on
+ * @property {boolean} quotaNoticeShown false only while the line that says the auto-switch was
+ *   turned on is still to be shown: until then nothing is switched
+ * @property {string[]} saveCommand the program a saved draft is handed to, then its arguments;
+ *   empty for the built-in notes file
+ * @property {boolean} saveCommandInvalid the file holds a save command that cannot be used: nothing
+ *   is saved anywhere until the person settles it
  * @property {boolean} authBypass launch although no agent reports a sign-in
  * @property {import("./discovery-core.js").SlotPins} slots
  * @property {import("./catalog.js").ModelEntry[]} extraModels at most 32, as written by the
@@ -93,6 +103,11 @@ export const DEFAULT_CONFIG = Object.freeze({
   quotaAutoSwitch: false,
   quotaPaceEffort: true,
   quotaReservePct: QUOTA_LIMITS.defaultReservePct,
+  // Off here, and on for someone who never said no: only resolveConfigOnLoad() does that.
+  quotaRules: 0,
+  quotaNoticeShown: false,
+  saveCommand: Object.freeze(/** @type {string[]} */ ([])),
+  saveCommandInvalid: false,
   authBypass: false, // Escape hatch ("Test & Continue") for custom API-key/proxy setups
   slots: Object.freeze({ ...DEFAULT_SLOTS }),
   extraModels: Object.freeze([]),
@@ -121,6 +136,8 @@ export const LEARN_KEYS = Object.freeze([
 ]);
 /** The rules of 1.3.0: learning is on from the start, and a switch counts as it is written. */
 export const LEARN_RULES_VERSION = 2;
+/** The rules of 1.5.0: the auto-switch is on from the start, and off once the person says so. */
+export const QUOTA_RULES_VERSION = 2;
 /** The answer "ZeroShot's suggestions" to the start question. */
 export const LEARN_START_BUILTIN = "builtin";
 
@@ -179,6 +196,14 @@ function normalizeStamp(raw) {
 }
 
 /**
+ * @param {unknown} raw
+ * @returns {raw is number}
+ */
+function isRulesVersion(raw) {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0;
+}
+
+/**
  * @param {unknown} raw free-form: a settings file as parsed, of any type
  * @returns {Config}
  */
@@ -199,6 +224,8 @@ export function normalizeConfig(raw) {
   const cloudflareConsent = has("cloudflareConsent") && obj.cloudflareConsent === true;
   const ollamaOrigin = has("ollamaOrigin") ? normalizeOllamaOrigin(obj.ollamaOrigin) : null;
   const extraModels = has("extraModels") && Array.isArray(obj.extraModels) ? obj.extraModels.slice(0, 32) : [];
+  const save = validateSaveArgv(has("saveCommand") ? obj.saveCommand : null);
+  const saveCommand = save.argv ?? [];
   return {
     defaultLaunchMode: mode,
     translatorEffort: tEff,
@@ -227,6 +254,13 @@ export function normalizeConfig(raw) {
         ? obj.quotaPaceEffort
         : DEFAULT_CONFIG.quotaPaceEffort,
     quotaReservePct: has("quotaReservePct") ? normalizeReservePct(obj.quotaReservePct) : DEFAULT_CONFIG.quotaReservePct,
+    quotaRules: has("quotaRules") && isRulesVersion(obj.quotaRules) ? obj.quotaRules : 0,
+    quotaNoticeShown: has("quotaNoticeShown") && obj.quotaNoticeShown === true,
+    saveCommand,
+    // Any other setting that is saved writes the emptied command back. The mark goes with it, so
+    // that the text does not end up in a file the person did not choose. saveCommandPatch() ends it.
+    saveCommandInvalid:
+      !save.ok || (saveCommand.length === 0 && has("saveCommandInvalid") && obj.saveCommandInvalid === true),
     authBypass: has("authBypass") && typeof obj.authBypass === "boolean" ? obj.authBypass : DEFAULT_CONFIG.authBypass,
     slots: normalizeSlots(has("slots") ? obj.slots : null, extraModels),
     extraModels,
@@ -287,10 +321,62 @@ function neverAnswered(raw) {
 }
 
 /**
+ * The auto-switch a start goes by, from what the file held. 1.4.0 wrote its "off" on every save, so
+ * an off of that time cannot be told from a no. It is turned on, and waits for the line that says
+ * so, with its "Turn off", to be shown (D104). An entry of the wrong type turns it off.
+ * @param {Record<string, unknown> | null} saved null when there is no file
+ * @param {Config} config the same settings, cleaned up
+ * @returns {Pick<Config, "quotaAutoSwitch" | "quotaRules" | "quotaNoticeShown">}
+ */
+function quotaSwitchOnLoad(saved, config) {
+  /** @param {string} key */
+  const has = (key) => saved !== null && Object.hasOwn(saved, key);
+  /**
+   * @param {boolean} quotaAutoSwitch
+   * @param {boolean} quotaNoticeShown
+   */
+  const settled = (quotaAutoSwitch, quotaNoticeShown) => ({
+    quotaAutoSwitch,
+    quotaRules: Math.max(config.quotaRules, QUOTA_RULES_VERSION),
+    quotaNoticeShown,
+  });
+  const malformed =
+    (has("quotaAutoSwitch") && typeof saved.quotaAutoSwitch !== "boolean") ||
+    (has("quotaRules") && !isRulesVersion(saved.quotaRules)) ||
+    (has("quotaNoticeShown") && typeof saved.quotaNoticeShown !== "boolean");
+  if (malformed) return settled(false, true);
+  if (!has("quotaAutoSwitch") && !has("quotaRules")) return settled(true, true);
+  if (config.quotaRules < QUOTA_RULES_VERSION) return settled(true, config.quotaAutoSwitch);
+  // Another setting saved before the line was shown has written the new rules already. The line is
+  // still to come then, and a switch nobody was told about must not start acting without it.
+  const stillToShow = config.quotaAutoSwitch && saved.quotaNoticeShown === false;
+  return settled(config.quotaAutoSwitch, !stillToShow);
+}
+
+/**
+ * Whether Auto may switch agents by itself now: the switch is on, and the person was told.
+ * @param {Partial<Config> | null} config
+ * @returns {boolean}
+ */
+export function quotaAutoSwitchEffective(config) {
+  return config?.quotaAutoSwitch === true && config?.quotaNoticeShown === true;
+}
+
+/**
+ * The change that sets the save command, for a press in Settings. An empty one is the built-in
+ * notes file, chosen on purpose, so a mark left by a command that could not be used ends here.
+ * @param {string[]} argv as parseSaveCommand() gave it
+ * @returns {Pick<Config, "saveCommand" | "saveCommandInvalid">}
+ */
+export function saveCommandPatch(argv) {
+  return { saveCommand: argv, saveCommandInvalid: false };
+}
+
+/**
  * The settings a start goes by, from what the file held. This is the one place that turns learning
- * on without a press, and it does so only for someone who has never answered. Every "no", every
- * Forget and every single switch stays as it was. A file that cannot be read, or whose learning
- * entries are not of their type, turns nothing on.
+ * or the auto-switch on without a press. Learning is turned on only for someone who has never
+ * answered: every "no", every Forget and every single switch stays as it was. A file that cannot be
+ * read, or whose learning entries are not of their type, turns no learning on.
  * @param {unknown} raw the settings file as parsed; not looked at unless `fileState` is "parsed"
  * @param {"absent" | "parsed" | "damaged"} fileState "damaged" for a file that could not be read or
  *   parsed
@@ -303,12 +389,16 @@ export function resolveConfigOnLoad(raw, fileState, platform) {
   const saved = /** @type {Record<string, unknown> | null} */ (file);
   const damaged = !saved && fileState !== "absent";
   const config = normalizeConfig(saved);
-  const off = { ...config, learnPlaces: false, learnHabits: false };
+  // Windows reads no usage (D96), so there is nothing to switch agents by. loaded() settles the rest.
+  const off = { ...config, learnPlaces: false, learnHabits: false, quotaAutoSwitch: false };
   if (damaged || platform === "windows") return { config: off, learningBlockedByDamage: damaged };
 
   const learnRules = Math.max(config.learnRules, LEARN_RULES_VERSION);
   /** @param {Config} settled */
-  const loaded = (settled) => ({ config: { ...settled, learnRules }, learningBlockedByDamage: false });
+  const loaded = (settled) => ({
+    config: { ...settled, ...quotaSwitchOnLoad(saved, config), learnRules },
+    learningBlockedByDamage: false,
+  });
   if (saved && learningIsMalformed(saved)) return loaded(off);
   if (!saved || neverAnswered(saved)) {
     const learnStart = saved && Object.hasOwn(saved, "learnPlaces") ? config.learnStart : LEARN_START_BUILTIN;

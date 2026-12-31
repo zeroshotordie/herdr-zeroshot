@@ -235,7 +235,7 @@ async function runTranslatorCli(
  * The folder step, the CLI and the wait for the folder's removal all end inside `timeoutMs`, on
  * the host `sleep` when one is given.
  */
-async function invokeTranslator(
+export async function invokeTranslator(
   { systemPrompt, userPayload, translatorSpec, timeoutMs, schema = REWRITE_SCHEMA },
   { slots, extraModels, discoveredModels, machine = null, isCancelled, sleep = null },
 ) {

@@ -1,6 +1,41 @@
 # Changelog
 
-What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D103, are in [docs/decisions.md](docs/decisions.md).
+What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D111, are in [docs/decisions.md](docs/decisions.md).
+
+## [1.5.0] - 2026-12-31
+
+Auto now steps around an agent that is near its quota limit, a thought can be kept without starting anything, and a script can start a launch.
+
+**Read this if you update from 1.4.0:** the auto-switch near quota limits is now on by default on macOS and Linux. 1.4.0 wrote "off" into your settings at every save, so ZeroShot cannot tell that from a no. The first time you open the dialog, one line says it is on, with a **Turn off** link, and nothing switches before that line was on screen. Also new are **Save without launching**, which writes to a notes file on your computer, and a command line, `node <mod folder>/cli.mjs`. Neither does anything until you use it.
+
+### Added
+
+- **Save without launching.** The bookmark button, `Cmd+Shift+S` on a Mac or `Ctrl+Shift+S` elsewhere, keeps your text in `data/zeroshot/notes.md` and starts nothing. It is sent nowhere, and leaves no line in History and nothing learned. Pasted screenshots are copied beside it, and **Undo** takes the note out again for 8 seconds. What does not fit is refused, never cut, and nothing is saved anywhere while your settings file cannot be read. [How it works](docs/reference.md#save-without-launching).
+- **Your own save command.** Settings takes one line, such as `my-notes add -- {text}`, and hands the text to that program instead. No shell is involved. While the program runs, its arguments, your text among them, can be seen in the computer's process list.
+- **A command line.** `node <mod folder>/cli.mjs "fix the login redirect"` starts the same launch from a terminal, a script or another agent. It needs Node 22 or newer and nothing installed from npm; the window still needs no Node. `--dry-run` shows the plan, `--save` saves, `--json` prints one object. Several can run at once without losing a note. The flags, fields and exit codes are [a contract](docs/reference.md#command-line-interface-schema-1).
+- From a script there is no Undo pill and no 2-second preview. A launch stays in the background unless you say `--focus`, no flag turns YOLO on, and a folder named in the middle of the prompt is only reported unless you say `--auto-place`.
+
+### Changed
+
+- **Auto-switch near limits is on by default** on macOS and Linux. It acts only with the agent on Auto, only when that agent is at its reserve or limit, and only toward an agent known to be signed in and to have room, by a usage reading no older than 60 minutes. With all of them limited it takes only one that is known to reset sooner. The footer shows the switch before you launch, with a button such as **Use Claude Code anyway**. An off you give from now on stays off.
+- **No rewrite by an agent that is out of room.** With nobody named for the rewrite, an agent at its reserve or limit is not asked. Your text launches as typed and the toast says why. It never goes to another company's model instead.
+- **Removing the mod:** your notes are in the folder the removal steps delete. The steps now tell you to move them first.
+- A change to the learning settings in one window no longer writes over settings another window saved meanwhile.
+- The seeded-bug replay now plants 1,218 bugs one at a time, with two new lists for saving and the command line, and the suite catches every one. (RT-20)
+
+### Fixed
+
+- On Windows, pasting a screenshot, removing old ones and checking the ones of a restored draft handed the path to PowerShell in a way it does not read. The path now stands in the command as one quoted text. Not run on Windows yet.
+- A typing mistake in one setting of `zeroshot.json`, the save command, stays there to be corrected when another setting is changed.
+- Lines of History are read back after every write, so launches that end in the same moment all keep theirs.
+
+### Security
+
+- A launch from a script follows the same rules as the window: consent for each router, the private rewrite folder, blanking, and the check of a folder before a launch. It trusts nothing in Herdr's shared state.
+- `--dry-run` launches nothing, but a System One router you turned on in Settings still gets the blanked draft.
+- A real launch from a script prints no part of the prompt: not the tab's title and not the name of a space made from it. A prompt taken for an unknown option is named by its first word only.
+- On Windows a `.bat` or `.cmd` save command is refused, and so is `cmd.exe`. Everywhere, a text that starts with a dash is refused when the command has no `--` before it.
+- New rules D104 to D111 in [docs/decisions.md](docs/decisions.md). Full details in [docs/reference.md](docs/reference.md) and [SECURITY.md](SECURITY.md).
 
 ## [1.4.0] - 2026-12-30
 

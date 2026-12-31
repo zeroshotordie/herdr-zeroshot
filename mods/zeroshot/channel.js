@@ -119,6 +119,10 @@ function quotaVerdictForQueue(value) {
   if (fromEffort) out.fromEffort = fromEffort;
   const warning = shortText(given.warning, NOTE_MAX);
   if (warning) out.warning = warning;
+  const limited = asRecord(given.translatorLimited);
+  const limitedAgent = shortText(limited?.harness, ID_MAX);
+  const limitedReason = shortText(limited?.reason, NOTE_MAX);
+  if (limitedAgent && limitedReason) out.translatorLimited = { harness: limitedAgent, reason: limitedReason };
   return out;
 }
 
@@ -155,6 +159,8 @@ function learningFields(p) {
   if (quotaVerdict) fields.quotaVerdict = quotaVerdict;
   const quotaSwitchHarness = shortText(p.quotaSwitchHarness, ID_MAX);
   if (quotaSwitchHarness) fields.quotaSwitchHarness = quotaSwitchHarness;
+  const quotaStayHarness = shortText(p.quotaStayHarness, ID_MAX);
+  if (quotaStayHarness) fields.quotaStayHarness = quotaStayHarness;
   return fields;
 }
 

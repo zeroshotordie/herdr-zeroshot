@@ -62,7 +62,7 @@ test("the folder is closed to others before the file is first there, and the fil
   const written = order.indexOf(`write ${file}`);
   assert.equal(order[0], `mkdir -p ${config.dataDir()}`);
   assert.ok(order.slice(0, written).includes(`chmod 700 ${config.dataDir()}`));
-  assert.ok(order.slice(written).some((call) => call.startsWith("chmod 600 ") && call.endsWith(` ${file}`)));
+  assert.ok(order.slice(written).some((call) => call.startsWith("chmod 600 ") && call.split(" ").includes(file)));
 
   order.length = 0;
   await change(tick(OTHER));

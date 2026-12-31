@@ -1102,6 +1102,22 @@ const WINDOWS_PRIVATE_FOLDER = [
 ].join("; ");
 
 /**
+ * A text as PowerShell reads it back: one value, whatever is in it. A path has to stand in the
+ * command text this way, because PowerShell takes every argument after `-Command` for more of the
+ * command and leaves `$args` empty. PowerShell ends a single-quoted text at a curly quote too, so
+ * those are doubled as well. A double quote or a line break would not survive the way there.
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function psLiteral(text) {
+  const inside = String(text ?? "")
+    .replaceAll("\0", "")
+    .replace(/['\u2018-\u201b]/g, "$&$&")
+    .replace(/["\r\n]/g, (char) => `'+[char]${char.charCodeAt(0)}+'`);
+  return `('${inside}')`;
+}
+
+/**
  * One program to run and the arguments to hand it.
  * @typedef {{ bin: string, args: string[] }} ProgramCall
  */

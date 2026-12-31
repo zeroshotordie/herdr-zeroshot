@@ -5,6 +5,7 @@
 //                       with a 1-click "Raw" bypass and automatic draft protection.
 //   "undo"            — 360x48 corner pill shown for 8 seconds after every launch: closes the session it
 //                       opened and brings the text back. What the launch taught is saved once it goes.
+//                       After a save into the notes file it takes that note out again instead.
 //   "trigger"         — Optional sidebar button for users who prefer a pinned launcher.
 //
 // ZeroShot v2 architecture:
@@ -42,7 +43,16 @@ import {
   theme,
   window as win,
 } from "herdr";
-import { BRAND, CONFIG_FILENAME, DISPLAY_NAME, MOD_SLUG, modIcon, OPEN_ACTION, sharedKey } from "./brand.js";
+import {
+  BRAND,
+  CONFIG_FILENAME,
+  DATA_SUBDIR,
+  DISPLAY_NAME,
+  MOD_SLUG,
+  modIcon,
+  OPEN_ACTION,
+  sharedKey,
+} from "./brand.js";
 import {
   cleanLabel,
   EFFORT_LEVELS,
@@ -70,6 +80,7 @@ import {
 } from "./channel.js";
 import { grabClipboardImage, pruneStalePastedImages } from "./clipboard.js";
 import {
+  appendBuiltInNote,
   changeLearned,
   DEFAULT_CONFIG,
   forgetLearned,
@@ -78,9 +89,12 @@ import {
   loadDraft,
   loadLearned,
   markForgotten,
+  notesFilesDir,
+  pastedDir,
   restrictToOwner,
   saveConfig,
   saveDraft,
+  undoBuiltInNote,
 } from "./config.js";
 import {
   draftRecord,
@@ -90,7 +104,10 @@ import {
   learningState,
   learnOffPatch,
   learnOnPatch,
+  QUOTA_RULES_VERSION,
+  quotaAutoSwitchEffective,
   readDraftRecord,
+  saveCommandPatch,
   yesMayCount,
 } from "./config-core.js";
 import {
@@ -154,10 +171,19 @@ import {
 import { confirmPlace, plainFileState, removePlainFile, resolveRealPaths } from "./learn-shell.js";
 import { decidePlace, extractPlaceCandidates, indexPlaces } from "./place-core.js";
 import { clearRateLimitCooldown, probeAgentQuotas, readEvaluatedQuotas } from "./quota.js";
-import { freezeQuotaVerdict } from "./quota-core.js";
+import { checkTranslatorQuotaLimit, freezeQuotaVerdict } from "./quota-core.js";
 import { sanitizeForNetwork } from "./rewrite-core.js";
 import { shouldTranslatePrompt } from "./rewrite-pipeline.js";
 import { extractLocalSignals, readTypedSettings, routeLocally } from "./router-local.js";
+import { preservePastedAttachments, removePreservedAttachments, runSaveCommand } from "./save.js";
+import {
+  buildSaveExecSpec,
+  formatBuiltInNote,
+  formatSaveCommand,
+  NOTES_FILENAME,
+  parseSaveCommand,
+  windowsProgramProblem,
+} from "./save-core.js";
 import {
   COMPOSE_MODE_IDS,
   permissionSwitchText,
@@ -209,6 +235,7 @@ import {
   placeRow,
   planUndoClose,
   QUOTA_AUTOSWITCH_NOTICE,
+  QUOTA_MIGRATION_NOTICE,
   shortenMiddle,
   startChoices,
   targetAtEnter,
@@ -237,6 +264,18 @@ const CARD_REFUSALS = new Map([
   ["no-home", "Your home folder could not be checked, so nothing was saved. Try again."],
   ["other-home", "What was learned belongs to another account, so it was left alone."],
 ]);
+// The room two chips have side by side in the footer's second line, in pixels at 12 pixels a letter.
+const PAIRED_QUOTA_CHIP_WIDTH = 270;
+const PAIRED_PLACE_CHIP_WIDTH = 200;
+const SAVE_COMMAND_INVALID =
+  "Your save command in Settings is invalid. Fix or clear it in Settings > Save without launching.";
+const SETTINGS_DAMAGED_SAVE_ERROR =
+  "Your settings file could not be read, so it is not known where to save. Nothing was saved.";
+const SETTINGS_SLOW_SAVE_ERROR =
+  "Your settings file is still being read, so it is not known where to save. Nothing was saved. Try again in a moment.";
+// How long a press of Save waits for the settings when it comes before they were read.
+const SETTINGS_READ_WAIT_MS = 5000;
+const SAVE_COMMAND_EXAMPLE = "my-notes add -- {text}";
 const LEARN_DAMAGED_NOTE = `Your settings file could not be read, so learning is off and nothing is written over that file. Repair or remove ${CONFIG_FILENAME}, then open ${DISPLAY_NAME} again.`;
 
 // ---- The corner every small window opens in ----
@@ -409,7 +448,9 @@ const NO_CANDIDATES = Object.freeze({ candidates: [], nonCurrent: [], reason: "n
  * @property {string} draft
  * @property {import("./config-core.js").Attachment[]} attachments
  * @property {any} target where the dialog stood before Auto moved it
- * @property {{ harness: string, model: string, effort: string, launchMode: string, focusOnLaunch: boolean }} picks
+ * @property {{ harness: string, model: string, effort: string, launchMode: string, focusOnLaunch: boolean, quotaStayHarness?: string | null }} picks
+ * @property {boolean} [autoTarget] true when nobody had picked the target by hand and nothing was
+ *   launched into it: it goes on following the draft
  * @property {boolean} [sessionKept] true when Undo kept the session open instead of closing it
  */
 /**
@@ -431,6 +472,13 @@ const NO_CANDIDATES = Object.freeze({ candidates: [], nonCurrent: [], reason: "n
  * @property {any} learningJob
  * @property {any} learningResult
  * @property {string | null} spaceRoot
+ */
+/**
+ * What the Undo pill of a save into the notes file is handed when it opens.
+ * @typedef {object} SaveUndoData
+ * @property {UndoRestore} restore
+ * @property {string} block the note as it stands in the file
+ * @property {string[]} copiedFiles the screenshots copied beside the file for it
  */
 /**
  * A launch whose Undo pill looks for its tab, by what it looks for.
@@ -565,6 +613,7 @@ function restoreFor(job) {
       effort: job.overrideEffort ?? "auto",
       launchMode: job.launchMode ?? "translate",
       focusOnLaunch: job.focusOnLaunch !== false,
+      ...(job.quotaStayHarness ? { quotaStayHarness: job.quotaStayHarness } : {}),
     },
   };
 }
@@ -590,6 +639,7 @@ function openUndoPill({ finalJob, tabTitle, launch, plan, beforeSpaces, beforeTa
     quota: _quota,
     quotaVerdict: _quotaVerdict,
     quotaSwitchHarness: _quotaSwitch,
+    quotaStayHarness: _quotaStay,
     decisionConfig: _decisionConfig,
     providerStatus: _providerStatus,
     ...learningJob
@@ -620,14 +670,32 @@ function openUndoPill({ finalJob, tabTitle, launch, plan, beforeSpaces, beforeTa
     },
     spaceRoot: launchRoot(finalJob),
   };
+  return openUndoWindow(finalJob.id, { undoData });
+}
+
+/**
+ * Opens the corner pill with Undo for a note that was just saved into the notes file.
+ * @param {SaveUndoData} undoData
+ * @returns {boolean} false when no window could be opened: the note then stays
+ */
+function openSaveUndoPill(undoData) {
+  return openUndoWindow(`save.${Date.now()}`, { undoKind: "save", undoData });
+}
+
+/**
+ * @param {string} id of what is to be undone: each has a window of its own
+ * @param {{ undoKind?: "save", undoData: UndoData | SaveUndoData }} what
+ * @returns {boolean}
+ */
+function openUndoWindow(id, what) {
   const cornerSlot = claimCornerSlot();
   try {
     openOverlay({
       mod: MOD_SLUG,
-      props: { role: "undo", undoData, cornerSlot },
+      props: { role: "undo", ...what, cornerSlot },
       kind: "window",
       frame: "none",
-      key: `${UNDO_WIN_KEY}.${finalJob.id}`,
+      key: `${UNDO_WIN_KEY}.${id}`,
       width: 360,
       height: 48,
       at: cornerPosition(cornerSlot),
@@ -727,6 +795,15 @@ const missingPlace = (place, found) =>
     { path: place.path, label: placeLabel(place) || "the folder you named", parent: null, newSpace: false },
     found,
   );
+
+/**
+ * Where a press of Save puts the text, in a word or two.
+ * @param {{ saveCommand: readonly string[] }} config
+ */
+function saveDestination({ saveCommand }) {
+  if (saveCommand.length === 0) return NOTES_FILENAME;
+  return cleanLabel(saveCommand[0].split(/[\\/]/).at(-1), 48) || "your save command";
+}
 
 function wasSingleNewlineInsert(prev, next) {
   if (next.length !== prev.length + 1) return false;
@@ -864,12 +941,13 @@ function listRow(t, id, onClick) {
  * @param {string} line
  * @param {string} tip
  * @param {(cx: any) => void} onClick
+ * @param {boolean} [alone] false for one that shares the line with another
  */
-function footerNote(t, id, line, tip, onClick) {
+function footerNote(t, id, line, tip, onClick, alone = true) {
   return (
     div()
       .id(id)
-      .w_full()
+      .when(alone, /** @param {any} el */ (el) => el.w_full())
       .min_w(0)
       .truncate()
       .text_size(11)
@@ -993,6 +1071,14 @@ export default class RouterModalView extends View {
     this.viewMode = "compose"; // "compose" | "settings" | "history"
     this.config = { ...DEFAULT_CONFIG, slots: { ...DEFAULT_CONFIG.slots } };
     this.learningBlockedByDamage = false;
+    // Until the file was read, `config` holds the built-in settings and not the person's own.
+    this.settingsRead = this.isCheck;
+    /** @type {() => void} */
+    this.settingsAreRead = () => {};
+    /** Over when the settings were read, or the window closed before that. @type {Promise<void>} */
+    this.settingsReady = new Promise((resolve) => {
+      this.settingsAreRead = resolve;
+    });
     this.target = defaultSpaceTarget();
     // Where the dialog opened; who chose the target since ("start", "auto" or "hand"); and the
     // target as last drawn, which is the one Enter launches into.
@@ -1026,6 +1112,11 @@ export default class RouterModalView extends View {
     this.learnedSeen = false;
     // The line that says learning is on was drawn; it is noted as shown when this window goes.
     this.noticeDrawn = false;
+    // The same for the line that says the auto-switch is on, and what of its answer is still to be
+    // saved: closing the window cancels a write that was started before.
+    this.quotaNoticeDrawn = false;
+    /** @type {Partial<import("./config-core.js").Config> | null} */
+    this.quotaNoticePatch = null;
     this.launchedHere = false;
     this.card = freshCard();
 
@@ -1097,6 +1188,14 @@ export default class RouterModalView extends View {
     this.expandedSlot = null;
     this.copiedInstallId = null;
     this.submitting = false;
+    // The text is being saved without a launch.
+    this.saving = false;
+    // A route or place check came due while a save ran, and waits for its end.
+    this.askAfterSave = false;
+    /** The box in Settings for the save command, made when Settings is opened. @type {any} */
+    this.saveCommandInput = null;
+    /** @type {string | null} */
+    this.saveCommandProblem = null;
     this.launchJobId = null;
     this.rawInFlight = false;
     this.stageText = "";
@@ -1147,8 +1246,14 @@ export default class RouterModalView extends View {
     this.quotaChecking = false;
     /** @type {string | null} */
     this.quotaSwitchHarness = null;
+    /** The agent kept for this one launch although it is at its reserve or limit. @type {string | null} */
+    this.quotaStayHarness = null;
     if (restore) this.takePicks(restore);
     this.routePlan = this.text.trim() ? this.computeLocalPlan() : null;
+    // The route as last drawn, and what it was the answer to.
+    /** @type {typeof this.routePlan} */
+    this.shownPlan = null;
+    this.shownPlanFor = "";
 
     // History drawer state.
     this.historyData = {
@@ -1250,6 +1355,9 @@ export default class RouterModalView extends View {
         const cfg = loaded.config;
         this.config = cfg;
         this.learningBlockedByDamage = loaded.learningBlockedByDamage;
+        this.settingsRead = true;
+        this.settingsAreRead();
+        cx.notify();
         this.launchMode = restore?.picks.launchMode ?? cfg.defaultLaunchMode;
         this.focusOnLaunch = restore?.picks.focusOnLaunch ?? cfg.focusOnLaunch;
         this.applyLearning();
@@ -1300,10 +1408,13 @@ export default class RouterModalView extends View {
   /** @param {any} cx Herdr's context */
   async close(cx) {
     this.closed = true;
+    this.settingsAreRead?.();
     if (activeModalView === this) activeModalView = null;
     this.jevTimer?.cancel();
     this.placeJevTimer?.cancel();
     this.draftTimer?.cancel();
+    this.saveCommandInput?.release?.();
+    this.saveCommandInput = null;
     this.letGoOfShared();
     if (this.role === "undo") {
       if (this.undoData) await this.keepLearning(cx);
@@ -1323,10 +1434,14 @@ export default class RouterModalView extends View {
       this.keepUndoOffer();
       this.shareDraft();
       const noticeSeen = this.launchedHere && this.noticeDrawn && this.config.learnNoticeShown !== true;
+      this.countQuotaNotice();
+      /** @type {Partial<import("./config-core.js").Config>} */
+      const seen = { ...(noticeSeen ? { learnNoticeShown: true } : {}), ...this.quotaNoticePatch };
       await Promise.all([
         saveDraft({ text: this.text, attachments: this.attachments }),
         // Here and not at the launch: closing the window cancels a write that was started before.
-        noticeSeen ? saveConfig(this.config, { learnPatch: { learnNoticeShown: true } }) : null,
+        // Only these entries: the rest of what this window holds may be older than the file.
+        Object.keys(seen).length > 0 ? saveConfig(this.config, { learnPatch: seen, configPatch: seen }) : null,
       ]);
     }
   }
@@ -1639,7 +1754,9 @@ export default class RouterModalView extends View {
   /** @param {any} cx Herdr's context */
   startUndoPill(cx) {
     this.closed = false;
-    /** @type {UndoData | null} */
+    /** What there is to undo: a launch, or a note saved into the notes file. */
+    this.undoKind = props()?.undoKind === "save" ? "save" : "launch";
+    /** @type {any} UndoData for a launch, SaveUndoData for a note */
     this.undoData = this.isCheck ? null : (props()?.undoData ?? null);
     /** The launched tab, once it is certain which one that is. @type {ReturnType<typeof matchLaunchedTab>} */
     this.launchedTab = null;
@@ -1653,7 +1770,7 @@ export default class RouterModalView extends View {
       later(cx, () => this.closeSelfOverlay());
       return;
     }
-    cx.spawn(async (/** @type {any} */ cx) => this.findLaunchedTab(cx));
+    if (this.undoKind === "launch") cx.spawn(async (/** @type {any} */ cx) => this.findLaunchedTab(cx));
     cx.spawn(async (/** @type {any} */ cx) => this.countDown(cx));
   }
 
@@ -1751,10 +1868,48 @@ export default class RouterModalView extends View {
    * @param {any} cx Herdr's context
    */
   keepLearning(cx) {
+    // A note teaches nothing.
+    if (this.undoKind === "save") return Promise.resolve();
     if (this.undone || this.learnStarted) return Promise.resolve();
     this.learnStarted = true;
     const { learningJob, learningResult, spaceRoot } = this.undoData;
     return saveLearning(learningJob, learningResult, cx, spaceRoot);
+  }
+
+  /**
+   * Takes the saved note out of the notes file, with the screenshots copied for it, and brings the
+   * draft back. A note that is no longer there as it was written stays, and so do its screenshots.
+   * @param {any} cx Herdr's context
+   */
+  pressSaveUndo(cx) {
+    if (this.undoClaimed || this.leaving) return;
+    this.undoClaimed = true;
+    cx.notify();
+    cx.spawn(async (/** @type {any} */ cx) => {
+      /** @param {number} ms */
+      const sleep = (ms) => cx.sleep(ms);
+      const { block, copiedFiles, restore } = /** @type {SaveUndoData} */ (this.undoData);
+      try {
+        const removed = await undoBuiltInNote(block, {
+          plainFile: /** @param {string} path */ (path) => plainFileState(path, sleep),
+        }).catch(() => ({ ok: false, reason: "failed" }));
+        if (removed.ok) await removePreservedAttachments(copiedFiles, { notesFilesDirPath: notesFilesDir() });
+        else {
+          const changed = ["changed", "absent", "other"].includes(removed.reason);
+          notify({
+            title: `${DISPLAY_NAME} · Undo`,
+            body: changed
+              ? `Draft restored; ${NOTES_FILENAME} was changed since saving`
+              : `Draft restored; the note could not be taken out of ${NOTES_FILENAME}`,
+            level: "warning",
+            timeout: 6500,
+          });
+        }
+        await bringBack(restore, sleep);
+      } finally {
+        this.closeSelfOverlay();
+      }
+    });
   }
 
   /** @param {any} cx Herdr's context */
@@ -1837,7 +1992,9 @@ export default class RouterModalView extends View {
     // On its way out, while what the launch taught is written: there is nothing left to press.
     if (!this.undoData || this.leaving) return div().id("zs-undo-gone").size_full();
     const { launchedWhere, summary } = this.undoData;
-    const text = this.undoClaimed ? "Closing the session…" : `Opened in ${launchedWhere} · ${summary}`;
+    const note = this.undoKind === "save";
+    const done = note ? `Saved to ${NOTES_FILENAME}` : `Opened in ${launchedWhere} · ${summary}`;
+    const text = this.undoClaimed ? (note ? "Taking the note out…" : "Closing the session…") : done;
     return h_flex()
       .id("zs-undo-pill")
       .size_full()
@@ -1859,8 +2016,12 @@ export default class RouterModalView extends View {
       .child(svg(modIcon("check")).size(13).flex_none().text_color(t.done))
       .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(text))
       .children(
-        this.launchedTab && !this.undoClaimed
-          ? [smallButton(t, "zs-undo-btn", "Undo", (cx) => this.pressUndo(cx)).tooltip(UNDO_TOOLTIP)]
+        (note || this.launchedTab) && !this.undoClaimed
+          ? [
+              smallButton(t, "zs-undo-btn", "Undo", (cx) =>
+                note ? this.pressSaveUndo(cx) : this.pressUndo(cx),
+              ).tooltip(note ? `Take the note out of ${NOTES_FILENAME} and bring your text back` : UNDO_TOOLTIP),
+            ]
           : [],
       )
       .child(
@@ -1875,7 +2036,7 @@ export default class RouterModalView extends View {
           .text_color(t.dim)
           .cursor_pointer()
           .hover(/** @param {any} s */ (s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip("Keep the session")
+          .tooltip(note ? "Keep the note" : "Keep the session")
           .on_mouse_down("left", stop)
           .on_click(
             /** @type {(event: any, cx: any) => void} */ (
@@ -1958,16 +2119,23 @@ export default class RouterModalView extends View {
   /**
    * The target counts as picked by hand from now on, so the same words do not move it again: also
    * when its space is gone by now and the one the dialog is in takes its place.
-   * @param {UndoRestore} restore
+   * @param {any} target
    */
-  takePicks({ target, picks }) {
+  takeTarget(target) {
     const gone = target.spaceId && !spaces().some(/** @param {any} s */ (s) => s.id === target.spaceId);
     this.setTarget({ ...(gone ? this.target : target) }, "hand");
+  }
+
+  /** @param {UndoRestore} restore */
+  takePicks({ target, picks, autoTarget }) {
+    if (!autoTarget) this.takeTarget(target);
     this.harness = picks.harness;
     this.model = picks.model;
     this.effort = picks.effort;
     this.launchMode = picks.launchMode;
     this.focusOnLaunch = picks.focusOnLaunch;
+    this.quotaSwitchHarness = null;
+    this.quotaStayHarness = picks.quotaStayHarness ?? null;
   }
 
   /**
@@ -2002,6 +2170,7 @@ export default class RouterModalView extends View {
         effort: this.effort,
         launchMode: this.launchMode,
         focusOnLaunch: this.focusOnLaunch,
+        ...(this.quotaStayHarness ? { quotaStayHarness: this.quotaStayHarness } : {}),
       },
     };
   }
@@ -2187,13 +2356,59 @@ export default class RouterModalView extends View {
   quotaInput() {
     if (this.target.machine) return null;
     const hasStates = this.config.quotaEnabled && this.quotaStates && this.quotaStates.size > 0;
-    if (!hasStates && !this.quotaSwitchHarness) return null;
+    if (!hasStates && !this.quotaSwitchHarness && !this.quotaStayHarness) return null;
     return {
       states: hasStates ? this.quotaStates : new Map(),
-      autoSwitch: this.config.quotaAutoSwitch === true,
+      autoSwitch: quotaAutoSwitchEffective(this.config),
       paceEffort: this.config.quotaPaceEffort !== false,
       switchHarness: this.quotaSwitchHarness,
+      stayHarness: this.quotaStayHarness,
     };
+  }
+
+  /**
+   * Who would rewrite the draft. Only a hand pick counts here, as it does in the launch step: the
+   * agent Auto chose for the task never decides who rewrites.
+   */
+  translatorSpecNow() {
+    const model = modelById(this.model, this.config.extraModels, this.discoveredModels);
+    return resolveTranslatorSpec({
+      availableHarnesses: this.availableHarnesses,
+      authMap: this.authMap,
+      authBypass: this.config.authBypass,
+      slots: this.config.slots,
+      extraModels: this.config.extraModels,
+      discoveredModels: this.discoveredModels,
+      translatorEffort: this.config.translatorEffort,
+      pickedHarness: model?.harness ?? this.harness,
+    });
+  }
+
+  /**
+   * Why no rewrite will run although the draft could use one: nobody is named for it, and the agent
+   * that would do it is at its reserve or limit. The launch step is told the same at Enter.
+   * @returns {ReturnType<typeof checkTranslatorQuotaLimit>}
+   */
+  translatorLimitedNow(translatorSpec = this.translatorSpecNow()) {
+    const quotaStates = this.quotaInput()?.states ?? null;
+    return checkTranslatorQuotaLimit({ translatorSpec, slots: this.config.slots, quotaStates });
+  }
+
+  /** What a route is the answer to: the text and the person's own choices, without any usage reading. */
+  routeQuestion() {
+    const { harness, model, effort, quotaSwitchHarness, quotaStayHarness } = this;
+    return JSON.stringify([this.text.trim(), harness, model, effort, quotaSwitchHarness, quotaStayHarness]);
+  }
+
+  /**
+   * The route Enter goes by: the one on screen, when a usage reading that came in since has moved
+   * the same draft to another agent. Nobody has seen that one yet.
+   * @returns {ReturnType<typeof routeLocally> | null}
+   */
+  planAtEnter() {
+    const { shownPlan: shown, routePlan: now } = this;
+    if (!shown || !now || shown.harness === now.harness || this.shownPlanFor !== this.routeQuestion()) return now;
+    return now.quotaSwitchedFrom || shown.quotaSwitchedFrom ? shown : now;
   }
 
   // ---- Learning ----
@@ -2403,24 +2618,13 @@ export default class RouterModalView extends View {
 
   /**
    * Whether the rewrite step can say which place is meant: it runs in this mode, and an agent is
-   * there to do it.
+   * there to do it that is not at its limit.
    * @param {string} mode
    */
   rewriteCanJudge(mode) {
     if (mode === "raw") return false;
-    const model = modelById(this.model, this.config.extraModels, this.discoveredModels);
-    return (
-      resolveTranslatorSpec({
-        availableHarnesses: this.availableHarnesses,
-        authMap: this.authMap,
-        authBypass: this.config.authBypass,
-        slots: this.config.slots,
-        extraModels: this.config.extraModels,
-        discoveredModels: this.discoveredModels,
-        translatorEffort: this.config.translatorEffort,
-        pickedHarness: model?.harness ?? this.harness,
-      }).candidates.length > 0
-    );
+    const spec = this.translatorSpecNow();
+    return spec.candidates.length > 0 && !this.translatorLimitedNow(spec);
   }
 
   /**
@@ -2437,6 +2641,10 @@ export default class RouterModalView extends View {
     this.placeJevPending = false;
     if (this.isCheck || !cloudRoutingOn(this.config, this.jevKeyStatus)) return;
     if (this.placeCandidates.nonCurrent.length === 0 || this.placeIsSettled()) return;
+    if (this.saving) {
+      this.askAfterSave = true;
+      return;
+    }
     const seq = this.placeJevSeq;
     this.placeJevPending = true;
     this.placeJevTimer = cx.timer.after(
@@ -2617,6 +2825,49 @@ export default class RouterModalView extends View {
     );
   }
 
+  /**
+   * Whether the one line that says the auto-switch is now on belongs on screen: for someone whose
+   * settings come from 1.4.0, before it may act (D104). Without usage checks it cannot act at all.
+   */
+  quotaNoticeIsDue() {
+    return (
+      this.config.quotaAutoSwitch === true &&
+      this.config.quotaNoticeShown !== true &&
+      this.config.quotaEnabled &&
+      this.viewMode === "compose" &&
+      !this.submitting &&
+      !this.error &&
+      !this.undoOffer &&
+      !this.signedOutEverywhere()
+    );
+  }
+
+  /**
+   * Counts the line as read once it was drawn and left alone: from here on the auto-switch may act.
+   * @returns {boolean} whether it counted just now
+   */
+  countQuotaNotice() {
+    if (!this.quotaNoticeDrawn || this.config.quotaNoticeShown === true) return false;
+    this.config = { ...this.config, quotaNoticeShown: true };
+    this.quotaNoticePatch = { quotaNoticeShown: true };
+    return true;
+  }
+
+  /**
+   * The person launched with the line on screen. Typing does not count: people open the dialog and
+   * type at once, and the line has to stay long enough to be read.
+   * @param {any} cx Herdr's context
+   */
+  readQuotaNotice(cx) {
+    if (this.isCheck || !this.countQuotaNotice()) return;
+    const patch = this.quotaNoticePatch;
+    cx.spawn(async () => {
+      const { learningBlockedByDamage } = this;
+      const saved = await saveConfig(this.config, { learnPatch: {}, configPatch: patch, learningBlockedByDamage });
+      if (saved.ok && this.quotaNoticePatch === patch) this.quotaNoticePatch = null;
+    });
+  }
+
   /** @param {any} cx Herdr's context */
   openLearningCard(cx) {
     this.openDrawer("settings", cx);
@@ -2685,7 +2936,7 @@ export default class RouterModalView extends View {
     cx.notify();
     if (this.isCheck) return false;
     const { learningBlockedByDamage } = this;
-    const saved = await saveConfig(this.config, { learnPatch: patch, learningBlockedByDamage });
+    const saved = await saveConfig(this.config, { learnPatch: patch, configPatch: patch, learningBlockedByDamage });
     if (this.closed) return saved.ok;
     if (saved.ok) this.adoptLearnSettings(saved.config);
     else if (patch.learnPlaces || patch.learnHabits) this.adoptLearnSettings(before);
@@ -2917,6 +3168,8 @@ export default class RouterModalView extends View {
     this.jevRawPrompt = "";
     this.jevFallbackReason = null;
     this.quotaSwitchHarness = null;
+    this.quotaStayHarness = null;
+    this.shownPlan = null;
     this.error = null;
     setShared(DRAFT_SHARED_KEY, null);
     return this.isCheck ? Promise.resolve() : settledWithin(saveDraft(null), DRAFT_CLEAR_WAIT_MS, (ms) => cx.sleep(ms));
@@ -3063,6 +3316,10 @@ export default class RouterModalView extends View {
     if (this.matchingCachedJev()) {
       return;
     }
+    if (this.saving) {
+      this.askAfterSave = true;
+      return;
+    }
 
     const seq = ++this.jevSeq;
     const debounceMs = chain[0]?.provider === "ollama" ? DECISION_LIMITS.previewDebounceLocalMs : JEV_DEBOUNCE_MS;
@@ -3166,6 +3423,7 @@ export default class RouterModalView extends View {
     this.error = null;
     if (machineChanged) {
       this.quotaSwitchHarness = null;
+      this.quotaStayHarness = null;
       this.quotaStates = new Map();
       this.refreshInstalledAgents(cx);
     }
@@ -3202,6 +3460,7 @@ export default class RouterModalView extends View {
   selectHarness(nextHarness, cx) {
     this.harness = nextHarness;
     this.quotaSwitchHarness = null;
+    this.quotaStayHarness = null;
     if (nextHarness === "auto") {
       this.model = "auto";
     } else if (this.model !== "auto") {
@@ -3223,6 +3482,7 @@ export default class RouterModalView extends View {
 
   selectModel(nextModelId, cx) {
     this.quotaSwitchHarness = null;
+    this.quotaStayHarness = null;
     if (!nextModelId || nextModelId === "auto") {
       this.model = "auto";
     } else {
@@ -3305,6 +3565,7 @@ export default class RouterModalView extends View {
     this.focusOnLaunch = this.config.focusOnLaunch;
     this.modelMenuOpen = false;
     this.quotaSwitchHarness = null;
+    this.quotaStayHarness = null;
     this.error = null;
     if (this.targetOrigin === "hand") {
       const machineChanged = this.target.machine !== this.startTarget.machine;
@@ -3366,7 +3627,10 @@ export default class RouterModalView extends View {
     this.modelMenuOpen = false;
     this.expandedSlot = null;
     this.viewMode = tab;
-    if (tab === "settings") this.refreshCard(cx);
+    if (tab === "settings") {
+      this.refreshCard(cx);
+      this.openSaveCard();
+    }
     if (tab === "history" && !this.isCheck) {
       this.loadHistoryDrawer(cx);
     }
@@ -3417,6 +3681,9 @@ export default class RouterModalView extends View {
       this.placeJevCache.clear();
       this.placeAnswer = null;
     }
+    if ("quotaEnabled" in patch || "quotaAutoSwitch" in patch) this.quotaStayHarness = null;
+    // A later answer about the auto-switch takes the place of the one given beside the line.
+    if ("quotaAutoSwitch" in patch && patch !== this.quotaNoticePatch) this.quotaNoticePatch = null;
     if ("quotaEnabled" in patch) {
       if (next.quotaEnabled && !this.target.machine) {
         this.refreshQuotaEvaluations();
@@ -3439,6 +3706,7 @@ export default class RouterModalView extends View {
       cx.spawn(async (cx) => {
         const { learningBlockedByDamage } = this;
         const res = await saveConfig(next, { learnPatch: {}, configPatch: patch, learningBlockedByDamage });
+        if (res.ok && this.quotaNoticePatch === patch) this.quotaNoticePatch = null;
         if (this.closed) return;
         if (res.ok) this.adoptLearnSettings(res.config);
         else {
@@ -3450,6 +3718,8 @@ export default class RouterModalView extends View {
   }
 
   launchFrontierSignIn(harnessId) {
+    // It closes this window, which would cut a save short.
+    if (this.saving) return;
     const opened = openFrontierLogin(harnessId, {
       spaceId: this.target.spaceId,
       folder: this.target.folder,
@@ -3643,7 +3913,8 @@ export default class RouterModalView extends View {
     const trimmed = this.text.trim();
     const cachedJev = this.matchingCachedJev();
     const quota = this.quotaInput();
-    const frozenVerdict = quota ? freezeQuotaVerdict(this.routePlan) : null;
+    this.routePlan = this.planAtEnter();
+    const frozenVerdict = quota ? freezeQuotaVerdict(this.routePlan, this.translatorLimitedNow()) : null;
     const decisionConfig = anySystemOneConfigured(this.config) ? { ...this.config } : null;
     const statusSnap = decisionConfig
       ? {
@@ -3673,6 +3944,7 @@ export default class RouterModalView extends View {
             },
             quotaVerdict: frozenVerdict,
             quotaSwitchHarness: this.quotaSwitchHarness,
+            quotaStayHarness: this.quotaStayHarness,
           }
         : {}),
       availableHarnesses: this.availableHarnesses,
@@ -3699,6 +3971,7 @@ export default class RouterModalView extends View {
         text: this.text,
         noAgentsInstalled: this.noAgentsInstalled,
         submitting: this.submitting,
+        saving: this.saving,
         jobId: this.launchJobId,
         rawInFlight: this.rawInFlight,
         machine: this.target.machine,
@@ -3820,6 +4093,7 @@ export default class RouterModalView extends View {
   launchJob(job, cx) {
     this.rawInFlight = job.launchMode === "raw";
     this.launchedHere = true;
+    this.readQuotaNotice(cx);
 
     const gate = shouldTranslatePrompt(job.rawPrompt, {
       launchMode: job.launchMode,
@@ -3829,11 +4103,13 @@ export default class RouterModalView extends View {
       placeCandidates: job.placeCandidates,
       canJudgePlaceWithRewrite: Boolean(job.placeCandidates),
     });
+    // With the rewrite's agent at its limit the text goes as typed: there is nothing to wait for.
+    const rewrites = gate.translate && !job.quotaVerdict?.translatorLimited;
 
     // When translation is actually needed, hand off to our pure-Herdr 320x46 floating corner
     // runner window (unique key per job so concurrent launches never kill an in-flight runner)
     // and close the 760x540 modal.
-    if (!this.isCheck && gate.translate) {
+    if (!this.isCheck && rewrites) {
       // Enter can arrive again before this window is gone: busy from here on, so it opens no
       // second corner runner for the same text (RT-26).
       this.submitting = true;
@@ -3888,7 +4164,7 @@ export default class RouterModalView extends View {
     this.submitting = true;
     this.movePreview = null;
     this.error = null;
-    this.stageText = gate.translate ? "Translating brief…" : "Launching…";
+    this.stageText = rewrites ? "Translating brief…" : "Launching…";
     cx.notify();
 
     cx.spawn(async (cx) => {
@@ -3936,6 +4212,166 @@ export default class RouterModalView extends View {
         launch.finished();
       }
     });
+  }
+
+  // ---- Save without launching (D105) ----
+
+  /**
+   * Where a press of Save puts the text, or why it goes nowhere. Settings that cannot be read, or a
+   * command that cannot be used, never mean "use the notes file": the text would end up where
+   * nobody looks for it.
+   * @param {string} text
+   * @returns {import("./save-core.js").SaveSpec}
+   */
+  saveSpecFor(text) {
+    if (this.learningBlockedByDamage) return { ok: false, error: SETTINGS_DAMAGED_SAVE_ERROR };
+    if (this.config.saveCommandInvalid) return { ok: false, error: SAVE_COMMAND_INVALID };
+    return buildSaveExecSpec(this.config.saveCommand, text, { home: home(), platform: win()?.platform });
+  }
+
+  /**
+   * Keeps the text without starting anything: in the notes file, or through the person's own save
+   * command. It routes nothing, asks no agent and no server, and leaves no trace in History or in
+   * what was learned. The draft goes only once the text is safely elsewhere.
+   * @param {any} cx Herdr's context
+   */
+  saveDraftThought(cx) {
+    if (this.saving || this.submitting || this.noAgentsInstalled || this.isCheck) return;
+    // Pressed before the settings were read: the text waits for them, and a blank one need not.
+    const waits = !this.settingsRead && hasLaunchableText(this.text);
+    let spec = waits ? null : this.saveSpecFor(this.text);
+    if (spec && !spec.ok) {
+      this.error = spec.error;
+      cx.notify();
+      return;
+    }
+
+    const savedText = this.text;
+    const savedAttachments = [...this.attachments];
+    const elsewhere = Boolean(this.target.machine);
+    const restore = { ...this.currentRestore(), autoTarget: this.targetOrigin !== "hand" };
+    // A route or place check still waiting for a pause in the typing would send the text out.
+    const asking = Boolean(this.jevTimer || this.placeJevTimer);
+    this.jevTimer?.cancel();
+    this.jevTimer = null;
+    this.placeJevTimer?.cancel();
+    this.placeJevTimer = null;
+    this.saving = true;
+    this.askAfterSave = asking;
+    this.error = null;
+    cx.notify();
+
+    cx.spawn(async (/** @type {any} */ cx) => {
+      const sleep = /** @param {number} ms */ (ms) => cx.sleep(ms);
+      if (!spec) {
+        await settledWithin(this.settingsReady, SETTINGS_READ_WAIT_MS, sleep);
+        if (this.closed) return;
+        spec = this.settingsRead ? this.saveSpecFor(savedText) : { ok: false, error: SETTINGS_SLOW_SAVE_ERROR };
+      }
+      /** @type {{ ok: boolean, error?: string, undo?: { block: string, copiedFiles: string[] } }} */
+      let saved;
+      try {
+        if (!spec.ok) saved = { ok: false, error: spec.error };
+        else if (spec.mode === "command") {
+          const command = /** @type {{ bin: string, args: string[], program: string }} */ (spec);
+          saved = await runSaveCommand(command, { sleep });
+        } else saved = await this.saveToNotes(savedText, savedAttachments, cx);
+      } catch (err) {
+        saved = { ok: false, error: sanitizeForNetwork(/** @type {any} */ (err)?.message ?? err) };
+      }
+      if (saved.ok) {
+        const left = spec.mode === "command" ? savedAttachments.length : 0;
+        notify({
+          title: `${DISPLAY_NAME} · Saved`,
+          body: [
+            `${spec.mode === "command" ? `Saved via ${spec.program}` : `Saved to ${NOTES_FILENAME}`}${elsewhere ? " (saved locally)" : ""}`,
+            ...(left > 0 ? [`${countOf(left, "attachment")} not included`] : []),
+          ].join(" · "),
+          level: "success",
+          timeout: 4000,
+        });
+      }
+      if (this.closed) return;
+      /** @param {import("./config-core.js").Attachment[]} files */
+      const paths = (files) => JSON.stringify(files.map((file) => file.path));
+      // Typed on while it ran: that is a draft of its own, and the window stays with it.
+      const untouched = this.text === savedText && paths(this.attachments) === paths(savedAttachments);
+      if (saved.ok && untouched) {
+        this.draftTimer?.cancel();
+        await this.clearDraft(cx);
+        // The box is blank because its text was saved: an undone draft does not take its place.
+        const offer = this.undoOffer;
+        this.undoOffer = null;
+        if (offer) pushUndoRestore(offer);
+      }
+      if (saved.undo) openSaveUndoPill({ restore, ...saved.undo });
+      this.saving = false;
+      if (saved.ok && untouched) {
+        this.closeModal();
+        return;
+      }
+      if (!saved.ok) this.error = saved.error || "Could not save. Your draft is kept.";
+      if (this.askAfterSave) {
+        this.askAfterSave = false;
+        this.updateRoutePreview(cx);
+        this.askAboutPlaces(cx);
+      }
+      cx.notify();
+    });
+  }
+
+  /**
+   * Adds the text to the notes file. Pasted screenshots are copied beside it first, because the
+   * ones the draft points at are removed after a week. What was copied goes again when the note
+   * could not be added.
+   * @param {string} text
+   * @param {import("./config-core.js").Attachment[]} attachments
+   * @param {any} cx Herdr's context
+   * @returns {Promise<{ ok: boolean, error?: string, undo?: { block: string, copiedFiles: string[] } }>}
+   */
+  async saveToNotes(text, attachments, cx) {
+    const sleep = /** @param {number} ms */ (ms) => cx.sleep(ms);
+    const plainFile = /** @param {string} path */ (path) => plainFileState(path, sleep);
+    const dir = { notesFilesDirPath: notesFilesDir() };
+    const kept = await preservePastedAttachments(attachments, { pastedDirPath: pastedDir(), ...dir, plainFile });
+    if (!kept.ok) return { ok: false, error: kept.error };
+    const copiedFiles = kept.copiedFiles ?? [];
+    const note = formatBuiltInNote(text, { attachments: kept.attachments });
+    const added = note.ok ? await appendBuiltInNote(note.block, { plainFile, sleep }) : note;
+    if (added.ok) return { ok: true, undo: { block: note.block, copiedFiles } };
+    await removePreservedAttachments(copiedFiles, dir);
+    return { ok: false, error: added.error };
+  }
+
+  /** Settings was opened: the box holds the command in use. */
+  openSaveCard() {
+    this.saveCommandProblem = null;
+    const now = formatSaveCommand(this.config.saveCommand);
+    if (this.saveCommandInput) {
+      this.saveCommandInput.set_value(now);
+      return;
+    }
+    this.saveCommandInput = InputState.new({ value: now, placeholder: SAVE_COMMAND_EXAMPLE });
+    this.saveCommandInput.on(
+      "submit",
+      /** @type {(event: any, cx: any) => void} */ ((_e, cx) => this.applySaveCommand(cx)),
+    );
+  }
+
+  /** @param {any} cx Herdr's context */
+  applySaveCommand(cx) {
+    const typed = parseSaveCommand(this.saveCommandInput?.value());
+    const refusal = typed.ok && win()?.platform === "windows" ? windowsProgramProblem(typed.argv[0]) : null;
+    this.saveCommandProblem = typed.ok ? refusal : typed.error;
+    if (this.saveCommandProblem) cx.notify();
+    else this.updateConfigPatch(saveCommandPatch(typed.argv), cx);
+  }
+
+  /** @param {any} cx Herdr's context */
+  useNotesFile(cx) {
+    this.saveCommandProblem = null;
+    this.saveCommandInput?.set_value("");
+    this.updateConfigPatch(saveCommandPatch([]), cx);
   }
 
   // ---- Optional Sidebar Trigger Background Worker ----
@@ -3987,12 +4423,13 @@ export default class RouterModalView extends View {
               )
             : new Map();
         const workerQuota =
-          !machine && (req.quotaVerdict || req.quotaSwitchHarness || quotaStates.size > 0)
+          !machine && (req.quotaVerdict || req.quotaSwitchHarness || req.quotaStayHarness || quotaStates.size > 0)
             ? {
                 states: Object.fromEntries(quotaStates),
-                autoSwitch: cfg.quotaAutoSwitch === true,
+                autoSwitch: quotaAutoSwitchEffective(/** @type {import("./config-core.js").Config} */ (cfg)),
                 paceEffort: cfg.quotaPaceEffort !== false,
                 switchHarness: req.quotaSwitchHarness ?? null,
+                stayHarness: req.quotaStayHarness ?? null,
                 frozenVerdict: req.quotaVerdict ?? null,
               }
             : null;
@@ -4054,6 +4491,11 @@ export default class RouterModalView extends View {
 
   onKeyDown(e, cx) {
     if (e.key === "escape") {
+      // Closing the window now would cut the save short.
+      if (this.saving) {
+        cx.stop_propagation();
+        return;
+      }
       if (this.modelMenuOpen || this.targetMenuOpen) {
         this.modelMenuOpen = false;
         this.targetMenuOpen = false;
@@ -4085,10 +4527,16 @@ export default class RouterModalView extends View {
       return;
     }
     const mac = win()?.platform === "macos";
-    const { platform, control, alt } = e.modifiers ?? {};
+    const { platform, control, alt, shift } = e.modifiers ?? {};
     if (e.key === ";" && !alt && (mac ? platform && !control : control && !platform)) {
       cx.stop_propagation();
       this.toggleCustomize(cx);
+      return;
+    }
+    const commandHeld = mac ? platform && !control : control && !platform;
+    if (this.viewMode === "compose" && String(e.key).toLowerCase() === "s" && shift && !alt && commandHeld) {
+      cx.stop_propagation();
+      this.saveDraftThought(cx);
       return;
     }
     if (e.key === "enter" && this.viewMode === "compose" && !e.modifiers?.shift && !this.noAgentsInstalled) {
@@ -5205,7 +5653,59 @@ export default class RouterModalView extends View {
             ),
         ]),
       )
+      .child(card("zs-card-save", "Save without launching", this.saveCardRows(t)))
       .child(card("zs-card-quota", "Quota & Rate Limits", this.renderQuotaCardRows(t, togglePill)));
+  }
+
+  /**
+   * The rows of the "Save without launching" card: where a saved draft goes now, and how to change it.
+   * @param {any} t the theme
+   * @returns {any[]}
+   */
+  saveCardRows(t) {
+    const { saveCommand, saveCommandInvalid } = this.config;
+    const blocked = this.learningBlockedByDamage || saveCommandInvalid;
+    const now = !this.settingsRead
+      ? "Reading your settings file..."
+      : this.learningBlockedByDamage
+        ? `Your settings file could not be read, so nothing is saved. Repair or remove ${CONFIG_FILENAME}, then open ${DISPLAY_NAME} again.`
+        : saveCommandInvalid
+          ? "The save command in your settings file cannot be used, so nothing is saved. Apply a new one, or use notes.md."
+          : saveCommand.length > 0
+            ? `Saves with: ${formatSaveCommand(saveCommand)}`
+            : `Built-in notes file (${DATA_SUBDIR}/${NOTES_FILENAME})`;
+    return [
+      smallText(t, now, blocked ? t.blocked : t.foreground).id("zs-save-destination"),
+      smallText(
+        t,
+        "The bookmark button keeps your draft without starting an agent or sending it anywhere. To use a program of your own, enter it with its arguments. {text} stands for the draft.",
+      ),
+      ...(this.saveCommandInput
+        ? [
+            h_flex()
+              .gap(8)
+              .items_center()
+              .child(
+                div()
+                  .id("zs-save-command-input")
+                  .flex_1()
+                  .min_w(0)
+                  .h(28)
+                  .px(8)
+                  .rounded(6)
+                  .border_1()
+                  .border_color(t.input)
+                  .bg(t.background)
+                  .child(Input.new(this.saveCommandInput).w_full().h_full().text_size(12).text_color(t.foreground)),
+              )
+              .child(smallButton(t, "zs-save-command-apply", "Apply", (cx) => this.applySaveCommand(cx)))
+              .child(smallButton(t, "zs-save-command-clear", `Use ${NOTES_FILENAME}`, (cx) => this.useNotesFile(cx))),
+          ]
+        : []),
+      ...(this.saveCommandProblem
+        ? [smallText(t, this.saveCommandProblem, t.blocked).id("zs-save-command-problem")]
+        : []),
+    ];
   }
 
   /**
@@ -5716,7 +6216,15 @@ export default class RouterModalView extends View {
             "zs-toggle-quota-autoswitch",
             this.config.quotaAutoSwitch,
             this.config.quotaAutoSwitch ? "On" : "Off",
-            (_e, cx) => this.updateConfigPatch({ quotaAutoSwitch: !this.config.quotaAutoSwitch }, cx),
+            (_e, cx) =>
+              this.updateConfigPatch(
+                {
+                  quotaAutoSwitch: !this.config.quotaAutoSwitch,
+                  quotaRules: QUOTA_RULES_VERSION,
+                  quotaNoticeShown: true,
+                },
+                cx,
+              ),
           ),
         ),
       h_flex()
@@ -6095,6 +6603,21 @@ export default class RouterModalView extends View {
   }
 
   /**
+   * Says once, to someone who comes from 1.4.0, that the auto-switch is on now. It switches nothing
+   * before this line was drawn.
+   * @param {any} t the theme
+   */
+  renderQuotaNotice(t) {
+    this.quotaNoticeDrawn = true;
+    const offLink = textLink(t, "zs-quota-notice-off", "Turn off", (cx) => {
+      const patch = { quotaAutoSwitch: false, quotaRules: QUOTA_RULES_VERSION, quotaNoticeShown: true };
+      this.quotaNoticePatch = patch;
+      this.updateConfigPatch(patch, cx);
+    });
+    return lineAboveEditor(t, "zs-quota-notice", QUOTA_MIGRATION_NOTICE, offLink);
+  }
+
+  /**
    * Says that an undone launch is closed while another draft is in the box, and offers its text.
    * @param {any} t the theme
    */
@@ -6433,13 +6956,62 @@ export default class RouterModalView extends View {
   }
 
   /**
-   * The footer's second line: the place the draft may mean, quota switch/warning, or the habit in use.
+   * The chip about usage in the footer's second line: back to the agent Auto switched away from, or
+   * over to one with room.
+   * @param {any} t the theme
+   * @returns {((alone: boolean) => any) | null} draws it; null when there is nothing to choose
+   */
+  quotaChip(t) {
+    const stay = this.routePlan?.quotaStaySuggestion ?? null;
+    if (stay) {
+      const agent = harnessById(stay.harness, this.availableHarnesses);
+      /** @param {string} name */
+      const line = (name) => `${name} ${stay.reason}, switched · Use ${name} anyway`;
+      return (alone) =>
+        footerNote(
+          t,
+          "zs-quota-stay",
+          alone ? line(agent.label) : shortenMiddle(line(agent.short), PAIRED_QUOTA_CHIP_WIDTH),
+          `${line(agent.label)}\nFor this launch only. Does not change your habits.`,
+          (cx) => {
+            this.quotaStayHarness = stay.harness;
+            this.quotaSwitchHarness = null;
+            this.recomputePlan();
+            cx.notify();
+          },
+          alone,
+        );
+    }
+    const suggestion = this.routePlan?.quotaSwitchSuggestion ?? null;
+    if (!suggestion) return null;
+    const altName = harnessById(suggestion.harness, this.availableHarnesses).label;
+    const warning = this.routePlan.quotaWarning ? `${this.routePlan.quotaWarning} · ` : "";
+    return (alone) =>
+      footerNote(
+        t,
+        "zs-quota-switch",
+        alone ? `${warning}Switch to ${altName}` : shortenMiddle(`Switch to ${altName}`, PAIRED_QUOTA_CHIP_WIDTH),
+        `${alone ? "" : warning}Switch to ${altName} for this launch only. Does not change your habits or rewrite provider unless Auto rewrite follows the chosen agent.`,
+        (cx) => {
+          this.quotaSwitchHarness = suggestion.harness;
+          this.quotaStayHarness = null;
+          this.recomputePlan();
+          cx.notify();
+        },
+        alone,
+      );
+  }
+
+  /**
+   * The footer's second line, the most useful first: what can be clicked about usage and about the
+   * place the draft may mean, side by side when there are both; then a warning about usage, the
+   * place the rewrite will check, or the habit in use.
    * @param {any} t the theme
    * @param {boolean} rewriteJudges
    * @returns {any} null when there is nothing to say
    */
   renderPlaceHint(t, rewriteJudges) {
-    if (this.submitting || this.error) return null;
+    if (this.submitting || this.saving || this.error) return null;
     // While Jev is being asked nothing is said: its answer would take the words back again.
     /** @type {any[]} */
     const [candidate = null] = this.placeJevPending ? [] : this.openCandidates();
@@ -6449,27 +7021,30 @@ export default class RouterModalView extends View {
       rewriteJudgeCandidate: rewriteJudges ? candidate : null,
       habitLine: learnFooterLine(this.routePlan, this.kindCache?.kind),
     });
-    if (hint?.kind === "chip") {
-      return footerNote(t, "zs-place-chip", hint.text, "Click to open the work in that folder", (cx) =>
-        this.takePlace(hint.place, cx),
-      );
-    }
-    const suggestion = this.routePlan?.quotaSwitchSuggestion ?? null;
-    if (suggestion) {
-      const altName = harnessById(suggestion.harness, this.availableHarnesses).label;
-      const line = `${this.routePlan.quotaWarning ? `${this.routePlan.quotaWarning} · ` : ""}Switch to ${altName}`;
-      return footerNote(
+    /** @param {boolean} alone */
+    const placeChip = (alone) =>
+      footerNote(
         t,
-        "zs-quota-switch",
-        line,
-        `Switch to ${altName} for this launch only. Does not change your habits or rewrite provider unless Auto rewrite follows the chosen agent.`,
-        (cx) => {
-          this.quotaSwitchHarness = suggestion.harness;
-          this.recomputePlan();
-          cx.notify();
-        },
+        "zs-place-chip",
+        // A long name was cut once already; cut again it would show two marks side by side.
+        alone ? hint.text : shortenMiddle(hint.text, PAIRED_PLACE_CHIP_WIDTH).replace(/…+/g, "…"),
+        alone ? "Click to open the work in that folder" : `${hint.text}\nClick to open the work in that folder`,
+        (cx) => this.takePlace(hint.place, cx),
+        alone,
       );
+    const quotaChip = this.quotaChip(t);
+    if (quotaChip && hint?.kind === "chip") {
+      return h_flex()
+        .id("zs-footer-chips")
+        .w_full()
+        .min_w(0)
+        .gap(12)
+        .items_center()
+        .child(quotaChip(false))
+        .child(placeChip(false));
     }
+    if (quotaChip) return quotaChip(true);
+    if (hint?.kind === "chip") return placeChip(true);
     const urgentQuota =
       this.routePlan?.quotaWarning &&
       (this.routePlan.quotaStatus === "reserved" || this.routePlan.quotaStatus === "exhausted");
@@ -6534,6 +7109,46 @@ export default class RouterModalView extends View {
         smallButton(t, "zs-move-stay", `Stay in ${shortenMiddle(move.fromName, 110)}`, (cx) => move.choose("stay", cx)),
       )
       .child(smallButton(t, "zs-move-cancel", "Cancel", (cx) => move.choose("cancel", cx)));
+  }
+
+  /**
+   * Keeps the draft without launching it.
+   * @param {any} t the theme
+   */
+  renderSaveButton(t) {
+    const canSave = hasLaunchableText(this.text) && !this.saving;
+    const shortcut = win()?.platform === "macos" ? "Cmd+Shift+S" : "Ctrl+Shift+S";
+    return h_flex()
+      .id("zs-save")
+      .size(32)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(6)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.raised)
+      .text_color(t.muted)
+      .tooltip(
+        !this.settingsRead
+          ? "Reading settings..."
+          : this.learningBlockedByDamage
+            ? SETTINGS_DAMAGED_SAVE_ERROR
+            : this.config.saveCommandInvalid
+              ? SAVE_COMMAND_INVALID
+              : `Save to ${saveDestination(this.config)} without launching (${shortcut})`,
+      )
+      .when(!canSave, /** @param {any} el */ (el) => el.opacity(0.45))
+      .when(
+        canSave,
+        /** @param {any} el */ (el) =>
+          el
+            .cursor_pointer()
+            .hover(/** @param {any} s */ (s) => s.bg(t.hover).text_color(t.foreground))
+            .on_mouse_down("left", stop)
+            .on_click(/** @type {(event: any, cx: any) => void} */ ((_e, cx) => this.saveDraftThought(cx))),
+      )
+      .child(svg(modIcon("bookmark")).size(13).flex_none());
   }
 
   renderHistoryTab(t) {
@@ -6692,11 +7307,16 @@ export default class RouterModalView extends View {
     const hasManualRouteLock = this.harness !== "auto" || this.model !== "auto" || this.effort !== "auto";
     const overrides = this.overrideCount();
     const trayShortcut = win()?.platform === "macos" ? "Cmd+;" : "Ctrl+;";
-    const canLaunch = hasLaunchableText(this.text) && !this.submitting && !this.noAgentsInstalled;
+    const canLaunch = hasLaunchableText(this.text) && !this.submitting && !this.saving && !this.noAgentsInstalled;
 
     const auto = this.targetOrigin === "auto" ? this.target.auto : null;
     const autoText = auto ? autoTargetText(auto) : null;
     if (this.viewMode === "compose") this.shownTarget = this.target;
+    // While the footer says something else, the route in it is not on screen.
+    if (this.viewMode === "compose" && !this.submitting && !this.error) {
+      this.shownPlan = this.routePlan;
+      this.shownPlanFor = this.routeQuestion();
+    }
 
     const targetName = this.target.machine
       ? `@${this.target.machine}${this.target.spaceName && this.target.spaceName !== `@${this.target.machine}` ? ` · ${this.target.spaceName}` : ""}`
@@ -6809,7 +7429,7 @@ export default class RouterModalView extends View {
           .cursor_pointer()
           .on_mouse_down("left", stop)
           .on_click(() => {
-            if (!this.submitting) this.closeModal();
+            if (!this.submitting && !this.saving) this.closeModal();
           })
           .child(svg(modIcon("close")).size(14)),
       );
@@ -6907,7 +7527,13 @@ export default class RouterModalView extends View {
       : null;
 
     // The line above the text box stands in the box's own top margin, so nothing moves when it goes.
-    const lineAbove = this.undoOffer ? this.renderUndoOffer(t) : this.noticeIsDue() ? this.renderLearnNotice(t) : null;
+    const lineAbove = this.undoOffer
+      ? this.renderUndoOffer(t)
+      : this.quotaNoticeIsDue()
+        ? this.renderQuotaNotice(t)
+        : this.noticeIsDue()
+          ? this.renderLearnNotice(t)
+          : null;
 
     // Band 2: Flexible Editor Pane
     const editorPane = v_flex()
@@ -7015,7 +7641,8 @@ export default class RouterModalView extends View {
         })
       : null;
     // A rewrite that only says which folder is meant leaves the text as it was typed.
-    const rewrites = Boolean(gateInfo?.translate) && !gateInfo.destinationOnly;
+    const limited = gateInfo?.translate ? this.translatorLimitedNow() : null;
+    const rewrites = Boolean(gateInfo?.translate) && !gateInfo.destinationOnly && !limited;
 
     let routeLabel = "";
     if (this.routePlan) {
@@ -7043,15 +7670,19 @@ export default class RouterModalView extends View {
         ? `Opening in ${shortenMiddle(move.name, 200)}…`
         : this.submitting
           ? this.stageText
-          : [routeLabel || this.idleRouteText(), ...setApart].join(" · ");
+          : this.saving
+            ? "Saving…"
+            : [routeLabel || this.idleRouteText(), ...setApart].join(" · ");
 
     const gateNote =
       this.routePlan && this.launchMode !== "raw" && gateInfo
         ? rewrites
           ? "\nAn estimate: Auto choices are picked again after the rewrite."
-          : gateInfo.translate
-            ? "\nIt launches as typed. The rewrite step only checks which folder you mean."
-            : "\nNo rewrite needed: it launches as typed."
+          : limited
+            ? `\n${limited.reason}, so there is no rewrite. It launches as typed.`
+            : gateInfo.translate
+              ? "\nIt launches as typed. The rewrite step only checks which folder you mean."
+              : "\nNo rewrite needed: it launches as typed."
         : "";
 
     const placeHint = this.renderPlaceHint(t, rewriteJudges);
@@ -7084,7 +7715,7 @@ export default class RouterModalView extends View {
           }
         ),
       )
-      .when(this.jevLoading || this.submitting, (el) =>
+      .when(this.jevLoading || this.submitting || this.saving, (el) =>
         el.child(svg(modIcon("ring")).size(12).flex_none().text_color(t.accent).spin(900)),
       )
       .child(
@@ -7167,6 +7798,7 @@ export default class RouterModalView extends View {
                     ),
                   ),
               )
+              .child(this.renderSaveButton(t))
               .when(overrides > 0, (el) =>
                 el.child(
                   h_flex()

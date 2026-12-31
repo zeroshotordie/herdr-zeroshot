@@ -32,7 +32,7 @@ import {
   normalizeLearned,
   TRANSLATION_GATE_THRESHOLD,
 } from "./jev-core.js";
-import { freezeQuotaVerdict } from "./quota-core.js";
+import { checkTranslatorQuotaLimit, freezeQuotaVerdict } from "./quota-core.js";
 import {
   AUTO_QA_TIMEOUT_MS,
   assembleFinalPrompt,
@@ -454,6 +454,20 @@ export async function runLaunchPipeline(job, deps = {}) {
   let jevOffline = false;
   let jevOfflineReason = null;
 
+  // Who rewrites, whichever agent the task itself goes to.
+  const translatorSpec = resolveTranslatorSpec({
+    availableHarnesses,
+    authMap,
+    authBypass,
+    slots,
+    extraModels,
+    discoveredModels,
+    translatorEffort,
+    // A picked model names its agent, as it does for the router.
+    pickedHarness:
+      modelById(overrides.overrideModel, extraModels, discoveredModels)?.harness ?? overrides.overrideHarness,
+  });
+
   // From Enter on, nothing moves what a habit or quota chose (W2, D98). The dialog freezes those
   // picks in the job; a job arriving unfrozen is frozen here before any step runs.
   if ((routeOpts.learned && !routeOpts.learned.frozen) || (routeOpts.quota && !routeOpts.quota.frozenVerdict?.frozen)) {
@@ -464,9 +478,14 @@ export async function runLaunchPipeline(job, deps = {}) {
       routeOpts.learned = freezeLearned(shown, routeOpts.learned);
     }
     if (routeOpts.quota && !routeOpts.quota.frozenVerdict?.frozen) {
-      routeOpts.quota = { ...routeOpts.quota, frozenVerdict: freezeQuotaVerdict(shown) };
+      const limited = checkTranslatorQuotaLimit({ translatorSpec, slots, quotaStates: routeOpts.quota.states });
+      routeOpts.quota = { ...routeOpts.quota, frozenVerdict: freezeQuotaVerdict(shown, limited) };
     }
   }
+  // It holds for the agent it was found for, and only while nobody is named for the rewrite.
+  const limitAtEnter = routeOpts.quota?.frozenVerdict?.translatorLimited ?? null;
+  const translatorLimited =
+    !translatorSpec.pinned && limitAtEnter?.harness === translatorSpec.candidates[0] ? limitAtEnter : null;
 
   // How the last route was made, as a function of the options: the same answers or the same text
   // routed again with nothing learned give the plan whose mode may be sent.
@@ -639,19 +658,6 @@ export async function runLaunchPipeline(job, deps = {}) {
   });
 
   // ---- Stage 1: Flagship Prompt Translator (Runs BEFORE Final Route!) ----
-  const translatorSpec = resolveTranslatorSpec({
-    availableHarnesses,
-    authMap,
-    authBypass,
-    slots,
-    extraModels,
-    discoveredModels,
-    translatorEffort,
-    // A picked model names its agent, as it does for the router.
-    pickedHarness:
-      modelById(overrides.overrideModel, extraModels, discoveredModels)?.harness ?? overrides.overrideHarness,
-  });
-
   let activeRewrite = null;
   let usedRewrite = false;
   let rewriteFailure = null;
@@ -664,6 +670,11 @@ export async function runLaunchPipeline(job, deps = {}) {
   // request and its answer would stand in for what the person wrote. It is not asked.
   if (sanitizeForNetwork(rawPrompt) === "") {
     rewriteFailure = toastReason(NOTHING_TO_SEND, REQUEST_FIRST);
+    stages.push({ stage: "translate", status: "fallback", latency_ms: 0, reason: rewriteFailure });
+    notices.push(NOT_REWRITTEN_NOTICE);
+  } else if (translatorLimited) {
+    // No other company's agent stands in for it (D36), and the last of its quota is not spent here.
+    rewriteFailure = toastReason(translatorLimited.reason);
     stages.push({ stage: "translate", status: "fallback", latency_ms: 0, reason: rewriteFailure });
     notices.push(NOT_REWRITTEN_NOTICE);
   } else if (!isCancelled()) {

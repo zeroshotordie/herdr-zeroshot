@@ -121,6 +121,34 @@ test("two programs creating the file at the same moment both keep their line", a
   assert.equal(JSON.parse(lines[1]).latency_ms, 5);
 });
 
+test("a line that another program wrote over is added again, and never twice", async () => {
+  const path = config.historyPath();
+  const host = sandbox.setHost(memoryHost({ files: { [path]: '{"old":1}\n' } }));
+  const write = host.writeTextFile;
+  let writes = 0;
+  // Both had read the same file, and the other program's write lands just after ours.
+  host.writeTextFile = async (...args) => {
+    await write(...args);
+    writes += 1;
+    if (writes === 1) host.files.set(path, '{"old":1}\n{"rival":1}\n');
+  };
+  assert.equal((await history.appendRoutingHistory(launch(5))).ok, true);
+  const lines = host.files.get(path).split("\n").filter(Boolean);
+  assert.deepEqual([writes, lines.length, lines[1]], [2, 3, '{"rival":1}']);
+  assert.equal(JSON.parse(lines[2]).latency_ms, 5);
+
+  // The look at it fails once, although the line is there.
+  const read = host.readTextFile;
+  let reads = 0;
+  host.readTextFile = async (file) => {
+    reads += 1;
+    if (reads === 2) throw new Error("busy");
+    return read(file);
+  };
+  assert.equal((await history.appendRoutingHistory(launch(6))).ok, true);
+  assert.equal(host.files.get(path).split("\n").filter(Boolean).length, 4);
+});
+
 test("a window closed in the middle of its write does not hold back later lines for ever", async () => {
   // Herdr shares this module between every copy of the mod and keeps it after they close, and a
   // closed copy's pending file calls never finish. A fresh copy of the mod stands in for that here.

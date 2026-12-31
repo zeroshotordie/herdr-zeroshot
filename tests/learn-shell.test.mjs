@@ -182,10 +182,11 @@ test("nothing is run on Windows", async () => {
   assert.deepEqual(host.execs, []);
 });
 
-test("only the dialog imports the shell calls", () => {
+test("only the dialog and command line import the shell calls", () => {
   const importers = fs
     .readdirSync(modDir())
     .filter((name) => name.endsWith(".js"))
-    .filter((name) => fs.readFileSync(path.join(modDir(), name), "utf8").includes('"./learn-shell.js"'));
-  assert.deepEqual(importers, ["main.js"]);
+    .filter((name) => fs.readFileSync(path.join(modDir(), name), "utf8").includes('"./learn-shell.js"'))
+    .sort();
+  assert.deepEqual(importers, ["cli-run.js", "main.js"]);
 });

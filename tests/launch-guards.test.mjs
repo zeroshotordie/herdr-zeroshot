@@ -87,6 +87,15 @@ test('"Launch Raw Now" goes ahead while a launch is on its way', () => {
   assert.equal(decideLaunch({ ...READY, submitting: true }, { forceRaw: true }).go, true);
 });
 
+// Decision D105: the text of a press of Save is being written away.
+test("while a draft is being saved no press launches it as well", () => {
+  for (const how of [{}, { forceRaw: true }]) {
+    assert.deepEqual(decideLaunch({ ...READY, saving: true }, how), { go: false, error: null });
+    assert.deepEqual(decideLaunch({ ...READY, saving: true, text: "" }, how), { go: false, error: null });
+    assert.equal(decideLaunch({ ...READY, saving: false }, how).go, true);
+  }
+});
+
 // Decision D25 (RT-26): every launch carries an id made in the dialog, and the launch step opens
 // one tab per id.
 test('a new launch gets a new id, and "Launch Raw Now" keeps the id of the launch it overtakes', () => {

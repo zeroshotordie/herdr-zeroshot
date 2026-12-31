@@ -1,0 +1,648 @@
+{
+  "mutations": [
+    {
+      "id": "SV01",
+      "file": "save-core.js",
+      "find": ".replaceAll(\"\\0\", \"\")",
+      "replace": "",
+      "what": "a NUL byte in the draft reaches the save command"
+    },
+    {
+      "id": "SV02",
+      "file": "save-core.js",
+      "find": "if (raw.length > SAVE_CMD_MAX_ARGS) return",
+      "replace": "if (raw.length > SAVE_CMD_MAX_ARGS + 1) return",
+      "what": "a save command may have one part too many"
+    },
+    {
+      "id": "SV03",
+      "file": "save-core.js",
+      "find": "part.length > SAVE_CMD_MAX_ARG_CHARS",
+      "replace": "part.length > SAVE_CMD_MAX_ARG_CHARS + 1",
+      "what": "a part of the save command may be one character too long"
+    },
+    {
+      "id": "SV04",
+      "file": "save-core.js",
+      "find": "const parts = Array.from(raw);",
+      "replace": "const parts = raw;",
+      "what": "the checked save command is the caller's own list, which can change after the check"
+    },
+    {
+      "id": "SV05",
+      "file": "save-core.js",
+      "find": "if (parts.some((part) => /[\\0\\r\\n]/.test(part))) return",
+      "replace": "if (false) return",
+      "what": "the settings file may hold a save command with a line break or a NUL byte in it"
+    },
+    {
+      "id": "SV06",
+      "file": "save-core.js",
+      "find": "if (!parts[0].trim() || parts[0] === TEXT_TOKEN) return",
+      "replace": "if (!parts[0].trim()) return",
+      "what": "the draft itself can be the program that is started"
+    },
+    {
+      "id": "SV07",
+      "file": "save-core.js",
+      "find": "    } else if (SHELL_OPERATORS.includes(char)) {\n      return refused(NO_SHELL);\n",
+      "replace": "",
+      "what": "a pipe or a redirect typed in Settings is passed on as an argument instead of being refused"
+    },
+    {
+      "id": "SV08",
+      "file": "save-core.js",
+      "find": "  if (quote) return refused(\"A quote in the save command is not closed.\");\n",
+      "replace": "",
+      "what": "a save command with an open quote is taken"
+    },
+    {
+      "id": "SV09",
+      "file": "save-core.js",
+      "find": "  return /\\s/.test(next) || next === \"\\\\\" || QUOTES.includes(next) || SHELL_OPERATORS.includes(next);",
+      "replace": "  return true;",
+      "what": "the backslashes of a typed Windows path are lost"
+    },
+    {
+      "id": "SV10",
+      "file": "save-core.js",
+      "find": "return part.includes(\"'\") ? ",
+      "replace": "return false ? ",
+      "what": "a save command with an apostrophe in it reads back differently in Settings"
+    },
+    {
+      "id": "SV11",
+      "file": "save-core.js",
+      "find": "/\\.(?:bat|cmd)[.\\s]*$/i",
+      "replace": "/\\.(?:bat|cmd)$/i",
+      "what": "a dot or a space at the end hides a batch file"
+    },
+    {
+      "id": "SV12",
+      "file": "save-core.js",
+      "find": "/\\.(?:bat|cmd)[.\\s]*$/i",
+      "replace": "/\\.(?:bat|cmd)[.\\s]*$/",
+      "what": "a batch file in capitals is not seen as one"
+    },
+    {
+      "id": "SV13",
+      "file": "save-core.js",
+      "find": "(at === -1 ? argv.length : at) - 1",
+      "replace": "(at === -1 ? 1 : at) - 1",
+      "what": "-- at the end of a save command without {text} does not count"
+    },
+    {
+      "id": "SV14",
+      "file": "save-core.js",
+      "find": "- 1] === \"--\";",
+      "replace": "- 1]?.startsWith(\"-\") === true;",
+      "what": "any option before the text counts as the end of options"
+    },
+    {
+      "id": "SV15",
+      "file": "save-core.js",
+      "find": "if (utf8Bytes(cleaned) > (windows",
+      "replace": "if (cleaned.length > (windows",
+      "what": "the draft for a save command is measured in characters, not in bytes"
+    },
+    {
+      "id": "SV16",
+      "file": "save-core.js",
+      "find": "(windows ? WINDOWS_CMD_MAX_BYTES : NOTE_MAX_BYTES)",
+      "replace": "NOTE_MAX_BYTES",
+      "what": "a draft too long for a Windows command line is handed over"
+    },
+    {
+      "id": "SV17",
+      "file": "save-core.js",
+      "find": "const problem = windows ? windowsProgramProblem(program) : null;",
+      "replace": "const problem = null;",
+      "what": "a batch file named as the save command is started on Windows"
+    },
+    {
+      "id": "SV18",
+      "file": "save-core.js",
+      "find": "if (cleaned.startsWith(\"-\") && !hasDashSeparatorBeforeText(command.argv)) {",
+      "replace": "if (false) {",
+      "what": "a draft that starts with a dash is read as an option of the save command"
+    },
+    {
+      "id": "SV19",
+      "file": "save-core.js",
+      "find": "home && program.startsWith(\"~/\")",
+      "replace": "home && program.startsWith(\"~\")",
+      "what": "another account's home folder is read as the person's own"
+    },
+    {
+      "id": "SV20",
+      "file": "save-core.js",
+      "find": "(part === TEXT_TOKEN ? cleaned : part)",
+      "replace": "part.replace(TEXT_TOKEN, cleaned)",
+      "what": "patterns in the draft are filled in when it is put into the save command"
+    },
+    {
+      "id": "SV21",
+      "file": "save-core.js",
+      "find": "[...rest, cleaned]",
+      "replace": "[...rest]",
+      "what": "a save command without {text} is started without the draft"
+    },
+    {
+      "id": "SV22",
+      "file": "save-core.js",
+      "find": "  if (utf8Bytes(trimmed) > NOTE_MAX_BYTES) return refused(\"Note is over 64 KB (kept in the editor).\");\n",
+      "replace": "",
+      "what": "a note over 64 KB is written"
+    },
+    {
+      "id": "SV23",
+      "file": "save-core.js",
+      "find": ".replace(/[\\0\\r\\n]+/g, \" \")",
+      "replace": "",
+      "what": "a line break in a file's name adds lines of its own to the notes"
+    },
+    {
+      "id": "SV24",
+      "file": "save-core.js",
+      "find": "if (utf8Bytes(text) > NOTES_MAX_BYTES) {",
+      "replace": "if (text.length > NOTES_MAX_BYTES) {",
+      "what": "the notes file is measured in characters and can grow past what Herdr reads back"
+    },
+    {
+      "id": "SV25",
+      "file": "save-core.js",
+      "find": "export const NOTES_MAX_BYTES = 960 * 1024;",
+      "replace": "export const NOTES_MAX_BYTES = 1100 * 1024;",
+      "what": "the notes file may grow past the 1 MiB that Herdr can read back"
+    },
+    {
+      "id": "SV26",
+      "file": "save-core.js",
+      "find": "existing.endsWith(\"\\n\") ? \"\\n\" : \"\\n\\n\"",
+      "replace": "\"\\n\\n\"",
+      "what": "the space between two notes grows, so Undo does not put the file back as it was"
+    },
+    {
+      "id": "SV27",
+      "file": "save-core.js",
+      "find": " || (found.length > 1 && last + block.length !== fileText.length)",
+      "replace": "",
+      "what": "of two notes that are the same, Undo takes one it cannot tell apart"
+    },
+    {
+      "id": "SV28",
+      "file": "save-core.js",
+      "find": "if (at === 0 || fileText[at - 1] === \"\\n\") found.push(at);",
+      "replace": "found.push(at);",
+      "what": "Undo takes a piece out of the middle of a line"
+    },
+    {
+      "id": "SV29",
+      "file": "save-core.js",
+      "find": "twoDigits(at.getMonth() + 1)",
+      "replace": "twoDigits(at.getMonth())",
+      "what": "a note is stamped with the month before"
+    },
+    {
+      "id": "SV30",
+      "file": "save.js",
+      "find": "|| !isPastedScreenshot(item.path, pastedDirPath)) {",
+      "replace": ") {",
+      "what": "the person's own files are copied into the notes folder"
+    },
+    {
+      "id": "SV31",
+      "file": "save.js",
+      "find": "mapped.push({ ...item, path: dst });",
+      "replace": "mapped.push(item);",
+      "what": "a note points at the screenshot that is removed after a week"
+    },
+    {
+      "id": "SV32",
+      "file": "save.js",
+      "find": "await exec(\"chmod\", [\"700\", dir]",
+      "replace": "await exec(\"chmod\", [\"755\", dir]",
+      "what": "other accounts can look into the folder of saved screenshots"
+    },
+    {
+      "id": "SV33",
+      "file": "save.js",
+      "find": "await exec(\"chmod\", [\"600\", dst]",
+      "replace": "await exec(\"chmod\", [\"644\", dst]",
+      "what": "other accounts can read a saved screenshot"
+    },
+    {
+      "id": "SV34",
+      "file": "save.js",
+      "find": "if (dirProbe !== \"absent\" && dirProbe !== \"plain\") {",
+      "replace": "if (false) {",
+      "what": "screenshots are copied through a link that took the folder's place"
+    },
+    {
+      "id": "SV35",
+      "file": "save.js",
+      "find": "if (res?.code !== 0) {\n        await removePreservedAttachments(copiedFiles, { notesFilesDirPath: dir });",
+      "replace": "if (res?.code !== 0) {",
+      "what": "a save that fails half way leaves copies behind"
+    },
+    {
+      "id": "SV36",
+      "file": "save.js",
+      "find": "return norm.startsWith(base) && !norm",
+      "replace": "return !norm",
+      "what": "Undo of a save removes files outside the notes folder"
+    },
+    {
+      "id": "SV37",
+      "file": "save.js",
+      "find": "exec(bin, spec.args, { cwd: homeDir, on: null, timeout",
+      "replace": "exec(bin, spec.args, { on: null, timeout",
+      "what": "the save command does not start in the home folder"
+    },
+    {
+      "id": "SV38",
+      "file": "save.js",
+      "find": "if (res?.code === 0) return { ok: true, program };",
+      "replace": "if (res) return { ok: true, program };",
+      "what": "a save command that failed counts as saved, and the draft is cleared"
+    },
+    {
+      "id": "SV39",
+      "file": "save.js",
+      "find": "return Promise.race([work, timeUp]);",
+      "replace": "return work;",
+      "what": "a save command that never ends holds the dialog for ever"
+    },
+    {
+      "id": "SV40",
+      "file": "save.js",
+      "find": "return parent !== homeNorm;",
+      "replace": "return true;",
+      "what": "on Windows a program that lies in the home folder runs in place of the one on PATH"
+    },
+    {
+      "id": "SV41",
+      "file": "save.js",
+      "find": "onPath.map(windowsProgramProblem).find(Boolean);",
+      "replace": "null;",
+      "what": "on Windows a name on PATH that turns out to be a batch file is started"
+    },
+    {
+      "id": "SV42",
+      "file": "save.js",
+      "find": "    bin = resolved.bin;\n",
+      "replace": "",
+      "what": "on Windows the save command is started by its bare name, which the home folder can answer"
+    },
+    {
+      "id": "SV43",
+      "file": "config.js",
+      "find": "if (state !== \"plain\" && state !== \"absent\") {",
+      "replace": "if (false) {",
+      "what": "a note is written through a link that took the notes file's place"
+    },
+    {
+      "id": "SV44",
+      "file": "config.js",
+      "find": "      return { ok: false, error: \"Could not read notes.md (it may be over 1 MiB or unreadable). Your draft is kept.\" };",
+      "replace": "      before = null;",
+      "what": "notes that cannot be read are taken for a missing file"
+    },
+    {
+      "id": "SV45",
+      "file": "config.js",
+      "find": "const NOTES_TRIES = 20;",
+      "replace": "const NOTES_TRIES = 1;",
+      "what": "a save fails when another window wrote a note in the same moment"
+    },
+    {
+      "id": "SV46",
+      "file": "config.js",
+      "find": "await writeTextFile(target, appended.text, before);",
+      "replace": "await writeTextFile(target, appended.text);",
+      "what": "a save writes over what another window saved in the same moment"
+    },
+    {
+      "id": "SV47",
+      "file": "config.js",
+      "find": "      written = true;\n      if (before === null) await restrictToOwner();",
+      "replace": "      written = true;",
+      "what": "a new notes file stays readable by other accounts"
+    },
+    {
+      "id": "SV48",
+      "file": "config.js",
+      "find": "learnedPath(), notesPath()]",
+      "replace": "learnedPath()]",
+      "what": "the notes file is left out when the mod's files are closed to other accounts"
+    },
+    {
+      "id": "SV49",
+      "file": "config.js",
+      "find": "if (state !== \"plain\") return { ok: false, reason: state };",
+      "replace": "",
+      "what": "Undo writes through a link that took the notes file's place"
+    },
+    {
+      "id": "SV50",
+      "file": "config.js",
+      "find": "await writeTextFile(target, removed.text, before);",
+      "replace": "await writeTextFile(target, removed.text);",
+      "what": "Undo of a save writes over what another window saved in the same moment"
+    },
+    {
+      "id": "SV51",
+      "file": "config.js",
+      "find": "if (!removed.ok || typeof removed.text !== \"string\") return { ok: false, reason: \"changed\" };",
+      "replace": "if (!removed.ok || typeof removed.text !== \"string\") return { ok: true };",
+      "what": "Undo says the note is gone when it was edited and is still there"
+    },
+    {
+      "id": "SV52",
+      "file": "config-core.js",
+      "find": "      !save.ok || (saveCommand.length",
+      "replace": "      (saveCommand.length",
+      "what": "a save command that cannot be used is not marked, and the text goes to the notes file"
+    },
+    {
+      "id": "SV53",
+      "file": "config-core.js",
+      "find": "return { saveCommand: argv, saveCommandInvalid: false };",
+      "replace": "return { saveCommand: argv };",
+      "what": "a new save command does not end the mark of the one that could not be used"
+    },
+    {
+      "id": "SV54",
+      "file": "main.js",
+      "find": "    if (this.config.saveCommandInvalid) return { ok: false, error: SAVE_COMMAND_INVALID };\n",
+      "replace": "",
+      "what": "with a save command that cannot be used the dialog saves into the notes file"
+    },
+    {
+      "id": "SV55",
+      "file": "main.js",
+      "find": "String(e.key).toLowerCase() === \"s\" && shift && !alt",
+      "replace": "String(e.key).toLowerCase() === \"s\" && !alt",
+      "what": "Cmd+S without Shift saves and closes the window"
+    },
+    {
+      "id": "SV56",
+      "file": "main.js",
+      "find": "const commandHeld = mac ? platform && !control : control && !platform;",
+      "replace": "const commandHeld = platform || control;",
+      "what": "the save shortcut answers to the other system's key"
+    },
+    {
+      "id": "SV57",
+      "file": "main.js",
+      "find": "String(e.key).toLowerCase() === \"s\"",
+      "replace": "e.key === \"s\"",
+      "what": "the save shortcut does nothing when Shift makes the letter a capital"
+    },
+    {
+      "id": "SV58",
+      "file": "main.js",
+      "find": "if (this.saving || this.submitting || this.noAgentsInstalled || this.isCheck) return;\n    // Pressed before",
+      "replace": "if (this.saving || this.noAgentsInstalled || this.isCheck) return;\n    // Pressed before",
+      "what": "a draft that is being launched is saved as well"
+    },
+    {
+      "id": "SV59",
+      "file": "main.js",
+      "find": "if (this.saving || this.submitting || this.noAgentsInstalled || this.isCheck) return;\n    // Pressed before",
+      "replace": "if (this.submitting || this.noAgentsInstalled || this.isCheck) return;\n    // Pressed before",
+      "what": "pressing Save twice saves twice"
+    },
+    {
+      "id": "SV60",
+      "file": "main.js",
+      "find": "      if (this.saving) {\n        cx.stop_propagation();\n        return;\n      }\n",
+      "replace": "",
+      "what": "Esc closes the window in the middle of a save"
+    },
+    {
+      "id": "SV61",
+      "file": "main.js",
+      "find": "    // It closes this window, which would cut a save short.\n    if (this.saving) return;\n",
+      "replace": "",
+      "what": "a sign-in closes the window in the middle of a save"
+    },
+    {
+      "id": "SV62",
+      "file": "main.js",
+      "find": "const untouched = this.text === savedText && paths",
+      "replace": "const untouched = paths",
+      "what": "what was typed while a save ran is cleared"
+    },
+    {
+      "id": "SV63",
+      "file": "main.js",
+      "find": " && paths(this.attachments) === paths(savedAttachments);",
+      "replace": ";",
+      "what": "a file added while a save ran is dropped"
+    },
+    {
+      "id": "SV64",
+      "file": "main.js",
+      "find": "      if (saved.ok && untouched) {\n        this.draftTimer?.cancel();",
+      "replace": "      if (untouched) {\n        this.draftTimer?.cancel();",
+      "what": "a save that failed clears the draft"
+    },
+    {
+      "id": "SV65",
+      "file": "main.js",
+      "find": "    this.jevTimer?.cancel();\n    this.jevTimer = null;\n    this.placeJevTimer?.cancel();\n    this.placeJevTimer = null;\n    this.saving = true;",
+      "replace": "    this.saving = true;",
+      "what": "a draft that is only saved is still sent to the router"
+    },
+    {
+      "id": "SV66",
+      "file": "main.js",
+      "find": "    await removePreservedAttachments(copiedFiles, dir);\n",
+      "replace": "",
+      "what": "a note that could not be added leaves its copied screenshots behind"
+    },
+    {
+      "id": "SV67",
+      "file": "main.js",
+      "find": "const elsewhere = Boolean(this.target.machine);",
+      "replace": "const elsewhere = false;",
+      "what": "nothing says that a note stays on this computer when a paired machine is the target"
+    },
+    {
+      "id": "SV68",
+      "file": "main.js",
+      "find": "if (offer) pushUndoRestore(offer);\n      }\n      if (saved.undo)",
+      "replace": "}\n      if (saved.undo)",
+      "what": "an undone draft on offer is lost when another text is saved"
+    },
+    {
+      "id": "SV69",
+      "file": "main.js",
+      "find": "if (removed.ok) await removePreservedAttachments(copiedFiles, { notesFilesDirPath: notesFilesDir() });\n        else {",
+      "replace": "await removePreservedAttachments(copiedFiles, { notesFilesDirPath: notesFilesDir() });\n        if (!removed.ok) {",
+      "what": "Undo removes the screenshots of a note that stays"
+    },
+    {
+      "id": "SV70",
+      "file": "main.js",
+      "find": "        await bringBack(restore, sleep);\n      } finally {\n        this.closeSelfOverlay();\n      }\n    });\n  }\n\n  /** @param {any} cx Herdr's context */\n  pressUndo(cx) {",
+      "replace": "      } finally {\n        this.closeSelfOverlay();\n      }\n    });\n  }\n\n  /** @param {any} cx Herdr's context */\n  pressUndo(cx) {",
+      "what": "Undo of a save takes the note out and does not bring the draft back"
+    },
+    {
+      "id": "SV71",
+      "file": "main.js",
+      "find": "const refusal = typed.ok && win()?.platform === \"windows\" ? windowsProgramProblem(typed.argv[0]) : null;",
+      "replace": "const refusal = null;",
+      "what": "Settings takes a batch file as the save command on Windows"
+    },
+    {
+      "id": "SV72",
+      "file": "main.js",
+      "find": "this.updateConfigPatch(saveCommandPatch([]), cx);",
+      "replace": "this.updateConfigPatch({ saveCommand: [] }, cx);",
+      "what": "Use notes.md in Settings leaves saving blocked"
+    },
+    {
+      "id": "SV73",
+      "file": "config.js",
+      "find": "if (holdsNote(after, block)) return { ok: true, path: target };",
+      "replace": "return { ok: true, path: target };",
+      "what": "a note that another program wrote over is called saved"
+    },
+    {
+      "id": "SV74",
+      "file": "config.js",
+      "find": "    if (written && holdsNote(before, block)) return { ok: true, path: target };\n",
+      "replace": "",
+      "what": "a note is added twice when the look at it failed once"
+    },
+    {
+      "id": "SV75",
+      "file": "config.js",
+      "find": "Boolean(text?.startsWith(block) || text?.includes(`\\n${block}`))",
+      "replace": "Boolean(text?.includes(block))",
+      "what": "a note is called saved when its words stand in the middle of a line"
+    },
+    {
+      "id": "SV76",
+      "file": "config.js",
+      "find": "if (attempt > 0) await sleep?.(",
+      "replace": "if (false) await sleep?.(",
+      "what": "programs that save in the same moment try again in step"
+    },
+    {
+      "id": "SV77",
+      "file": "config.js",
+      "find": "JSON.stringify({ ...clean, ...typed }, null, 2)",
+      "replace": "JSON.stringify(clean, null, 2)",
+      "what": "a typing mistake in the save command erases it when another setting is changed"
+    },
+    {
+      "id": "SV78",
+      "file": "config.js",
+      "find": "saved.config.saveCommandInvalid && clean.saveCommandInvalid ?",
+      "replace": "saved.config.saveCommandInvalid ?",
+      "what": "a broken save command comes back after a new one was applied"
+    },
+    {
+      "id": "SV79",
+      "file": "main.js",
+      "find": "    if (this.learningBlockedByDamage) return { ok: false, error: SETTINGS_DAMAGED_SAVE_ERROR };\n",
+      "replace": "",
+      "what": "with a damaged settings file the dialog saves into the notes file"
+    },
+    {
+      "id": "SV80",
+      "file": "main.js",
+      "find": "const waits = !this.settingsRead && hasLaunchableText(this.text);",
+      "replace": "const waits = false;",
+      "what": "a save pressed before the settings were read goes into the notes file"
+    },
+    {
+      "id": "SV81",
+      "file": "main.js",
+      "find": "await settledWithin(this.settingsReady, SETTINGS_READ_WAIT_MS, sleep);",
+      "replace": "await this.settingsReady;",
+      "what": "a settings file that is never read holds the window in its save for ever"
+    },
+    {
+      "id": "SV82",
+      "file": "main.js",
+      "find": "spec = this.settingsRead ? this.saveSpecFor(savedText) :",
+      "replace": "spec = true ? this.saveSpecFor(savedText) :",
+      "what": "a save whose settings never came goes into the notes file"
+    },
+    {
+      "id": "SV83",
+      "file": "main.js",
+      "find": "        !this.settingsRead\n          ? \"Reading settings...\"",
+      "replace": "        false\n          ? \"Reading settings...\"",
+      "what": "the save button names notes.md before the settings were read"
+    },
+    {
+      "id": "SV84",
+      "file": "main.js",
+      "find": "          : this.learningBlockedByDamage\n            ? SETTINGS_DAMAGED_SAVE_ERROR",
+      "replace": "          : false\n            ? SETTINGS_DAMAGED_SAVE_ERROR",
+      "what": "the save button names notes.md with a damaged settings file"
+    },
+    {
+      "id": "SV85",
+      "file": "main.js",
+      "find": "const now = !this.settingsRead\n",
+      "replace": "const now = false\n",
+      "what": "Settings names notes.md before the settings were read"
+    },
+    {
+      "id": "SV86",
+      "file": "main.js",
+      "find": "      : this.learningBlockedByDamage\n        ? `Your",
+      "replace": "      : false\n        ? `Your",
+      "what": "Settings names notes.md with a damaged settings file"
+    },
+    {
+      "id": "SV87",
+      "file": "main.js",
+      "find": "    if (this.saving) {\n      this.askAfterSave = true;\n      return;\n    }\n\n    const seq = ++this.jevSeq;",
+      "replace": "    const seq = ++this.jevSeq;",
+      "what": "a draft that is being saved is sent to a router"
+    },
+    {
+      "id": "SV88",
+      "file": "save-core.js",
+      "find": "return /^\\s*cmd(?:\\.exe)?[.\\s]*$/i.test(name) ?",
+      "replace": "return false ?",
+      "what": "cmd.exe may be the save command on Windows, and reads the text as commands"
+    },
+    {
+      "id": "SV89",
+      "file": "save.js",
+      "find": "const chosen = onPath.find((candidate) => /\\.(?:exe|com)$/i.test(candidate));",
+      "replace": "const chosen = onPath[0];",
+      "what": "on Windows a script for other systems is started in the place of the program"
+    },
+    {
+      "id": "SV90",
+      "file": "catalog.js",
+      "find": ".replace(/['\\u2018-\\u201b]/g, \"$&$&\")",
+      "replace": "",
+      "what": "a quote in a Windows path ends the text, and the rest is run as a command"
+    },
+    {
+      "id": "SV91",
+      "file": "catalog.js",
+      "find": ".replace(/[\"\\r\\n]/g, (char) => `'+[char]${char.charCodeAt(0)}+'`)",
+      "replace": "",
+      "what": "a double quote in a PowerShell command is lost on the way"
+    },
+    {
+      "id": "SV92",
+      "file": "config.js",
+      "find": "lines.map((n) => ours[Number(n)]?.path)",
+      "replace": "lines",
+      "what": "on Windows every pasted screenshot is dropped from a restored draft"
+    }
+  ]
+}

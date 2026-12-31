@@ -3,6 +3,7 @@
 // triggers a Herdr mod hot-reload).
 
 import { checking, exec, window as win } from "herdr";
+import { psLiteral } from "./catalog.js";
 import { ensureDir, pastedDir } from "./config.js";
 import { sanitizeForNetwork } from "./rewrite-core.js";
 
@@ -19,8 +20,8 @@ export async function pruneStalePastedImages(maxAgeDays = DEFAULT_PRUNE_DAYS) {
   const platform = win()?.platform ?? "macos";
   try {
     if (platform === "windows") {
-      const ps = `if (Test-Path -LiteralPath $args[0]) { Get-ChildItem -LiteralPath $args[0] -Filter 'clip-*.png' -File | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-${days}) } | Remove-Item -Force -ErrorAction SilentlyContinue }`;
-      await exec("powershell", ["-NoProfile", "-Command", ps, dir], { timeout: 5000 }).catch(() => null);
+      const ps = `$d = ${psLiteral(dir)}; if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Filter 'clip-*.png' -File | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-${days}) } | Remove-Item -Force -ErrorAction SilentlyContinue }`;
+      await exec("powershell", ["-NoProfile", "-Command", ps], { timeout: 5000 }).catch(() => null);
     } else {
       // find counts whole days and "+n" means more than n of them: "+7" would keep a file until
       // it is 8 days old.
@@ -80,9 +81,8 @@ export async function grabClipboardImage() {
     }
 
     if (platform === "windows") {
-      const ps =
-        "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($null -eq $img) { exit 1 }; $img.Save($args[0], [System.Drawing.Imaging.ImageFormat]::Png)";
-      const r = await exec("powershell", ["-NoProfile", "-Command", ps, filePath], { timeout: 6000 });
+      const ps = `Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($null -eq $img) { exit 1 }; $img.Save(${psLiteral(filePath)}, [System.Drawing.Imaging.ImageFormat]::Png)`;
+      const r = await exec("powershell", ["-NoProfile", "-Command", ps], { timeout: 6000 });
       if (r.code === 0) return { ok: true, path: filePath };
       return { ok: false, empty: true };
     }

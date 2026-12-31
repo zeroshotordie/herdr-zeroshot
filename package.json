@@ -1,6 +1,6 @@
 {
   "name": "herdr-zeroshot",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": false,
   "type": "module",
   "description": "Type half an idea. ZeroShot rewrites it into a real prompt and starts an agent on it.",
@@ -38,7 +38,7 @@
     "typecheck": "node scripts/ratchet.mjs types",
     "lint": "node scripts/ratchet.mjs lint",
     "mutate": "node scripts/mutate.mjs",
-    "coverage": "node --test --test-timeout=180000 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/count-reporter.mjs --test-reporter-destination=stdout --experimental-test-coverage --test-coverage-include-all \"--test-coverage-include=mods/**/*.js\" --test-coverage-lines=56 --test-coverage-branches=85 --test-coverage-functions=92",
+    "coverage": "node --test --test-timeout=180000 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/count-reporter.mjs --test-reporter-destination=stdout --experimental-test-coverage --test-coverage-include-all \"--test-coverage-include=mods/**/*.js\" --test-coverage-lines=64 --test-coverage-branches=87 --test-coverage-functions=88",
     "lint:workflows": "node scripts/actionlint.mjs"
   },
   "devDependencies": {

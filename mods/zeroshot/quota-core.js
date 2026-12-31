@@ -2,7 +2,7 @@
 // Zero "herdr" or UI imports: runs identically in Node and Herdr's engine (no Intl, no Buffer,
 // no setTimeout, no URL; external keys live in Maps or Object.create(null)).
 
-import { cleanLabel } from "./catalog.js";
+import { cleanLabel, harnessById } from "./catalog.js";
 import { isFresh } from "./time-core.js";
 
 /**
@@ -21,6 +21,7 @@ export const QUOTA_LIMITS = Object.freeze({
   codexStopSec: 300,
   usageTtlMs: 5 * 60 * 1000,
   maxReadingAgeSec: 24 * 60 * 60,
+  autoSwitchMaxAgeSec: 60 * 60,
   claudeProbeTimeoutMs: 12000,
   agyProbeTimeoutMs: 5000,
   codexLogTimeoutMs: 3000,
@@ -109,6 +110,7 @@ const CLAUDE_FAMILY_KEYS = ["opus", "sonnet", "haiku", "fable"];
  * @property {number | null} resetsInMin minutes until room returns (or tightest reset), or null
  * @property {number | null} ageSec reading age in seconds, or null
  * @property {boolean} coolingDown true when an active runtime cooldown applies
+ * @property {boolean} [kept] true when the reading stands in for a check that failed since
  * @property {string | null} failureCode
  * @property {string | null} note
  * @property {EvaluatedWindow[]} windows
@@ -127,6 +129,14 @@ const CLAUDE_FAMILY_KEYS = ["opus", "sonnet", "haiku", "fable"];
  * @property {string | null} pacedEffort effort after pacing, or null when not paced
  * @property {string | null} fromEffort effort before pacing, or null
  * @property {string | null} warning plain-English quota warning shown to the user
+ * @property {TranslatorLimited} [translatorLimited] set only when the rewrite is skipped for quota
+ */
+
+/**
+ * The agent that would have done the rewrite, and why it is not asked to.
+ * @typedef {object} TranslatorLimited
+ * @property {string} harness
+ * @property {string} reason one plain line, to show
  */
 
 /**
@@ -926,6 +936,7 @@ export function evaluateAgentQuota(
       roomAtMs: activeCooldown.untilMs,
       resetsInMin,
       ageSec: current?.ageSec ?? null,
+      kept: current?.kept === true,
       coolingDown: true,
       failureCode: current?.failureCode ?? null,
       note: activeCooldown.reason,
@@ -947,6 +958,7 @@ export function evaluateAgentQuota(
       roomAtMs: null,
       resetsInMin: null,
       ageSec: current?.ageSec ?? null,
+      kept: current?.kept === true,
       coolingDown: false,
       failureCode: current?.failureCode ?? null,
       note: current?.note ?? null,
@@ -1022,6 +1034,7 @@ export function evaluateAgentQuota(
     roomAtMs,
     resetsInMin,
     ageSec: current?.ageSec ?? null,
+    kept: current?.kept === true,
     coolingDown: false,
     failureCode: current?.failureCode ?? null,
     note: current?.note ?? null,
@@ -1029,6 +1042,17 @@ export function evaluateAgentQuota(
     scopedWindows: evalScoped,
     badge,
   };
+}
+
+/**
+ * Whether a reading may move a launch to this agent with nobody asked (D104): the last check worked
+ * and is an hour old at most. An older one, up to a day, is still good enough to offer a click.
+ * @param {AgentQuotaState | null | undefined} state
+ * @returns {boolean}
+ */
+export function isFreshForAutoSwitch(state) {
+  if (!state || state.failureCode || state.kept === true) return false;
+  return isFin(state.ageSec) && state.ageSec >= 0 && state.ageSec <= QUOTA_LIMITS.autoSwitchMaxAgeSec;
 }
 
 /** @param {string} name */
@@ -1195,12 +1219,39 @@ export function formatQuotaWarning(
 }
 
 /**
+ * Whether the agent that would do the rewrite is at its reserve or limit, when nobody named it in
+ * Settings. The rewrite is then left out and never goes to another company's agent (D36, D99). One
+ * named in Settings is asked all the same.
+ * @param {object} input
+ * @param {import("./discovery-core.js").TranslatorSpec | null} input.translatorSpec who rewrites, as
+ *   resolveTranslatorSpec() says: the agent the task goes to is not asked about here
+ * @param {import("./discovery-core.js").SlotPins | null} [input.slots]
+ * @param {Map<string, AgentQuotaState> | Record<string, AgentQuotaState> | null} [input.quotaStates]
+ * @returns {TranslatorLimited | null}
+ */
+export function checkTranslatorQuotaLimit({ translatorSpec, slots = null, quotaStates = null }) {
+  if (slots?.translator && slots.translator !== "auto") return null;
+  const harness = translatorSpec?.candidates?.[0];
+  if (!harness || !quotaStates) return null;
+  const state =
+    quotaStates instanceof Map
+      ? quotaStates.get(harness)
+      : Object.hasOwn(quotaStates, harness)
+        ? quotaStates[harness]
+        : null;
+  if (state?.status !== "reserved" && state?.status !== "exhausted") return null;
+  const limit = state.status === "reserved" ? "your quota reserve" : "its quota limit";
+  return { harness, reason: `${cleanLabel(harnessById(harness).label, 48)} is at ${limit}` };
+}
+
+/**
  * Freeze the dialog's quota decision at Enter into a small plain-data record for the launch pipeline (P1-2, D98).
  * @param {{ harness?: string, effort?: string | null, pickSources?: { harness?: string } | null, quotaStatus?: AgentQuotaState["status"],
  *   quotaSwitchedFrom?: string | null, quotaPacedFrom?: string | null, quotaWarning?: string | null } | null} plan
+ * @param {TranslatorLimited | null} [translatorLimited] what checkTranslatorQuotaLimit() said
  * @returns {FrozenQuotaVerdict | null}
  */
-export function freezeQuotaVerdict(plan) {
+export function freezeQuotaVerdict(plan, translatorLimited = null) {
   if (!plan || typeof plan.harness !== "string" || !plan.harness) return null;
   const validStatuses = ["available", "low", "reserved", "exhausted", "unknown"];
   const status = validStatuses.includes(String(plan.quotaStatus))
@@ -1215,5 +1266,6 @@ export function freezeQuotaVerdict(plan) {
     pacedEffort: plan.quotaPacedFrom && typeof plan.effort === "string" ? plan.effort : null,
     fromEffort: typeof plan.quotaPacedFrom === "string" ? plan.quotaPacedFrom : null,
     warning: typeof plan.quotaWarning === "string" ? plan.quotaWarning : null,
+    ...(translatorLimited ? { translatorLimited } : {}),
   };
 }

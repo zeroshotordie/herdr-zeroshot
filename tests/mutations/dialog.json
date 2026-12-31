@@ -93,7 +93,7 @@
     },
     {
       "id": "SC09",
-      "file": "submit-core.js",
+      "file": "save-core.js",
       "find": "return /[\\p{L}\\p{N}]/u.test(String(text ?? \"\"));",
       "replace": "return /\\S/u.test(String(text ?? \"\"));",
       "what": "punctuation or zero-width characters alone start a launch"
@@ -311,15 +311,15 @@
     {
       "id": "CO17",
       "file": "config.js",
-      "find": "await exec(\"chmod\", [\"600\", configPath(), draftPath(), historyPath(), learnedPath()]",
-      "replace": "await exec(\"chmod\", [\"644\", configPath(), draftPath(), historyPath(), learnedPath()]",
-      "what": "settings, draft and history are left readable by other accounts"
+      "find": "await exec(\"chmod\", [\"600\", configPath(), draftPath(), historyPath(), learnedPath(), notesPath()]",
+      "replace": "await exec(\"chmod\", [\"644\", configPath(), draftPath(), historyPath(), learnedPath(), notesPath()]",
+      "what": "settings, draft, history and notes are left readable by other accounts"
     },
     {
       "id": "CO18",
       "file": "config.js",
-      "find": "[\"600\", configPath(), draftPath(), historyPath(), learnedPath()]",
-      "replace": "[\"600\", configPath(), draftPath(), learnedPath()]",
+      "find": "[\"600\", configPath(), draftPath(), historyPath(), learnedPath(), notesPath()]",
+      "replace": "[\"600\", configPath(), draftPath(), learnedPath(), notesPath()]",
       "what": "the history file is not closed to other accounts"
     },
     {
@@ -794,7 +794,7 @@
     {
       "id": "DL74",
       "file": "main.js",
-      "find": "saveConfig(this.config, { learnPatch: patch, learningBlockedByDamage });",
+      "find": "saveConfig(this.config, { learnPatch: patch, configPatch: patch, learningBlockedByDamage });",
       "replace": "saveConfig(this.config, { learningBlockedByDamage });",
       "what": "a change to the learning settings writes over what another window saved"
     },

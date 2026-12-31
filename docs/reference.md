@@ -13,10 +13,11 @@ Everything the [README](../README.md) leaves out. Paths are under `~/.config/her
 | Translate / Raw (in the tray) | Translate rewrites rough text first. Raw launches your words as typed. |
 | Focus / Background (in the tray) | Go to the new tab, or leave it in the background. For this launch only. |
 | Paperclip | Attach up to 8 files. You can also drop files in or paste a screenshot. |
+| Bookmark | Saves the text without launching. `Cmd+Shift+S` on a Mac, `Ctrl+Shift+S` elsewhere. [What it does](#save-without-launching). |
 | Gear | Settings and the launch history. The Learning card is in Settings. |
 | Launch | Starts the session. When Auto moved the target it reads "Launch in" and the place, so you see where work will open without looking at the top left. |
 | Reset | Shown when you set something by hand. Puts target, agent, model, effort, mode and focus back on Auto or on your own default. |
-| Footer | Line one says what would launch: agent, model, effort, and what you set by hand. A second short line shows the first of these that applies: "Open in kestrel?", which you can click; "May open in kestrel, checked during rewrite"; or your habit, "Your usual for large fixes" or "your usual … is not available". The tooltip of the habit line says what ZeroShot would have picked, and a click on it opens the Learning card. |
+| Footer | Line one says what would launch: agent, model, effort, and what you set by hand. A second short line comes only when there is something to say. First on it stands what you can click about usage: after an auto-switch "Claude Code at reserve, switched" with **Use Claude Code anyway** or the like, otherwise `Switch to …`. "Open in kestrel?", which you can click too, stands beside it when both apply, or alone. With neither, the line shows the first of these that applies: a warning about usage; "May open in kestrel, checked during rewrite"; or your habit, "Your usual for large fixes" or "your usual … is not available". The tooltip of the habit line says what ZeroShot would have picked, and a click on it opens the Learning card. |
 | Undo pill (corner, after a launch) | For 8 seconds: where the session opened, **Undo**, and a cross that keeps the session. [What Undo does](#undo). |
 
 **Automatic check of the rewrite.** With Jev on, Jev also checks the rewrite of a task that reads as large or unclear, and the rewrite is corrected once if something was lost. It takes 12 seconds at most, inside the rewrite's 75. If it does not answer in time, the finished rewrite launches. To have every rewrite checked, set the default mode in Settings to "Always QA (needs Jev)". Without Jev that works as Translate.
@@ -30,6 +31,59 @@ Everything the [README](../README.md) leaves out. Paths are under `~/.config/her
 **The plan for a long text.** For a text longer than about 8,000 characters, the plan (which agent, how much effort, one agent or a team) is made from the first and the last 4,000 characters. A request typed between two pastes is not read for the plan, with the rewrite on or off, so put your request first. The text itself still goes to the agent, request included. That is the local router. With Jev on, Jev reads about the first 16,000 characters.
 
 **Other languages.** The local router reads English best. The same large request written in Japanese, Chinese, Korean or Arabic can get one agent and a lower effort where the English gets a team. What you pick in the dialog is never overridden, so pick the agent, model and effort yourself.
+
+## Save without launching
+
+Keeps what you typed and starts nothing: no session, no rewrite, no usage check, no request to a router, no line in History, and nothing learned.
+
+- **How.** The bookmark button beside the paperclip, `Cmd+Shift+S` on a Mac, or `Ctrl+Shift+S` elsewhere. Your text has to hold a letter or a digit, as for a launch.
+- **After it.** A toast says where the text went, the draft is cleared and the window closes. If the save fails, the draft stays and the dialog says why.
+- **While it runs** nothing launches, and the window stays open. What you type meanwhile is a new draft and stays in the box.
+- **Always on this computer.** With a paired machine as the target, the toast adds "(saved locally)".
+
+### The notes file
+
+Without a command of your own, the text is added at the end of `data/zeroshot/notes.md`:
+
+```text
+## 2026-12-31 14:05:09
+
+compare the two invoice exports by month
+
+Attachments:
+- /srv/reports/may.pdf
+```
+
+- **Limits.** 64 KB for one note and 960 KB for the file, because Herdr reads back no more than 1 MB. What does not fit is refused and never cut. When the file is full, move it somewhere else, and the next save starts a new one.
+- **Attached files** are listed by their path. A screenshot you pasted is copied to `data/zeroshot/notes-files/` first, because pasted screenshots are deleted after 7 days.
+- **Your own edits are safe.** The file is yours to edit. ZeroShot only adds to its end, and writes nothing when it cannot read it, or when it or its folder is a link.
+- **Undo.** For 8 seconds a pill in the corner offers **Undo**. It takes out exactly the note that was added and its copied screenshots, and brings the draft back. If you changed that note meanwhile, the file is left alone, the draft still comes back, and the toast says "Draft restored; notes.md was changed since saving".
+- **Who can read it.** You alone, by its file mode (`0600`; the folder is `0700`). It is plain text: secrets in it are not blanked. The modes are not set on Windows.
+- **Kept until you remove it.** **Forget everything** and updates leave it alone. [Removing the mod](#remove-it) deletes its folder, so move it first.
+
+### Your own save command
+
+Settings, the card "Save without launching", takes one line, for example:
+
+```text
+my-notes add -- {text}
+```
+
+Or write it in `zeroshot.json` as a list, one entry for each part:
+
+```json
+{ "saveCommand": ["my-notes", "add", "--", "{text}"] }
+```
+
+- **`{text}`** is where your text goes, as one argument. It has to be a part of its own: `--body={text}` is not filled in. Without it, the text is added as the last argument.
+- **Put `--` before it** if your program takes that as the end of its options. Without a `--`, a text that starts with a dash is refused, because the program could read it as an option.
+- **No shell.** The program is started directly, so pipes, redirects, `&&`, variables and aliases do not work, and Settings refuses an unquoted pipe or redirect. Quotation marks group words, as in `my-notes add --list "to do" -- {text}`. To use a pipe, put it in a script of your own and name that script. `~/` at the start of the program's path means your home folder on macOS and Linux.
+- **How it runs.** In your home folder on this computer, with the environment Herdr gives its programs, for 15 seconds at most. Exit code 0 is a save. Anything else keeps the draft. When the 15 seconds are over the program may still have saved the text, so look before you save again.
+- **Limits.** Up to 32 parts of 1,024 characters each. The text may be 64 KB, or 8 KB on Windows.
+- **No Undo,** because ZeroShot cannot know what the program did. Attached files are not handed over, and the toast says how many were left out.
+- **On Windows** a `.bat` or `.cmd` program is refused, and so is `cmd.exe`. A name without a folder is looked up on `PATH` and has to lead to an `.exe` or a `.com`. Nothing of this has been run there.
+- **The text can be seen while the program runs:** arguments stand in the process list, which other programs and, on most systems, other accounts can read. The notes file does not have this limit.
+- **A command that cannot be used,** because of a typing mistake in `zeroshot.json` for example, saves nowhere. The dialog and Settings say so until you correct it or press **Use notes.md**. It is never taken to mean the notes file. What you typed stays in the file until you set another command, also when you change something else in Settings. A settings file that cannot be read at all saves nowhere either, and a save pressed while the file is still being read waits for it.
 
 ## Undo
 
@@ -225,7 +279,12 @@ On macOS and Linux, ZeroShot tracks live subscription headroom for signed-in loc
 - **CLI version gate and zero-turn checks:** before calling `/usage`, ZeroShot checks the CLI version (`claude >= 2.1.169`, Antigravity `1.6.1`) and runs inside a fresh private `~/.zeroshot-rewrite/` folder requiring `num_turns === 0` and zero cost. Codex reads only a bounded 64 KB tail of its newest `event_msg` `token_count` rollout log entry. Any failed probe disables itself in memory until Re-check or Herdr restarts.
 - **Interactive reserve:** keeps a configurable share (default 25%, presets 0% / 15% / 25% / 35%) free for your own interactive chats, tapering smoothly down as the reset approaches. Unknown reset times hold the full reserve.
 - **Hand locks and typed words win:** if you picked an agent or typed `use claude`, ZeroShot never overrides it; it warns in the footer instead.
-- **Opt-in Auto-switch (off by default):** while off, Auto warns when the preferred agent is at reserve/limit and offers a one-click footer chip (`Switch to …`) for that launch only without changing habits. Turning Auto-switch on lets Auto move to another signed-in agent with headroom (or the soonest reset if all are limited).
+- **Auto-switch (on by default, "Auto-switch near limits" in Settings):** with the agent on Auto, a launch whose usual agent is at its reserve or limit goes to another one. That one has to be known as signed in and to have room, by a usage reading no older than 60 minutes and with no failed check since. With every agent limited, only one whose reset time is known in that way and sooner is taken. Otherwise the agent stays and the footer warns. An older reading, up to 24 hours, still offers the one-click `Switch to …` chip. More room elsewhere alone moves nothing. A weekly limit on one Claude model counts as Claude being limited.
+  - **Shown first:** the footer says, for example, "Claude Code at reserve, switched", with **Use Claude Code anyway** beside it. That click keeps the agent for this one launch. Neither the switch nor the click forms, confirms or ends a habit. What is on screen at Enter is what launches, and **Undo** works as after any launch.
+  - **After an update from 1.4.0:** that version wrote its "off" at every save, so it cannot be told from a no. The switch is turned on, and a line says once "ZeroShot now switches agents automatically when one hits its quota reserve.", with a **Turn off** link. Nothing switches before that line was on screen; until then `quotaNoticeShown` is `false` in `zeroshot.json`. Launching or closing the dialog counts as read. Typing does not, so the line stays while you write. An off you give from 1.5.0 on stays off.
+  - **With no settings file, or one from before 1.4.0,** it is on with no line. A file that cannot be read, or an entry of the wrong type, means off. Going back to 1.4.0 and saving there loses the mark: an off is then turned on again when you return, and the line comes once more.
+  - **While it is off,** Auto warns and offers a one-click footer chip (`Switch to …`) for that launch only.
+- **The rewrite never changes company:** with nobody named under `Who does the rewrite`, a rewrite agent at its reserve or limit is not asked. Your text launches as typed, and the toast gives the reason, such as "Claude Code is at your quota reserve". One you named there is still asked.
 - **Effort pacing (on by default):** steps built-in Auto effort down one notch when an agent is low on quota. Never overrides hand picks, typed words, or habits.
 - **Rate-limit cooldowns:** if a local rewrite hits a structured rate-limit error (such as `api_error_status: 429` or an anchored CLI limit line on `stderr`, never HTTP 529 overload and never raw `stdout` or echoed prompt text), that CLI enters a 15-minute in-memory cooldown, skipped cleanly on the next launch without switching the rewrite to another company (D36). Cooldowns end only on expiry or when you click Clear in Settings > **Agents and sign-in**. Raw usage readings and cooldowns stay in module memory only; only the frozen launch verdict may travel on the short-lived `zeroshot.request.v1` worker queue.
 
@@ -255,11 +314,105 @@ It also blanks some values that are not secrets, such as `CACHE_KEY=users-list`.
 
 ### Never sent by ZeroShot
 
-File contents, full paths, space and folder names, your launch history.
+File contents, full paths, space and folder names, your launch history, and what you save without launching.
 
 The rest of what it learned: the places your draft does not name, any place's path, nicknames you did not type, your habits, the default agent, and the learned file itself. The one thing that does go out is said above: which word of your draft is the name of one of your folders, and only when Jev or the rewrite is asked about it. Turn Places off and that stops too. What you type goes to the rewrite as before, project names you typed included.
 
 The agent you launch gets your prompt and the full paths of attached files. ZeroShot writes no path, nickname or learned note into that prompt. The agent runs in the folder it opens in and can see it. That is the agent's own doing from there on.
+
+## Command-line interface (`schema: 1`)
+
+Starts a launch, or saves a text, without the window. The flags, the JSON fields and the exit codes on this page are a contract: later versions may add some, and change or drop none (D107).
+
+```text
+node ~/.config/herdr-app/mods/zeroshot/cli.mjs [options] [--] <prompt>
+node ~/.config/herdr-app/mods/zeroshot/cli.mjs [options] -
+```
+
+- **Needs** Node 22 or newer and no `npm install`. The window itself needs no Node. Herdr has to be running, except for `--help`, `--version`, `--save` and a dry run, which then warns that it could not ask Herdr.
+- **The prompt** is every word that is not a flag, with a space between them. `-` reads it from standard input, and so does a call with no prompt when something is piped in: 512 KB at most. With `-` the input has as long as `--timeout` says, and the time for the launch starts after it. Without `-` it has 5 seconds, because nobody may be writing to that pipe.
+- **The agent, model and effort** are picked as in the window, with your settings, habits and default agent, unless you name them.
+
+### Flags
+
+| Flag | What it does |
+|---|---|
+| `--dry-run` | Prints the plan and the prompt. Launches nothing and writes no History. |
+| `--rewrite` | With `--dry-run` only: runs the rewrite too. Without it a dry run pays for none and says whether one is needed. |
+| `--save` | [Saves the text](#save-without-launching) instead of launching, as set up in Settings. |
+| `--json` | Prints one JSON object, errors included. |
+| `--timeout <sec>` | The longest wait, 5 to 120. Default 75. |
+| `-h`, `--help` | Prints the help. |
+| `-V`, `--version` | Prints the version. |
+| `--agent <id>` | The agent, such as `claude` or `codex`. A hand pick: quota never switches it. |
+| `--model <id>` | The model. |
+| `--effort <level>` | `auto`, `low`, `medium`, `high`, `xhigh` or `max`. |
+| `--mode <mode>` | `translate`, `raw` or `jev_qa`. Default: the one in Settings. |
+| `--no-yolo` | Leaves YOLO out for this launch when it is on in Settings. |
+| `--no-quota` | Does not check how much quota is left, so nothing is switched or paced. |
+| `--folder <path>` | The folder the agent starts in. Default: the folder you run the command in. `~/` at the start means your home folder, also in `--folder=~/x`. |
+| `--space <id or name>` | An open space. |
+| `--new-space <name>` | A new space with that name. |
+| `--machine <name>` | A paired machine. The checks and the rewrite run there. |
+| `--auto-place` | Lets a folder named anywhere in the prompt move the launch. |
+| `--no-auto-place` | Does not even move to a folder the prompt starts with. |
+| `--attach <path>` | Adds a file. Give it again for more, 8 at most. |
+| `--focus` | Shows the new tab. |
+| `--background` | Leaves the window as it is. The default, whatever Settings says. |
+| `--` | Everything after it is the prompt, also when it starts with a dash. |
+
+`--flag value` and `--flag=value` mean the same. A value that itself starts with a dash needs the second form. Refused, with exit code 2: an unknown flag before `--`, two flags that exclude each other, a flag with a value given twice (`--attach` may be), a value that does not fit, and `-` beside a prompt.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Done. |
+| `1` | It failed while running. A launch may have been asked for: read the message. |
+| `2` | Refused before anything was done. |
+
+With `--json` the error is in the object on standard output. Without it, it goes to standard error.
+
+### JSON fields
+
+Every launch, dry run, save and refusal prints all of these, in this order. A field that does not apply is `null`, `false` or an empty list.
+
+| Field | What it holds |
+|---|---|
+| `schema` | `1` |
+| `ok`, `exitCode`, `error` | Whether it worked, the exit code, and the reason if not |
+| `action` | `launch`, `dry-run` or `save` |
+| `dryRun` | `true` with `--dry-run` |
+| `agent`, `model`, `effort`, `mode` | What was picked |
+| `machine`, `folder` | Where it runs |
+| `spaceId`, `spaceName`, `tabId`, `tabTitle`, `terminal` | What Herdr opened, as far as it said. On a real launch `tabTitle` is `null`, and so is `spaceName` when a new space was named from the prompt: both hold words of the prompt. `--dry-run` fills both. |
+| `focusCommand` | The command that shows the session: `herdr-app do pane.focus --terminal <id>` |
+| `place` | `{ "name", "folder" }` of the place the launch moved to |
+| `placeSuggestion` | `{ "name", "folder" }` of a place the prompt may mean. The launch did not move. |
+| `rewriteNeeded`, `usedRewrite`, `rewriteFailure` | Whether the text called for a rewrite, whether one was used, and why not |
+| `quotaSwitchedFrom`, `quotaWarning` | The agent the auto-switch left, and what there is to say about quota |
+| `savedTo` | With `--save`: the notes file, or the program |
+| `warnings` | A list of sentences |
+| `finalPrompt` | Only for a dry run of a launch: the prompt the agent would get |
+| `saved`, `saveMode`, `target` | Only with `--save`, and then always: whether it was saved, `notes` or `command`, and where. The last two are `null` when the save was refused before that was known. |
+
+The prompt, or a part of it, is printed by `--dry-run` only, because output ends up in logs.
+
+### What differs from the window
+
+- **In the background** unless you give `--focus`.
+- **No Undo pill and no 2-second preview.** A prompt that starts with one of your places ("kestrel: fix the build") opens there, and the output says so first. Not with `--no-auto-place` or a flag that says where. A place named further on is only reported, as `placeSuggestion`, unless you give `--auto-place`. Every move is checked as in the window.
+- **No flag turns YOLO on.** Only Settings does.
+- **It teaches nothing.** Habits and places are used and never formed or confirmed. History gets its usual line.
+- **The auto-switch** works as in the window. After an update from 1.4.0 it waits until the window has shown its line.
+- **A dry run can still send your text.** With a System One router on in Settings, the blanked draft goes to it, because its answer is part of the plan.
+- **Nothing in `shared.json`** is read or written. An unsent draft in the window stays as it is.
+- **Programs start in your home folder** or in the rewrite's own folder, never in the folder you run the command in.
+- **The time.** `--timeout` covers everything up to the moment Herdr is asked. Then Herdr gets what is left, 5 to 30 seconds, and is asked once. If it does not answer, the message is "Timed out waiting for Herdr (the session may have started)." Look before you run it again.
+- **The length.** A prompt over about 120 KB once packed for Herdr, or 28 KB on Windows, is refused with exit code 2.
+- **Agents are looked for as programs.** One that is only an alias or a function in your shell is not found.
+- **Several at once.** Saves and launches that run in the same moment wait for each other's writes, so each note and each line of History is kept. A small lock file beside the notes or the history does that, for some milliseconds.
+- **With `--save`,** a settings file that cannot be read or a save command that cannot be used is refused with exit code 2. There is no Undo.
 
 ## Every program it runs
 
@@ -273,6 +426,8 @@ The agent you launch gets your prompt and the full paths of attached files. Zero
 | The agent itself | Your session, in a new tab or space | On launch |
 | `mkdir`, or `cmd` on Windows | Makes its data folder | First save |
 | `chmod` | Sets its data folder and its settings, draft, history and learned files readable by you alone. Not on Windows | When the dialog opens and after a write that makes a file |
+| `mkdir`, `chmod`, `cp`, `rm`, and a fixed `sh` script that checks for links. On Windows `cmd` and `powershell` | Writes `notes.md`, copies pasted screenshots beside it, and removes those copies again | When you save without launching, and on its **Undo** |
+| Your own save command. On Windows `where.exe` first, to find it | Gets the text you save, as one argument | When you save, and only if you set one |
 | `osascript`, `wl-paste`, `xclip` or `powershell` | Saves a pasted screenshot | When you paste an image |
 | `find` or `powershell` | Deletes pasted screenshots older than 7 days | When the dialog opens or you paste an image |
 | `sh` or `powershell` | Checks a saved draft's screenshots still exist; looks for the Jev key in your login shell | When the dialog opens |
@@ -294,6 +449,8 @@ ZeroShot adds no skip-permissions flag to a session unless you turn YOLO on in S
 | `data/zeroshot/draft.json` | Unsent text and attachment paths | Launch, closing the dialog empty, or 24 hours |
 | `data/zeroshot/history.jsonl` | Last 500 launches: time, which router answered, how long it took, its scores, one agent or a team, agent, model, effort, what you overrode. Never text, paths or titles | You remove it |
 | `data/zeroshot/pasted/` | Pasted screenshots | 7 days |
+| `data/zeroshot/notes.md` | What you saved without launching, as typed, with the date and the paths of attached files | You remove it. **Undo** takes out the note just added |
+| `data/zeroshot/notes-files/` | Copies of the pasted screenshots in those notes | The same |
 | `data/zeroshot/learned.json` | While learning is on, which is the default on macOS and Linux. Places (real path, name, nicknames, ticked or not, month last used), the Never use list, one short state for each kind of job and part (the value being tried, days running, the habit, two dates), the day it was last written, and this account's real home folder. Never draft text, a log of launches or a time of day. With only Habits on, that home folder is the one path in it | **Forget everything**, or you remove it. Single lines go by Remove, an unticked place after 13 months unused, a habit after 180 days unconfirmed |
 | `shared.json`, eight entries: `zeroshot.draft.v1`, `zeroshot.known-agents.v1`, `zeroshot.discovery.v2`, `zeroshot.request.v1`, `zeroshot.runner-job.v2`, `zeroshot.runner-win.v2`, `zeroshot.job-status.v1`, `zeroshot.worker-heartbeat.v1` | The unsent draft, which agents and models were found, and short-lived launch bookkeeping | Same as the draft; the rest is overwritten |
 
@@ -301,7 +458,7 @@ Outside `~/.config/herdr-app`: `~/.zeroshot-rewrite/`. Each rewrite gets a new e
 
 Read only: the key files listed under Jev. On Linux `~/.config/user-dirs.dirs`, to find the downloads folder, every time learning looks up real paths, which is at each opening of the dialog by default and with Habits on alone too (the table of programs above says when). Folders are never listed: for a place, only the real path of the folder itself is looked up.
 
-The data folder and the settings, draft, history and learned files are set readable by you alone. The data folder is made so before the learned file is first created. The code skips this on Windows, where nothing has been run.
+The data folder and the settings, draft, history, notes and learned files are set readable by you alone. The data folder is made so before the learned file is first created. The code skips this on Windows, where nothing has been run.
 
 ## Settings file
 
@@ -323,9 +480,13 @@ The data folder and the settings, draft, history and learned files are set reada
   "ollamaModel": "auto",
   "decisionOrder": ["typesafe", "cloudflare", "ollama"],
   "quotaEnabled": true,
-  "quotaAutoSwitch": false,
+  "quotaAutoSwitch": true,
   "quotaPaceEffort": true,
   "quotaReservePct": 25,
+  "quotaRules": 2,
+  "quotaNoticeShown": true,
+  "saveCommand": [],
+  "saveCommandInvalid": false,
   "authBypass": false,
   "slots": { "translator": "auto", "deep": "auto", "balanced": "auto", "fast": "auto" },
   "extraModels": [],
@@ -340,7 +501,7 @@ The data folder and the settings, draft, history and learned files are set reada
 }
 ```
 
-These are the values of a first start on macOS or Linux. On Windows both learning switches are `false`.
+These are the values of a first start on macOS or Linux. On Windows both learning switches and `quotaAutoSwitch` are `false`.
 
 - `defaultLaunchMode`: `translate`, `raw` or `jev_qa`, which Settings calls "Always QA (needs Jev)".
 - `translatorEffort`: how hard the rewrite thinks. `low`, `medium`, `high` or `xhigh`.
@@ -348,7 +509,11 @@ These are the values of a first start on macOS or Linux. On Windows both learnin
 - `cloudflareEnabled`, `cloudflareConsent`, `cloudflareModel`: Cloudflare Workers AI Clef (`"clef"` or `"clef-flash"`), off until both switches are `true` and credentials exist.
 - `ollamaEnabled`, `ollamaOrigin`, `ollamaModel`: Free local Clef via Ollama (`"auto"` or a `clef-flash:9b*` tag), active only while the resolved `OLLAMA_HOST` matches the pinned `ollamaOrigin`.
 - `decisionOrder`: ordered priority of `["typesafe", "cloudflare", "ollama"]`.
-- `quotaEnabled`, `quotaAutoSwitch`, `quotaPaceEffort`, `quotaReservePct`: live usage checks (macOS/Linux), opt-in cross-company Auto-switch (default `false`), built-in effort pacing on low headroom (default `true`), and tapering interactive reserve percentage (`0` to `50`, default `25`).
+- `quotaEnabled`, `quotaAutoSwitch`, `quotaPaceEffort`, `quotaReservePct`: live usage checks (macOS/Linux), the Auto-switch (default `true` on macOS and Linux), built-in effort pacing on low headroom (default `true`), and tapering interactive reserve percentage (`0` to `50`, default `25`).
+- `quotaRules`: which release's rules the auto-switch follows. `2` from 1.5.0 on: an off is an off. Without it, an off is read as the one 1.4.0 wrote by itself. To turn the switch off by hand, set `quotaAutoSwitch` to `false` and keep this at `2`.
+- `quotaNoticeShown`: `false` while the line about the auto-switch is still to be shown. Nothing switches until it is `true`.
+- `saveCommand`: your own save command as a list, or `[]` for the notes file. [Your own save command](#your-own-save-command).
+- `saveCommandInvalid`: `true` when the file held a save command that cannot be used. Nothing is saved until you correct it in Settings.
 - `authBypass`: set by Test & Continue, for agents signed in with an API key instead of a login.
 - `slots`: pin a model for a job. `translator` is the `Who does the rewrite` row: `auto` means same as the agent, otherwise a Claude Code or Pi model such as `claude:opus`; a value naming any other agent is read as `auto`. `deep` takes hard tasks and team leads, `balanced` everyday work, `fast` small fixes; write `claude:opus` or just a model name.
 - `learnPlaces`, `learnHabits`: the two learning switches, `true` or `false`. Anything else turns both off.
@@ -364,7 +529,7 @@ These are the values of a first start on macOS or Linux. On Windows both learnin
 
 ## Install by hand
 
-1. Get the release: `git clone --depth 1 --branch v1.4.0 https://github.com/zeroshotordie/herdr-zeroshot`
+1. Get the release: `git clone --depth 1 --branch v1.5.0 https://github.com/zeroshotordie/herdr-zeroshot`
 2. Copy its `mods/zeroshot/` folder into `~/.config/herdr-app/mods/`.
 3. Add the shortcut line from its `keys.json` to yours, under `global`: `"cmd-i": "mod.open:zeroshot"`.
 
@@ -372,12 +537,14 @@ Herdr picks up both without a restart.
 
 ## Remove it
 
-Delete, under `~/.config/herdr-app`:
+**First move your notes.** What you saved without launching is in `data/zeroshot/notes.md` and `data/zeroshot/notes-files/`. Step 4 deletes both. Move them somewhere safe before you start.
+
+Then delete, under `~/.config/herdr-app`:
 
 1. `mods/zeroshot/`
 2. the `mod.open:zeroshot` line in `keys.json`
 3. `zeroshot.json`
-4. `data/zeroshot/`, which holds the learned file too
+4. `data/zeroshot/`, which holds the learned file and your notes too
 5. every entry starting `zeroshot.` in `shared.json`
 
 And outside it:
@@ -399,7 +566,7 @@ Built, used and tested on a Mac.
 
 ## Releases
 
-Install by tag. `v1.4.0` is current. 1.0.0 and 1.0.1 are withdrawn: if you installed either, update to 1.4.0. What changed in each: [CHANGELOG.md](../CHANGELOG.md). What the review before 1.1.0 found, by number: [security-review.md](security-review.md). The rules made from it: [decisions.md](decisions.md).
+Install by tag. `v1.5.0` is current. 1.0.0 and 1.0.1 are withdrawn: if you installed either, update to 1.5.0. What changed in each: [CHANGELOG.md](../CHANGELOG.md). What the review before 1.1.0 found, by number: [security-review.md](security-review.md). The rules made from it: [decisions.md](decisions.md).
 
 ## Development
 

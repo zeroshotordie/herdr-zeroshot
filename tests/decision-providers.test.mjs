@@ -10,6 +10,7 @@ const jevCore = await importMod("jev-core.js");
 const submitCore = await importMod("submit-core.js");
 const rewritePipeline = await importMod("rewrite-pipeline.js");
 const catalog = await importMod("catalog.js");
+const { DISPLAY_NAME } = await importMod("brand.js");
 
 const sandbox = createModSandbox("decision-providers");
 test.after(sandbox.cleanup);
@@ -637,5 +638,9 @@ test("submit-core: consent notices for Cloudflare, Ollama (local vs remote + har
   assert.match(submitCore.ollamaRoutingNotice("http://127.0.0.1:11434", true), /Drafts stay local/);
   assert.match(submitCore.ollamaRoutingNotice("https://ollama.example.com", false), /https:\/\/ollama\.example\.com/);
   assert.match(submitCore.ollamaRoutingNotice("https://ollama.example.com", false), /sends scrubbed drafts there/i);
-  assert.match(submitCore.QUOTA_AUTOSWITCH_NOTICE, /another company's agent/);
+  assert.match(submitCore.QUOTA_AUTOSWITCH_NOTICE, /^On by default when Agent is Auto/);
+  assert.match(submitCore.QUOTA_AUTOSWITCH_NOTICE, /never overridden/);
+  assert.match(submitCore.QUOTA_AUTOSWITCH_NOTICE, /Turn off to show a switch button instead/);
+  assert.match(submitCore.QUOTA_MIGRATION_NOTICE, /now switches agents automatically/);
+  assert.ok(submitCore.QUOTA_MIGRATION_NOTICE.startsWith(DISPLAY_NAME), "the line is from the mod, by its name");
 });

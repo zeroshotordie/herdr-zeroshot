@@ -6,6 +6,10 @@ import { cleanLabel, normalizeLaunchMode } from "./catalog.js";
 import { LEARN_START_BUILTIN } from "./config-core.js";
 import { activeHabit, HABIT_PARTS, habitStatus, LEARN_LIMITS, nameKey, placeLabel, placeStatus } from "./learn-core.js";
 import { SCRUB_MAX_CHARS } from "./rewrite-core.js";
+import { hasLaunchableText } from "./save-core.js";
+
+// Whether there is something to act on is one rule, for a launch and for a save.
+export { hasLaunchableText };
 
 // ---- Cloud routing consent ----
 //
@@ -23,7 +27,10 @@ export const OLLAMA_REQUIREMENTS_NOTE =
   "Minimum hardware: Ollama 0.40.1+, ~11-12 GB disk, and Apple Silicon (16 GB+ memory, 24 GB+ comfortable) or a 12+ GB GPU. CPU-only laptops will time out at 15s (use Cloudflare Workers AI's free daily tier instead). Local Clef Flash handles routing only (folder checks and rewrite QA stay on TypeSafe Jev), takes several seconds per prompt, and may under-rate complex tasks compared to TypeSafe Jev.";
 
 export const QUOTA_AUTOSWITCH_NOTICE =
-  "Off by default so Auto never sends a prompt to another company's agent without your OK. While off, ZeroShot warns in the footer and offers a one-click switch. Locked picks are always honored.";
+  "On by default when Agent is Auto: switches to another signed-in agent with measured headroom when the chosen agent hits reserve or limit, shown before launch and undoable after. Locked picks, typed agent words and your rewrite choice are never overridden. Turn off to show a switch button instead.";
+
+/** Said once to someone whose settings come from 1.4.0, beside a "Turn off" link (D104). */
+export const QUOTA_MIGRATION_NOTICE = `${DISPLAY_NAME} now switches agents automatically when one hits its quota reserve.`;
 
 /**
  * Plain-English disclosure for Ollama Clef, naming the exact host when non-loopback (P0-2, D100).
@@ -134,21 +141,12 @@ export function longTextNotice(text) {
 // a launch, and whether the answer of an earlier launch still counts.
 
 /**
- * There is something to act on: at least one letter or digit. Blanks, zero-width characters and
- * punctuation alone used to start a session with nothing to do (RT-13).
- * @param {unknown} text what is in the box; anything but a string counts as its text form
- * @returns {boolean}
- */
-export function hasLaunchableText(text) {
-  return /[\p{L}\p{N}]/u.test(String(text ?? ""));
-}
-
-/**
  * What the dialog knows at a press of Enter or a launch button.
  * @typedef {object} DialogAtPress
  * @property {unknown} text what is in the box
  * @property {boolean} [noAgentsInstalled]
  * @property {boolean} [submitting] a launch is on its way
+ * @property {boolean} [saving] the draft is being saved without a launch
  * @property {string | null} [jobId] that launch's id
  * @property {boolean} [rawInFlight] that launch is a raw one
  * @property {string | null} [machine] the machine the launch is for; null for this one
@@ -177,7 +175,7 @@ const refused = (error) => ({ go: false, error });
 
 /**
  * @param {DialogAtPress} dialog what the dialog knows at the press: `text`, `noAgentsInstalled`, `submitting` (a
- *   launch is on its way), that launch's `jobId` and whether it is a raw one (`rawInFlight`), `machine` and `machineState` (null when the
+ *   launch is on its way), `saving` (a save without a launch is), that launch's `jobId` and whether it is a raw one (`rawInFlight`), `machine` and `machineState` (null when the
  *   target can be reached, else "connecting" or another word for not reachable), `allSignedOut`
  * @param {{ forceRaw?: boolean }} [how] `forceRaw` for "Launch Raw Now"
  * @param {() => string | null} [newJobId] makes the id of a new launch
@@ -186,6 +184,8 @@ const refused = (error) => ({ go: false, error });
  */
 export function decideLaunch(dialog, { forceRaw = false } = {}, newJobId = () => null) {
   if (dialog.noAgentsInstalled) return DROPPED;
+  // One press does one thing: text that is being saved is not launched as well.
+  if (dialog.saving) return DROPPED;
   // One launch per press: Enter again while a launch is on its way does nothing, and neither does
   // "Launch Raw Now" while a raw launch is on its way.
   if (dialog.submitting && (!forceRaw || dialog.rawInFlight)) return DROPPED;

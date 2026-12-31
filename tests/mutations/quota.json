@@ -122,22 +122,22 @@
     {
       "id": "QT18",
       "file": "jev-core.js",
-      "find": "    quotaAutoSwitch &&\n    !manualHarness &&\n    !promptExplicitAgent &&",
-      "replace": "    quotaAutoSwitch &&\n    !promptExplicitAgent &&",
+      "find": "    !manualHarness && !promptExplicitAgent && !typedHere?.harness && !quotaFrozen && !quotaSwitchChip;",
+      "replace": "    !promptExplicitAgent && !typedHere?.harness && !quotaFrozen && !quotaSwitchChip;",
       "what": "quota auto-switch overrides a hand-locked agent"
     },
     {
       "id": "QT19",
       "file": "jev-core.js",
-      "find": "    !manualHarness &&\n    !promptExplicitAgent &&\n    !typedHere?.harness &&",
-      "replace": "    !manualHarness &&\n    !typedHere?.harness &&",
+      "find": "    !manualHarness && !promptExplicitAgent && !typedHere?.harness && !quotaFrozen && !quotaSwitchChip;",
+      "replace": "    !manualHarness && !typedHere?.harness && !quotaFrozen && !quotaSwitchChip;",
       "what": "quota auto-switch overrides a typed agent directive"
     },
     {
       "id": "QT20",
       "file": "jev-core.js",
-      "find": "  const canQuotaAutoSwitch =\n    quotaAutoSwitch &&\n    !manualHarness &&",
-      "replace": "  const canQuotaAutoSwitch =\n    !manualHarness &&",
+      "find": "    quotaAutoSwitch && pickedByAuto && quota.stayHarness !== chosenHarness && routableIds.length > 1;",
+      "replace": "    pickedByAuto && quota.stayHarness !== chosenHarness && routableIds.length > 1;",
       "what": "quota auto-switch switches companies silently when disabled"
     },
     {
@@ -220,9 +220,9 @@
     {
       "id": "QT32",
       "file": "jev-core.js",
-      "find": "      if (soonest.id !== chosenHarness) {\n        quotaSwitchedFrom = chosenHarness;\n        chosenHarness = soonest.id;\n        pickSources.harness = \"quota\";",
-      "replace": "      if (soonest.id !== chosenHarness) {\n        chosenHarness = soonest.id;",
-      "what": "all-limited auto-switch keeps old habit source and reason after switching agent"
+      "find": "      quotaSwitchedFrom = chosenHarness;\n      chosenHarness = pickBestAffinity(better, { useHeadroom: true, preferSoonest: allQuotaLimited }).id;\n      pickSources.harness = \"quota\";",
+      "replace": "      quotaSwitchedFrom = chosenHarness;\n      chosenHarness = pickBestAffinity(better, { useHeadroom: true, preferSoonest: allQuotaLimited }).id;",
+      "what": "an agent quota switched to keeps the old habit source after the switch"
     },
     {
       "id": "QT33",
@@ -230,6 +230,363 @@
       "find": "    if (hasScoped && this.model === \"auto\" && plan.harness === \"claude\" && plan.model?.id) {",
       "replace": "    if (false) {",
       "what": "recomputePlan fails to re-evaluate Claude scoped weekly limit for the auto-routed model family"
+    },
+    {
+      "id": "QT34",
+      "file": "jev-core.js",
+      "find": "    quotaAutoSwitch && pickedByAuto && quota.stayHarness !== chosenHarness && routableIds.length > 1;",
+      "replace": "    quotaAutoSwitch && pickedByAuto && routableIds.length > 1;",
+      "what": "an agent kept for this launch is switched away from all the same"
+    },
+    {
+      "id": "QT35",
+      "file": "jev-core.js",
+      "find": "authMap?.[id]?.status === \"ready\");\n    /** @param",
+      "replace": "authMap?.[id]?.status !== \"x\");\n    /** @param",
+      "what": "quota auto-switch goes to an agent whose sign-in is not known"
+    },
+    {
+      "id": "QT36",
+      "file": "jev-core.js",
+      "find": "[\"available\", \"low\"].includes(quotaStateOf(id)?.status)",
+      "replace": "![\"reserved\", \"exhausted\"].includes(quotaStateOf(id)?.status)",
+      "what": "quota auto-switch goes to an agent whose usage was never read"
+    },
+    {
+      "id": "QT37",
+      "file": "jev-core.js",
+      "find": "roomAt(id) < roomAt(chosenHarness)",
+      "replace": "roomAt(id) <= roomAt(chosenHarness)",
+      "what": "all-limited auto-switch moves to an agent that is not free any sooner"
+    },
+    {
+      "id": "QT38",
+      "file": "jev-core.js",
+      "find": "Number.isFinite(at) ? at : Number.POSITIVE_INFINITY;\n    };",
+      "replace": "Number.isFinite(at) ? at : 0;\n    };",
+      "what": "an unknown reset time counts as the soonest"
+    },
+    {
+      "id": "QT39",
+      "file": "jev-core.js",
+      "find": "  if (canQuotaAutoSwitch && quotaLimited(chosenHarness)) {",
+      "replace": "  if (canQuotaAutoSwitch) {",
+      "what": "auto-switch leaves an agent that has room for one with more"
+    },
+    {
+      "id": "QT40",
+      "file": "jev-core.js",
+      "find": "  if (keptForThisLaunch) {\n    pickSources.harness = \"quota\";",
+      "replace": "  if (keptForThisLaunch) {",
+      "what": "keeping an agent for one launch counts towards a habit"
+    },
+    {
+      "id": "QT41",
+      "file": "jev-core.js",
+      "find": "      !keptForThisLaunch &&\n",
+      "replace": "",
+      "what": "the switch button comes back for an agent the person just chose to keep"
+    },
+    {
+      "id": "QT42",
+      "file": "jev-core.js",
+      "find": "quotaStaySuggestion = { harness: chosenHarness, reason };",
+      "replace": "quotaStaySuggestion = null;",
+      "what": "after an auto-switch nothing offers the way back"
+    },
+    {
+      "id": "QT43",
+      "file": "config-core.js",
+      "find": "if (malformed) return settled(false, true);",
+      "replace": "if (malformed) return settled(true, true);",
+      "what": "a malformed auto-switch entry turns switching on"
+    },
+    {
+      "id": "QT44",
+      "file": "config-core.js",
+      "find": "return settled(true, config.quotaAutoSwitch);",
+      "replace": "return settled(true, true);",
+      "what": "an old off is turned on without the line that says so"
+    },
+    {
+      "id": "QT45",
+      "file": "config-core.js",
+      "find": "return settled(config.quotaAutoSwitch, !stillToShow);",
+      "replace": "return settled(config.quotaAutoSwitch, true);",
+      "what": "a save of another setting lets the auto-switch act before its line was shown"
+    },
+    {
+      "id": "QT46",
+      "file": "config-core.js",
+      "find": "return config?.quotaAutoSwitch === true && config?.quotaNoticeShown === true;",
+      "replace": "return config?.quotaAutoSwitch === true;",
+      "what": "the auto-switch acts before the line about it was shown"
+    },
+    {
+      "id": "QT47",
+      "file": "config-core.js",
+      "find": "      !save.ok || (saveCommand.length === 0 && has(\"saveCommandInvalid\") && obj.saveCommandInvalid === true),",
+      "replace": "      !save.ok,",
+      "what": "a save command that cannot be used silently becomes the notes file after another save"
+    },
+    {
+      "id": "QT48",
+      "file": "quota-core.js",
+      "find": "  if (slots?.translator && slots.translator !== \"auto\") return null;",
+      "replace": "",
+      "what": "a rewrite agent named in Settings is skipped for quota"
+    },
+    {
+      "id": "QT49",
+      "file": "quota-core.js",
+      "find": "  if (state?.status !== \"reserved\" && state?.status !== \"exhausted\") return null;",
+      "replace": "  if (state?.status !== \"exhausted\") return null;",
+      "what": "the rewrite eats into the reserve"
+    },
+    {
+      "id": "QT50",
+      "file": "rewrite-pipeline.js",
+      "find": "limitAtEnter?.harness === translatorSpec.candidates[0] ? limitAtEnter : null;",
+      "replace": "limitAtEnter ? limitAtEnter : null;",
+      "what": "a limit found for one agent stops the rewrite of another"
+    },
+    {
+      "id": "QT51",
+      "file": "channel.js",
+      "find": "  if (limitedAgent && limitedReason) out.translatorLimited",
+      "replace": "  if (limitedAgent) out.translatorLimited",
+      "what": "a rewrite limit without a reason reaches the worker"
+    },
+    {
+      "id": "QT52",
+      "file": "submit-core.js",
+      "find": "  if (dialog.saving) return DROPPED;\n",
+      "replace": "",
+      "what": "Enter launches the text that is being saved"
+    },
+    {
+      "id": "QT53",
+      "file": "config-core.js",
+      "find": "learnPlaces: false, learnHabits: false, quotaAutoSwitch: false };",
+      "replace": "learnPlaces: false, learnHabits: false };",
+      "what": "Windows, or a damaged file, keeps the auto-switch on"
+    },
+    {
+      "id": "QT54",
+      "file": "main.js",
+      "find": "autoSwitch: quotaAutoSwitchEffective(this.config),",
+      "replace": "autoSwitch: this.config.quotaAutoSwitch === true,",
+      "what": "the dialog switches agents before its line about it was shown"
+    },
+    {
+      "id": "QT55",
+      "file": "main.js",
+      "find": "autoSwitch: quotaAutoSwitchEffective(/** @type {import(\"./config-core.js\").Config} */ (cfg)),",
+      "replace": "autoSwitch: cfg.quotaAutoSwitch === true,",
+      "what": "the sidebar worker switches agents before the line about it was shown"
+    },
+    {
+      "id": "QT56",
+      "file": "main.js",
+      "find": "    this.routePlan = this.planAtEnter();\n",
+      "replace": "",
+      "what": "a usage reading that comes in late launches an agent nobody was shown"
+    },
+    {
+      "id": "QT57",
+      "file": "main.js",
+      "find": "return now.quotaSwitchedFrom || shown.quotaSwitchedFrom ? shown : now;",
+      "replace": "return now.quotaSwitchedFrom ? shown : now;",
+      "what": "a late reading takes back the switch that was on screen"
+    },
+    {
+      "id": "QT58",
+      "file": "main.js",
+      "find": " || this.shownPlanFor !== this.routeQuestion()) return now;",
+      "replace": ") return now;",
+      "what": "Enter launches the route of an earlier text"
+    },
+    {
+      "id": "QT59",
+      "file": "main.js",
+      "find": "quotaSwitchHarness, quotaStayHarness]);",
+      "replace": "quotaSwitchHarness]);",
+      "what": "a click on Use it anyway just before Enter does not count"
+    },
+    {
+      "id": "QT60",
+      "file": "main.js",
+      "find": "if (!this.quotaNoticeDrawn || this.config.quotaNoticeShown === true) return false;",
+      "replace": "if (this.config.quotaNoticeShown === true) return false;",
+      "what": "the line about the auto-switch counts as read though it was never on screen"
+    },
+    {
+      "id": "QT61",
+      "file": "main.js",
+      "find": "      this.config.quotaNoticeShown !== true &&\n      this.config.quotaEnabled &&\n",
+      "replace": "      this.config.quotaNoticeShown !== true &&\n",
+      "what": "the auto-switch is announced to someone for whom it cannot act"
+    },
+    {
+      "id": "QT62",
+      "file": "main.js",
+      "find": "const patch = { quotaAutoSwitch: false, quotaRules: QUOTA_RULES_VERSION, quotaNoticeShown: true };",
+      "replace": "const patch = { quotaRules: QUOTA_RULES_VERSION, quotaNoticeShown: true };",
+      "what": "Turn off beside the line leaves the auto-switch on"
+    },
+    {
+      "id": "QT63",
+      "file": "main.js",
+      "find": "const patch = { quotaAutoSwitch: false, quotaRules: QUOTA_RULES_VERSION, quotaNoticeShown: true };",
+      "replace": "const patch = { quotaAutoSwitch: false, quotaRules: QUOTA_RULES_VERSION };",
+      "what": "Turn off beside the line is not remembered as an answer"
+    },
+    {
+      "id": "QT64",
+      "file": "main.js",
+      "find": "...this.quotaNoticePatch };",
+      "replace": "};",
+      "what": "an answer to the line is lost when the window closes at once"
+    },
+    {
+      "id": "QT65",
+      "file": "main.js",
+      "find": "                  quotaNoticeShown: true,\n                },\n                cx,",
+      "replace": "                },\n                cx,",
+      "what": "the auto-switch turned on by hand in Settings does nothing"
+    },
+    {
+      "id": "QT66",
+      "file": "main.js",
+      "find": "this.quotaStayHarness = picks.quotaStayHarness ?? null;",
+      "replace": "this.quotaStayHarness = null;",
+      "what": "Undo forgets that the person chose to keep the agent"
+    },
+    {
+      "id": "QT67",
+      "file": "main.js",
+      "find": "    this.quotaStayHarness = null;\n    this.shownPlan = null;\n    this.error",
+      "replace": "    this.shownPlan = null;\n    this.error",
+      "what": "Use it anyway holds for the next launch too"
+    },
+    {
+      "id": "QT68",
+      "file": "main.js",
+      "find": "    if (\"quotaEnabled\" in patch || \"quotaAutoSwitch\" in patch) this.quotaStayHarness = null;\n",
+      "replace": "",
+      "what": "Use it anyway outlives the checks it was an answer to"
+    },
+    {
+      "id": "QT69",
+      "file": "main.js",
+      "find": "            this.quotaStayHarness = stay.harness;\n",
+      "replace": "            this.harness = stay.harness;\n",
+      "what": "Use it anyway locks the agent for good"
+    },
+    {
+      "id": "QT70",
+      "file": "main.js",
+      "find": "return spec.candidates.length > 0 && !this.translatorLimitedNow(spec);",
+      "replace": "return spec.candidates.length > 0;",
+      "what": "the footer promises a check of the folder by a rewrite that will not run"
+    },
+    {
+      "id": "QT71",
+      "file": "main.js",
+      "find": "const rewrites = gate.translate && !job.quotaVerdict?.translatorLimited;",
+      "replace": "const rewrites = gate.translate;",
+      "what": "a window opens and waits for a rewrite that will not run"
+    },
+    {
+      "id": "QT72",
+      "file": "main.js",
+      "find": "stayHarness: req.quotaStayHarness ?? null,",
+      "replace": "stayHarness: null,",
+      "what": "the sidebar worker switches away from an agent the person chose to keep"
+    },
+    {
+      "id": "QT73",
+      "file": "main.js",
+      "find": "if (quotaChip && hint?.kind === \"chip\") {",
+      "replace": "if (false) {",
+      "what": "the button for the named folder disappears when an agent is at its limit"
+    },
+    {
+      "id": "QT74",
+      "file": "channel.js",
+      "find": "  if (quotaStayHarness) fields.quotaStayHarness = quotaStayHarness;\n",
+      "replace": "",
+      "what": "the choice to keep an agent is lost on the way to the sidebar worker"
+    },
+    {
+      "id": "QT75",
+      "file": "config-core.js",
+      "find": "  if (!has(\"quotaAutoSwitch\") && !has(\"quotaRules\")) return settled(true, true);",
+      "replace": "  if (!has(\"quotaAutoSwitch\") && !has(\"quotaRules\")) return settled(true, false);",
+      "what": "someone new is told about a change that never happened for them"
+    },
+    {
+      "id": "QT76",
+      "file": "quota-core.js",
+      "find": "autoSwitchMaxAgeSec: 60 * 60,",
+      "replace": "autoSwitchMaxAgeSec: 24 * 60 * 60,",
+      "what": "a reading 20 hours old moves a launch to another company"
+    },
+    {
+      "id": "QT77",
+      "file": "quota-core.js",
+      "find": "state.ageSec <= QUOTA_LIMITS.autoSwitchMaxAgeSec",
+      "replace": "state.ageSec < QUOTA_LIMITS.autoSwitchMaxAgeSec",
+      "what": "a reading of exactly an hour no longer counts"
+    },
+    {
+      "id": "QT78",
+      "file": "quota-core.js",
+      "find": "if (!state || state.failureCode || state.kept === true) return false;",
+      "replace": "if (!state || state.kept === true) return false;",
+      "what": "a reading from a failed check moves a launch"
+    },
+    {
+      "id": "QT79",
+      "file": "quota-core.js",
+      "find": "if (!state || state.failureCode || state.kept === true) return false;",
+      "replace": "if (!state || state.failureCode) return false;",
+      "what": "a reading kept after a failed check moves a launch"
+    },
+    {
+      "id": "QT80",
+      "file": "jev-core.js",
+      "find": "signedIn.filter((id) => isFreshHere(id) && [\"available\"",
+      "replace": "signedIn.filter((id) => [\"available\"",
+      "what": "the auto-switch takes an agent whose room was read long ago"
+    },
+    {
+      "id": "QT81",
+      "file": "jev-core.js",
+      "find": "(isCoolingDown(id) || isFreshHere(id)) && roomAt(id)",
+      "replace": "roomAt(id)",
+      "what": "with every agent limited an old reading says who is free again sooner"
+    },
+    {
+      "id": "QT82",
+      "file": "jev-core.js",
+      "find": "(isCoolingDown(id) || isFreshHere(id)) && roomAt(id)",
+      "replace": "isFreshHere(id) && roomAt(id)",
+      "what": "the end of a cooldown does not count without a usage reading"
+    },
+    {
+      "id": "QT83",
+      "file": "main.js",
+      "find": "      if (!this.isCheck) {\n        this.syncDraft(cx);\n        this.followDraft();",
+      "replace": "      if (!this.isCheck) {\n        this.readQuotaNotice(cx);\n        this.syncDraft(cx);\n        this.followDraft();",
+      "what": "the line about the auto-switch goes with the first letter typed"
+    },
+    {
+      "id": "QT84",
+      "file": "quota-core.js",
+      "find": "    kept: current?.kept === true,\n    coolingDown: false,\n    failureCode",
+      "replace": "    coolingDown: false,\n    failureCode",
+      "what": "an evaluated reading does not say that it was kept after a failed check"
     }
   ]
 }

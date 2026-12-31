@@ -15,6 +15,8 @@ export const RULE_MODULES = [
   "place-core.js",
   "quota-core.js",
   "decision-core.js",
+  "save-core.js",
+  "cli-core.js",
 ];
 
 const MODES = ["single", "orchestrator", "team_lead"];
@@ -156,6 +158,70 @@ export const RULES = {
     if (host.ok && !host.loopback) {
       expect(String(host.origin).startsWith("https://"), "non-loopback Ollama host allowed without https://");
     }
+  },
+
+  "a save command that is accepted reads back the same from its own line": (mods, text) => {
+    for (const argv of [["jot", text], [text], ["jot", "--", "{text}", text]]) {
+      const checked = mods.validateSaveArgv(argv);
+      if (!checked.ok) continue;
+      const again = mods.parseSaveCommand(mods.formatSaveCommand(argv));
+      expect(JSON.stringify(again.argv) === JSON.stringify(argv), `read back as ${JSON.stringify(again)}`);
+    }
+    const typed = mods.parseSaveCommand(text);
+    if (typed.ok) expect(mods.validateSaveArgv(typed.argv).ok, "a typed command was accepted that the check refuses");
+    else expect(typeof typed.error === "string" && typed.error.length > 0, "a refused command says nothing");
+  },
+
+  "a draft reaches the save command whole, as one argument, or not at all": (mods, text) => {
+    for (const platform of ["macos", "windows"]) {
+      const spec = mods.buildSaveExecSpec(["jot", "--", "{text}"], text, { platform });
+      expect(spec.ok || spec.error.length > 0, "a refused save says nothing");
+      const sent = text.split("\0").join("").trim();
+      if (spec.ok) expect(spec.args.length === 2 && spec.args[1] === sent, "the draft was changed on its way");
+      else expect(!mods.hasLaunchableText(text) || sent.length > 2048, `refused: ${spec.error}`);
+    }
+  },
+
+  "a note goes into the notes file whole, and Undo leaves the file as it was": (mods, text) => {
+    const note = mods.formatBuiltInNote(text, { attachments: [text], now: 1798459200000 });
+    expect(note.ok || note.error.length > 0, "a refused note says nothing");
+    if (!note.ok) return;
+    expect(note.block.includes(text.split("\0").join("").trim()), "the note is not the draft");
+    for (const before of ["", text, `${text}\n`, note.block]) {
+      const after = mods.appendNoteContent(before, note.block);
+      if (!after.ok) continue;
+      expect(after.text.startsWith(before) && after.text.endsWith(note.block), "what was there has changed");
+      const undone = mods.removeBuiltInNote(after.text, note.block);
+      // All that may differ is the line break that ends the file.
+      expect(undone.ok && undone.text.replace(/\n+$/, "") === before.replace(/\n+$/, ""), "Undo changed the file");
+    }
+  },
+
+  "the command line launches the text it was given or refuses, and never throws": (mods, text) => {
+    const marked = mods.parseCliArgs(["--json", "--", text]);
+    expect(marked.ok && marked.opts.prompt === text && marked.opts.json, "text after -- was read as an option");
+    const bare = mods.parseCliArgs([text]);
+    expect(bare.ok || (bare.exitCode === 2 && bare.opts === null), "a refusal is not exit code 2");
+    if (bare.ok && !text.startsWith("-")) expect(bare.opts.prompt === text, "the prompt was changed");
+    for (const flag of ["--agent", "--model", "--folder", "--timeout"]) {
+      const { ok, error } = mods.parseCliArgs([flag, text, "x"]);
+      expect(ok || !/[\r\n]/.test(error), "an error has a line break");
+    }
+  },
+
+  "the command line prints one line of JSON, and the prompt only for a dry run": (mods, text) => {
+    const result = { ok: true, terminal: text, spaceName: text, tabTitle: text, finalPrompt: `marigold ${text}` };
+    const line = mods.formatCliOutput(result, { json: true });
+    expect(line.endsWith("\n") && !line.slice(0, -1).includes("\n"), "the JSON is not on one line");
+    const printed = JSON.parse(line);
+    expect(!("finalPrompt" in printed), "a launch printed its prompt");
+    expect(printed.terminal === null || /^[A-Za-z0-9._:-]+$/.test(printed.terminal), "an odd terminal id was printed");
+    const dry = JSON.parse(mods.formatCliOutput({ ...result, dryRun: true }, { json: true }));
+    expect(dry.finalPrompt === result.finalPrompt, "a dry run does not print the prompt as it is");
+    const rows = mods.formatCliOutput(result).split("\n");
+    expect(rows.length <= 6, "a name took more than one line");
+    const said = mods.parseHerdrDoResult(text, text, 1);
+    expect(!said.ok && said.error.length > 0 && !/[\r\n]/.test(said.error), "a failed call says nothing readable");
   },
 
   "a tab title already taken gets a number, on one line": (mods, text) => {

@@ -16,7 +16,7 @@ import {
 } from "./catalog.js";
 import { filterRoutableHarnesses, parseSlotPin, resolveSlotModelForHarness } from "./discovery-core.js";
 import { LEARN_LIMITS } from "./learn-core.js";
-import { formatQuotaWarning, paceEffortForQuota } from "./quota-core.js";
+import { formatQuotaWarning, isFreshForAutoSwitch, paceEffortForQuota } from "./quota-core.js";
 import { sanitizeForNetwork } from "./rewrite-core.js";
 
 /**
@@ -119,9 +119,11 @@ import { sanitizeForNetwork } from "./rewrite-core.js";
  * Quota context handed to decideRouteFromSignals().
  * @typedef {object} QuotaRouteOptions
  * @property {Map<string, import("./quota-core.js").AgentQuotaState> | Record<string, import("./quota-core.js").AgentQuotaState> | null} [states]
- * @property {boolean} [autoSwitch] opt-in cross-company switch on Auto when preferred agent is at reserve/limit
+ * @property {boolean} [autoSwitch] cross-company switch on Auto when the chosen agent is at its reserve or limit
  * @property {boolean} [paceEffort] step Auto effort down one level when agent is low on quota
  * @property {string | null} [switchHarness] one-launch switch chosen via the footer quota chip (not a hand lock)
+ * @property {string | null} [stayHarness] the agent the person keeps for one launch although it is at its
+ *   reserve or limit. It holds only while Auto picks that agent, and never picks it.
  * @property {import("./quota-core.js").FrozenQuotaVerdict | null} [frozenVerdict] frozen at Enter
  */
 
@@ -133,6 +135,8 @@ import { sanitizeForNetwork } from "./rewrite-core.js";
  * @property {string | null} quotaWarning
  * @property {string | null} quotaSwitchedFrom
  * @property {{ harness: string, label: string } | null} quotaSwitchSuggestion
+ * @property {{ harness: string, reason: string } | null} quotaStaySuggestion the agent this very
+ *   routing switched away from, and why: what "use it anyway" goes back to
  * @property {string | null} quotaPacedFrom
  * @property {string} quotaNote
  */
@@ -1146,7 +1150,6 @@ export function decideRouteFromSignals(
       : null;
   /** @type {string | null} */
   let quotaSwitchedFrom = quotaFrozen?.switchedFrom ?? null;
-  let allQuotaLimited = false;
 
   // Uncertain middle-band / bimodal flags (meaningful especially for Jev's calibrated probabilities).
   const uncertainSignals = [];
@@ -1316,7 +1319,9 @@ export function decideRouteFromSignals(
     }
   }
 
+  /** @type {string} */
   let chosenHarness;
+  /** @type {string} */
   let harnessReason;
 
   /**
@@ -1436,39 +1441,53 @@ export function decideRouteFromSignals(
     harnessReason = `closest match among the agents ready (${harnessById(bestId, installed).short} ${bestScore.toFixed(2)}${skippedNote})`;
   }
 
-  // Opt-in quota-aware Auto-switch (D98): never overrides manual lock, typed agent, frozen verdict, or 1-click chip.
+  // Quota-aware Auto-switch (D98, D104): never overrides a manual lock, a typed agent, a frozen
+  // verdict, the 1-click chip, or an agent the person keeps for this launch.
+  const pickedByAuto =
+    !manualHarness && !promptExplicitAgent && !typedHere?.harness && !quotaFrozen && !quotaSwitchChip;
   const canQuotaAutoSwitch =
-    quotaAutoSwitch &&
-    !manualHarness &&
-    !promptExplicitAgent &&
-    !typedHere?.harness &&
-    !quotaFrozen &&
-    !quotaSwitchChip &&
-    routableIds.length > 1;
+    quotaAutoSwitch && pickedByAuto && quota.stayHarness !== chosenHarness && routableIds.length > 1;
   const withQuotaRoom = hasQuota ? routableIds.filter((id) => !quotaLimited(id)) : routableIds;
-  if (hasQuota && routableIds.length > 0 && withQuotaRoom.length === 0) {
-    allQuotaLimited = true;
-    if (canQuotaAutoSwitch) {
-      const soonest = pickBestAffinity(routableIds, { preferSoonest: true });
-      if (soonest.id !== chosenHarness) {
-        quotaSwitchedFrom = chosenHarness;
-        chosenHarness = soonest.id;
-        pickSources.harness = "quota";
-        harnessReason = `${harnessById(chosenHarness, installed).label} (all agents limited; ${harnessById(chosenHarness, installed).short} resets soonest, switched from ${harnessById(quotaSwitchedFrom, installed).short})`;
-      }
+  const allQuotaLimited = hasQuota && routableIds.length > 0 && withQuotaRoom.length === 0;
+  /** @type {{ harness: string, reason: string } | null} */
+  let quotaStaySuggestion = null;
+  if (canQuotaAutoSwitch && quotaLimited(chosenHarness)) {
+    // Only what is known counts, on both sides: an agent that is signed in for sure, with a reading
+    // from the last hour. With every agent limited, one that is free again sooner for sure. Where
+    // nothing is known to be better, the agent stays and the footer warns or offers a click.
+    const signedIn = routableIds.filter((id) => authMap?.[id]?.status === "ready");
+    /** @param {string} id */
+    const roomAt = (id) => {
+      const at = quotaStateOf(id)?.roomAtMs;
+      return Number.isFinite(at) ? at : Number.POSITIVE_INFINITY;
+    };
+    /** @param {string} id */
+    const isFreshHere = (id) => isFreshForAutoSwitch(quotaStateOf(id));
+    // Known from this computer's own clock, whatever the reading says.
+    /** @param {string} id */
+    const isCoolingDown = (id) => quotaStateOf(id)?.coolingDown === true;
+    const better = allQuotaLimited
+      ? signedIn.filter((id) => (isCoolingDown(id) || isFreshHere(id)) && roomAt(id) < roomAt(chosenHarness))
+      : signedIn.filter((id) => isFreshHere(id) && ["available", "low"].includes(quotaStateOf(id)?.status));
+    if (better.length > 0) {
+      const from = quotaStateOf(chosenHarness);
+      const reason = from.coolingDown ? "cooling down" : from.status === "reserved" ? "at reserve" : "at quota limit";
+      quotaStaySuggestion = { harness: chosenHarness, reason };
+      quotaSwitchedFrom = chosenHarness;
+      chosenHarness = pickBestAffinity(better, { useHeadroom: true, preferSoonest: allQuotaLimited }).id;
+      pickSources.harness = "quota";
+      const [now, before] = [chosenHarness, quotaSwitchedFrom].map((id) => harnessById(id, installed));
+      harnessReason = allQuotaLimited
+        ? `${now.label} (all agents limited; ${now.short} resets sooner, switched from ${before.short})`
+        : `switched from ${before.short} (at quota limit) to ${now.label}`;
     }
-  } else if (canQuotaAutoSwitch && quotaLimited(chosenHarness) && withQuotaRoom.length > 0) {
-    quotaSwitchedFrom = chosenHarness;
-    const replacement = pickBestAffinity(withQuotaRoom, { useHeadroom: true });
-    chosenHarness = replacement.id;
+  }
+  // Kept for this one launch: no habit forms, is confirmed or ends by it.
+  const keptForThisLaunch =
+    hasQuota && pickedByAuto && quota.stayHarness === chosenHarness && quotaLimited(chosenHarness);
+  if (keptForThisLaunch) {
     pickSources.harness = "quota";
-    harnessReason = `switched from ${harnessById(quotaSwitchedFrom, installed).short} (at quota limit) to ${harnessById(chosenHarness, installed).label}`;
-  } else if (canQuotaAutoSwitch && pickSources.harness === "builtin" && withQuotaRoom.length > 1) {
-    const balanced = pickBestAffinity(withQuotaRoom, { useHeadroom: true });
-    if (balanced.id !== chosenHarness) {
-      chosenHarness = balanced.id;
-      harnessReason = `more quota headroom among close matches (${harnessById(chosenHarness, installed).short})`;
-    }
+    harnessReason = `${harnessById(chosenHarness, installed).label}, kept for this launch`;
   }
 
   // If Orchestrator mode landed on a harness without a native Orchestrator model, keep sequential
@@ -1711,10 +1730,10 @@ export function decideRouteFromSignals(
         });
     let quotaSwitchSuggestion = null;
     if (
-      !quotaAutoSwitch &&
       !isLocked &&
       !quotaFrozen &&
       !quotaSwitchChip &&
+      !keptForThisLaunch &&
       quotaLimited(chosenModel.harness) &&
       withQuotaRoom.length > 0
     ) {
@@ -1738,6 +1757,7 @@ export function decideRouteFromSignals(
       quotaWarning: computedWarning,
       quotaSwitchedFrom,
       quotaSwitchSuggestion,
+      quotaStaySuggestion,
       quotaPacedFrom,
       quotaNote: noteParts.join(" · "),
     };

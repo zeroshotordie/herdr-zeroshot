@@ -421,6 +421,43 @@ test("quota-core: tapering reserve math, reserve=0 guard, scoped family matching
   assert.ok(noModelEval.badge.includes("sonnet 100%"));
 });
 
+test("quota-core: an evaluated reading says whether it stands in for a failed check, and how old it is", () => {
+  const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0);
+  const nowSec = nowMs / 1000;
+  const reading = (ageSec, more = {}) => ({
+    source: "session log",
+    takenAt: nowSec - ageSec,
+    windows: [{ name: "5h", usedPct: 15, resetsAt: nowSec + 86400, windowMin: 300 }],
+    scopedWindows: [],
+    paymentClass: "included",
+    ...more,
+  });
+  const state = (...args) => quotaCore.evaluateAgentQuota("codex", reading(...args), null, { nowMs });
+  const fresh = (...args) => quotaCore.isFreshForAutoSwitch(state(...args));
+  assert.equal(quotaCore.QUOTA_LIMITS.autoSwitchMaxAgeSec, 3600);
+  assert.deepEqual([state(60).status, state(60).ageSec, state(60).kept], ["available", 60, false]);
+  assert.deepEqual([fresh(60), fresh(3600), fresh(3601), fresh(20 * 3600)], [true, true, false, false]);
+  assert.equal(state(20 * 3600).status, "available", "still good for a click");
+
+  const failed = { kept: true, failureCode: "no_response" };
+  assert.deepEqual([state(60, failed).kept, fresh(60, failed)], [true, false]);
+  assert.equal(fresh(60, { kept: true }), false);
+  const cooldown = { startedMs: nowMs, untilMs: nowMs + 60000, reason: "Rate limit hit" };
+  assert.equal(quotaCore.evaluateAgentQuota("codex", reading(60, failed), cooldown, { nowMs }).kept, true);
+  assert.equal(
+    quotaCore.evaluateAgentQuota("codex", reading(60, { ...failed, windows: [] }), null, { nowMs }).kept,
+    true,
+  );
+  assert.equal(quotaCore.evaluateAgentQuota("codex", null, null, { nowMs }).kept, false);
+
+  const good = state(60);
+  for (const ageSec of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY, -1, "60"]) {
+    assert.equal(quotaCore.isFreshForAutoSwitch({ ...good, ageSec }), false, String(ageSec));
+  }
+  assert.equal(quotaCore.isFreshForAutoSwitch({ ...good, failureCode: "no_response" }), false);
+  assert.deepEqual([quotaCore.isFreshForAutoSwitch(null), quotaCore.isFreshForAutoSwitch(undefined)], [false, false]);
+});
+
 test("quota-core: classifyTranslatorRateLimit handles real Claude 2.1.358 shapes, rejects stdout echoes and 529", () => {
   // Real Claude 2.1.358 top-level api_error_status 429 & 529 (P1-3!)
   const api429 = quotaCore.classifyTranslatorRateLimit(

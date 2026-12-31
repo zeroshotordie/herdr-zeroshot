@@ -25,7 +25,7 @@ const parsed = (raw, platform = "macos") =>
   resolveConfigOnLoad(typeof raw === "string" ? JSON.parse(raw) : JSON.parse(JSON.stringify(raw)), "parsed", platform);
 const switches = ({ config }) => [config.learnPlaces, config.learnHabits];
 
-test("no settings file: learning is on, and nothing else differs from the defaults", () => {
+test("no settings file: learning and the quota switch are on, and nothing else differs from the defaults", () => {
   for (const platform of UNIX) {
     const { config, learningBlockedByDamage } = resolveConfigOnLoad(null, "absent", platform);
     assert.equal(learningBlockedByDamage, false);
@@ -35,6 +35,9 @@ test("no settings file: learning is on, and nothing else differs from the defaul
       learnHabits: true,
       learnRules: 2,
       learnStart: LEARN_START_BUILTIN,
+      quotaAutoSwitch: true,
+      quotaRules: 2,
+      quotaNoticeShown: true,
     });
     assert.equal(config.learnNoticeShown, false, "the notice is still to be shown");
     // Whatever is passed beside "absent" is not a file.

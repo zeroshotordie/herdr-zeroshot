@@ -193,7 +193,7 @@ test("each first write closes what it made there and then, not when the dialog n
       await write();
       const closing = [
         `chmod 700 ${config.dataDir()}`,
-        `chmod 600 ${config.configPath()} ${config.draftPath()} ${config.historyPath()} ${config.learnedPath()}`,
+        `chmod 600 ${config.configPath()} ${config.draftPath()} ${config.historyPath()} ${config.learnedPath()} ${config.notesPath()}`,
       ];
       const made = `mkdir -p ${config.dataDir()}`;
       const modes = [config.configPath(), config.dataDir(), config.draftPath()].map((file) =>
@@ -224,7 +224,7 @@ test("the dialog closes the files when it opens, and Windows is left alone", asy
   const chmods = dialog.host.execs.filter((call) => call.bin === "chmod").map((call) => call.args.join(" "));
   assert.deepEqual(chmods, [
     `700 ${config.dataDir()}`,
-    `600 ${config.configPath()} ${config.draftPath()} ${config.historyPath()} ${config.learnedPath()}`,
+    `600 ${config.configPath()} ${config.draftPath()} ${config.historyPath()} ${config.learnedPath()} ${config.notesPath()}`,
   ]);
 
   const windows = sandbox.setHost(memoryHost({ platform: "windows" }));
@@ -256,7 +256,14 @@ test("the list of written places names every shared entry and every file the sou
   // Files are written through the host in two modules only, at paths the list names.
   const writers = sources.filter((name) => /\bwriteTextFile\(/.test(read(name)));
   assert.deepEqual(writers.sort(), ["config.js", "history.js"]);
-  for (const file of [config.configPath(), config.draftPath(), config.historyPath(), `${config.pastedDir()}/`]) {
+  for (const file of [
+    config.configPath(),
+    config.draftPath(),
+    config.historyPath(),
+    config.notesPath(),
+    `${config.notesFilesDir()}/`,
+    `${config.pastedDir()}/`,
+  ]) {
     assert.ok(
       places.some((entry) => entry.place === file),
       `${file} is missing from the list`,

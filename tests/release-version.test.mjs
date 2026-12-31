@@ -1,4 +1,4 @@
-// One version number, said in four places. A release is cut from package.json's version, so the
+// One version number, said in five places. A release is cut from package.json's version, so the
 // lockfile, the changelog and the install line a person copies from the README must say the same.
 
 import assert from "node:assert/strict";
@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { changelogSection, notesWithFullLinks } from "../scripts/pack-release.mjs";
-import { REPO_ROOT } from "./helpers.mjs";
+import { importMod, REPO_ROOT } from "./helpers.mjs";
 
 const read = (name) => fs.readFileSync(path.join(REPO_ROOT, name), "utf8");
 const { version, repository } = JSON.parse(read("package.json"));
@@ -18,6 +18,12 @@ test("the README's install section names the release tag of package.json's versi
   assert.ok(tags.length > 0, "the install section names no tag like v1.2.3");
   assert.deepEqual([...new Set(tags)], [`v${version}`]);
   assert.match(install, new RegExp(`add this mod at tag v${version.replaceAll(".", "\\.")}: https://`));
+});
+
+// Herdr does not tell a mod its version, and package.json is not in the release zip's mod folder.
+test("version.js, which --version prints, carries the same version as package.json", async () => {
+  const { MOD_VERSION } = await importMod("version.js");
+  assert.equal(MOD_VERSION, version);
 });
 
 test("package-lock.json carries the same version as package.json", () => {

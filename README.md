@@ -17,7 +17,7 @@ It launches Claude Code, Codex, Gemini (Antigravity), Pi or OpenCode. Want calib
 Paste into any agent in Herdr:
 
 ```text
-Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.4.0: https://github.com/zeroshotordie/herdr-zeroshot
+Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.5.0: https://github.com/zeroshotordie/herdr-zeroshot
 ```
 
 ## Use
@@ -28,8 +28,20 @@ Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.4.0: https://git
 
 - **Undo.** After each launch a small pill sits in the corner for 8 seconds and says where the work opened. **Undo** closes that session and brings your text back. Files the agent already changed stay changed.
 - **Choose yourself.** **Customize** (`⌘;`, or `Ctrl+;` on Linux) opens agent, model, effort and mode. What you pick is never overridden.
-- **Quota headroom & rate limits.** On macOS and Linux, ZeroShot tracks live usage for signed-in Claude, Antigravity, and Codex sessions, reserves interactive headroom, paces effort when quota runs low, and offers a one-click switch (or opt-in Auto-switch) without overriding locked picks.
+- **Near a quota limit, Auto switches agents.** On macOS and Linux, ZeroShot reads how much quota your signed-in Claude Code, Codex and Antigravity have left and keeps a reserve for your own chats. When the agent Auto would take is at that reserve, the work goes to another signed-in agent with room. The footer says so before you launch, with **Use Claude Code anyway** beside it. On by default, off any time in Settings. An agent you picked yourself is never switched.
+- **Save without launching.** The bookmark button, or `⌘⇧S` (`Ctrl+Shift+S` on Linux), keeps a thought in a plain `notes.md` on this computer and starts nothing. Or set your own save command in Settings, such as `my-notes add -- {text}`. [How saving works](docs/reference.md#save-without-launching)
 - **Big jobs** go to a team lead, briefed to bring helpers.
+
+### From a script
+
+The same launch, from a terminal, a script or another agent:
+
+```bash
+node ~/.config/herdr-app/mods/zeroshot/cli.mjs "fix the login redirect"
+node ~/.config/herdr-app/mods/zeroshot/cli.mjs --dry-run --json "fix the login redirect"
+```
+
+The first starts a session in the background. The second only prints the plan. This needs Node 22 or newer and no `npm install`; the window itself needs no Node. [Every flag, field and exit code](docs/reference.md#command-line-interface-schema-1)
 
 The mod is free. The rewrite and every session use your own agent accounts.
 
@@ -48,6 +60,7 @@ It is one plain file on this computer. Not on Windows yet. [How it works and its
 
 - **Translate sends your text to a model.** Only Claude Code or Pi rewrites: the one you picked, or on Auto the first signed in. No second try if it fails. On Enter it gets your text and attached file names.
 - **Raw skips the rewrite.** With Jev off, your words go only to the agent you launch.
+- **Save sends nothing.** The text goes into the notes file, or to the one program you set.
 - **Secrets are blanked, best effort.** Some get through.
 - **System One routers (Jev, Cloudflare Clef, local Ollama Clef) start off.** Nothing is sent to TypeSafe, Cloudflare, or Ollama until you switch a provider on in Settings. Local Ollama Clef keeps drafts on your computer (pinned to the origin you confirm), with secrets scrubbed before every send.
 - **When your draft names one of your folders,** Jev or your rewrite agent is told which word of your draft that is, and asked whether you want to work there. It never gets the folder's path or your other folders. A short clear prompt, which is not rewritten, is sent for that one question too.
@@ -57,10 +70,12 @@ It is one plain file on this computer. Not on Windows yet. [How it works and its
 
 ## Remove
 
-Paste the same way:
+**Keep your notes first.** What you saved without launching is in `data/zeroshot/notes.md` and `data/zeroshot/notes-files/`, inside a folder the next step deletes. Move both somewhere safe before you go on.
+
+Then paste the same way:
 
 ```text
-Remove the ZeroShot mod and everything it wrote: the folder ~/.zeroshot-rewrite/, and in ~/.config/herdr-app: mods/zeroshot/, zeroshot.json, data/zeroshot/, its keys.json line and its zeroshot.* entries in shared.json.
+If ~/.config/herdr-app/data/zeroshot/ holds notes.md or notes-files/, first move them to a folder I choose. Then remove the ZeroShot mod and everything it wrote: the folder ~/.zeroshot-rewrite/, and in ~/.config/herdr-app: mods/zeroshot/, zeroshot.json, data/zeroshot/, its keys.json line and its zeroshot.* entries in shared.json.
 ```
 
 To remove only what it learned, press **Forget everything** in Settings. It deletes the file from this computer, not from your backups.
