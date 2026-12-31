@@ -91,7 +91,7 @@ test("on Windows a screenshot is pasted to, and looked for at, the path in the c
   const pasted = await clipboard.grabClipboardImage();
   assert.equal(pasted.ok, true);
   const save = pasting.execs.find(({ args }) => String(args[2]).includes("GetImage()"));
-  assert.ok(powershellScript(save).includes(`$img.Save(('${pasted.path.replace("'", "''")}'), `));
+  assert.ok(powershellScript(save).includes(`$img.Save(('${pasted.path.replaceAll("'", "''")}'), `));
 
   // Of two screenshots the second is gone. A file of the person's own is not asked about.
   const attachments = ["clip-1.png", "clip-2.png"].map((name) => ({ path: `${config.pastedDir()}/${name}` }));

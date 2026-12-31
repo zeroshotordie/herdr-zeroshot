@@ -263,15 +263,31 @@ export const hc = hostCall("hc", (/** @type {string[]} */ args) => exec("hc", ar
  * @returns {string | null} null when there is no such file
  */
 function readNow(file) {
+  /** @type {number | undefined} */
+  let handle;
   try {
-    const stat = fs.statSync(file);
+    handle = fs.openSync(file, "r");
+    const stat = fs.fstatSync(handle);
     if (!stat.isFile()) throw new Error(`${path.basename(file)} is not a file`);
     if (stat.size > READ_MAX_BYTES) throw new Error(`${path.basename(file)} is over 1 MiB`);
+    /** @type {Uint8Array[]} */
+    const chunks = [];
+    let total = 0;
+    const chunk = buffer.Buffer.allocUnsafe(Math.min(Math.max(stat.size, 4096), 65536));
+    for (;;) {
+      const n = fs.readSync(handle, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > READ_MAX_BYTES) throw new Error(`${path.basename(file)} is over 1 MiB`);
+      chunks.push(buffer.Buffer.from(chunk.subarray(0, n)));
+    }
     // Text that is no UTF-8 is refused: read with replacements and written back, it would be lost.
-    return new util.TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
+    return new util.TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.Buffer.concat(chunks, total));
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === "ENOENT") return null;
     throw err;
+  } finally {
+    if (handle !== undefined) fs.closeSync(handle);
   }
 }
 
