@@ -17,15 +17,28 @@ It launches Claude Code, Codex, Gemini (Antigravity), Pi or OpenCode. Want calib
 Paste into any agent in Herdr:
 
 ```text
-Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.5.0: https://github.com/zeroshotordie/herdr-zeroshot
+Read ~/.config/herdr-app/AGENTS.md, then add this mod at tag v1.6.0: https://github.com/zeroshotordie/herdr-zeroshot
+Set up its ⌘I shortcut and pin its button at the top left of the sidebar: a 48 px block with { "mod": "zeroshot" } placed right below the top titlebar block (sidebar-top / window_drag, never above macOS traffic lights) and right above the spaces list.
+If I use a layout that ships with Herdr, clone it to a personal layout first, switch Herdr to the copy, and add the block there.
 ```
+
+## What shows up in Herdr
+
+![What ZeroShot adds to Herdr: top-left sidebar button, centered compose window, and temporary corner pills](docs/ui-in-herdr.png)
+
+Installing ZeroShot adds three visible pieces to Herdr and changes nothing else (your spaces, tabs, terminals, themes and other mods stay as they are):
+
+- **Top-left sidebar button (`ZeroShot` with `⌘I` keycap).** A full-width accent-tinted button right below the window title bar, above your spaces list. It shows a **Draft** pill when an unsent draft is waiting, spins with live progress while a rewrite runs, and shrinks to a single spark icon when you fold the sidebar to a narrow rail.
+- **Centered compose window (`760 × 540`).** Opens from that button, `⌘I` (`Ctrl+I` on Linux), or **ZeroShot** in the Command Palette. Top bar: target folder pill (marked `auto` when a named folder moves it), **Customize** (`⌘;`) to unfold agent/model/effort/mode, and **Settings** (gear icon, including History). Bottom bar: what will launch right now, clickable quota-switch or folder chips when relevant, a paperclip for files and screenshots, a bookmark (`⌘⇧S`) to save thoughts without launching, and **Launch ↵**.
+- **Temporary corner pills.** A small progress pill at the top left while a rewrite runs (with 1-click **Raw ↵**), a 2-second folder preview pill if the rewrite chose a different folder, and an 8-second **Undo** pill after every launch or built-in save.
 
 ## Use
 
-1. Press `⌘I`.
+1. Press `⌘I`, or the ZeroShot button at the top left.
 2. Type the idea. A fragment is fine. Name the folder if you like: "fix the build in kestrel".
 3. Press Enter. It rewrites the idea, picks folder, agent, model and effort, and opens the session.
 
+- **Just a screenshot.** Paste or attach a picture and press Enter, with no text at all. The agent is asked to look, say what it sees and propose, before it changes anything. Saving works with only a picture too.
 - **Undo.** After each launch a small pill sits in the corner for 8 seconds and says where the work opened. **Undo** closes that session and brings your text back. Files the agent already changed stay changed.
 - **Choose yourself.** **Customize** (`⌘;`, or `Ctrl+;` on Linux) opens agent, model, effort and mode. What you pick is never overridden.
 - **Near a quota limit, Auto switches agents.** On macOS and Linux, ZeroShot reads how much quota your signed-in Claude Code, Codex and Antigravity have left and keeps a reserve for your own chats. When the agent Auto would take is at that reserve, the work goes to another signed-in agent with room. The footer says so before you launch, with **Use Claude Code anyway** beside it. On by default, off any time in Settings. An agent you picked yourself is never switched.
@@ -59,6 +72,9 @@ It is one plain file on this computer. Not on Windows yet. [How it works and its
 ## What leaves your machine
 
 - **Translate sends your text to a model.** Only Claude Code or Pi rewrites: the one you picked, or on Auto the first signed in. No second try if it fails. On Enter it gets your text and attached file names.
+- **Attached pictures go to the rewrite too, when it uses the same service as the session.** Up to four: PNG, JPEG, GIF or WebP, on macOS and Linux. This is on by default, and none goes before one line with a **Turn off** link was on screen. Settings also offers **Also another company** and **Never**.
+- **Picture files go as they are,** hidden details such as a photo's location included. They are not blanked like text, and they are never sent to Jev or Clef.
+- **What is read from a picture changes only the wording of the prompt.** Never the folder, the agent, the model or the effort.
 - **Raw skips the rewrite.** With Jev off, your words go only to the agent you launch.
 - **Save sends nothing.** The text goes into the notes file, or to the one program you set.
 - **Secrets are blanked, best effort.** Some get through.
@@ -75,7 +91,7 @@ It is one plain file on this computer. Not on Windows yet. [How it works and its
 Then paste the same way:
 
 ```text
-If ~/.config/herdr-app/data/zeroshot/ holds notes.md or notes-files/, first move them to a folder I choose. Then remove the ZeroShot mod and everything it wrote: the folder ~/.zeroshot-rewrite/, and in ~/.config/herdr-app: mods/zeroshot/, zeroshot.json, data/zeroshot/, its keys.json line and its zeroshot.* entries in shared.json.
+If ~/.config/herdr-app/data/zeroshot/ holds notes.md or notes-files/, first move them to a folder I choose. Then remove the ZeroShot mod and everything it wrote: the folder ~/.zeroshot-rewrite/, and in ~/.config/herdr-app: mods/zeroshot/, zeroshot.json, data/zeroshot/, its button in my layout, its keys.json line and its zeroshot.* entries in shared.json.
 ```
 
 To remove only what it learned, press **Forget everything** in Settings. It deletes the file from this computer, not from your backups.

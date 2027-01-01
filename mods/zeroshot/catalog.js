@@ -178,6 +178,8 @@ export const REWRITE_AGENT_LABELS = REWRITE_AGENT_IDS.map(
  * @property {boolean} [discovered] true when a CLI on the machine reported it
  * @property {boolean} [thirdParty] true for another company's model offered through this agent
  * @property {boolean} [custom] true when it comes from the person's config file
+ * @property {boolean} [supportsImages] true when it is known to read pictures: a model that says
+ *   nothing about it is never sent one
  */
 
 /**
@@ -554,6 +556,7 @@ function normalizeCustomModel(raw) {
     discovered: Boolean(raw.discovered),
     thirdParty: Boolean(raw.thirdParty),
     custom: !raw.discovered,
+    ...(raw.supportsImages === true ? { supportsImages: true } : {}),
     desc: String(raw.desc || "Custom model from your local config."),
   };
 }
@@ -1063,14 +1066,36 @@ export const ACCOUNT_HOME_STEP = [
   'eval "h=~$u"',
 ].join("\n");
 
+// A rewrite that reads pictures works on copies of them, and keeps those and the message they go in
+// under these names and no others (D112). Whatever else turns up in its folder is not the mod's to
+// delete.
+const REWRITE_IMAGE_COUNT = 4;
+const REWRITE_IMAGE_ENDINGS = ["png", "jpg", "gif", "webp"];
+const REWRITE_IMAGE_NAME = /^img-[0-3]\.(?:png|jpg|gif|webp)$/;
+const REWRITE_IMAGE_TYPES = new Map([
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["gif", "image/gif"],
+  ["webp", "image/webp"],
+]);
+export const REWRITE_TEMP_FILES = Object.freeze([
+  "in.jsonl",
+  ...Array.from({ length: REWRITE_IMAGE_COUNT }, (_, k) =>
+    ["raw", ...REWRITE_IMAGE_ENDINGS].map((ending) => `img-${k}.${ending}`),
+  ).flat(),
+]);
+// Empties the one folder in $1 of those files. A link is left alone: what it points at is not ours.
+const REMOVE_TEMP_FILES = `[ -d "$1" ] && [ ! -L "$1" ] && cd "$1" && rm -f ${REWRITE_TEMP_FILES.join(" ")}`;
+
 // Given `h`, prints the path of one new empty folder and nothing else.
 //   - the home must be the account's own and closed to other accounts, or what sits above the
 //     base is not private either (find prints the home only when nobody else can write to it, so
 //     a missing find refuses too);
 //   - the base must be a real folder of this account, never a link, and its mode is set on every
 //     run: mkdir leaves a folder that was already there as it was;
-//   - empty folders a stopped run left behind go after a day. rmdir takes an empty folder only,
-//     -type d never matches a link, and the pattern is this step's own name shape;
+//   - folders a stopped run left behind go after a day. First the files of a rewrite with pictures
+//     go, each by its fixed name; then rmdir takes an empty folder only. -type d never matches a
+//     link, and the pattern is this step's own name shape;
 //   - mktemp gets the full path, so neither -p (Linux only) nor TMPDIR has a say.
 export const PRIVATE_FOLDER_STEP = [
   "umask 077",
@@ -1081,7 +1106,8 @@ export const PRIVATE_FOLDER_STEP = [
   'mkdir "$b" 2>/dev/null',
   `[ -d "$b" ] && [ ! -L "$b" ] && [ -O "$b" ] || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,
   `chmod 700 "$b" || exit ${REWRITE_FOLDER_BASE_NOT_PRIVATE}`,
-  'find "$b"/rewrite.???????????? -prune -type d -mtime +0 -exec rmdir {} \\; 2>/dev/null',
+  'find "$b"/rewrite.???????????? -prune -type d -mtime +0 ' +
+    `-exec sh -c '${REMOVE_TEMP_FILES}' sh {} \\; -exec rmdir {} \\; 2>/dev/null`,
   'mktemp -d "$b/rewrite.XXXXXXXXXXXX"',
 ].join("\n");
 
@@ -1136,16 +1162,24 @@ export function rewriteFolderCommand({ windows = false } = {}) {
 /**
  * The command that removes one folder made by the command above, or null when the folder is not
  * one of them. It removes an empty folder only, so a wrong path cannot cost the person a file.
+ * After a rewrite that was given pictures, `withImages` removes the mod's own files in it first,
+ * each by its fixed name; then too nothing else in the folder is touched, and it stays if there is
+ * anything else.
  *
  * On Windows the path holds the account's name, which may have "&" or "%" in it, and cmd reads
  * those in an argument as its own. So no path is handed over there: the base is asked for again,
  * the way the maker asked, and the one part put into the command text is the folder's own name,
  * checked to be "rewrite." and 12 letters or digits.
  * @param {string} folder the folder's full path
- * @param {{ windows?: boolean }} [options] `windows` is true when the machine it runs on is Windows
+ * @param {{ windows?: boolean, withImages?: boolean }} [options] `windows` is true when the machine
+ *   it runs on is Windows, where no picture is ever sent
  * @returns {ProgramCall | null}
  */
-export function rewriteFolderRemoval(folder, { windows = false } = {}) {
+export function rewriteFolderRemoval(folder, { windows = false, withImages = false } = {}) {
+  if (!windows && withImages) {
+    if (!acceptRewriteFolder(folder)) return null;
+    return { bin: "sh", args: ["-c", `${REMOVE_TEMP_FILES}; rmdir "$1"`, "sh", folder] };
+  }
   if (!windows) return { bin: "rmdir", args: [folder] };
   const name = String(folder).split(/[\\/]/).at(-1);
   if (!REWRITE_FOLDER_NAME.test(name)) return null;
@@ -1187,7 +1221,50 @@ export function acceptRewriteFolder(printed, { windows = false, localHome = null
  * @property {string} [effort] an effort's name
  * @property {string} [schema] the JSON Schema the answer has to follow, as text. Only Claude Code
  *   is handed it.
+ * @property {string[]} [imageFiles] the copies of the attached pictures in the rewrite's own folder,
+ *   by name: "img-0.png". Only Claude Code and Pi are handed any.
  */
+
+/** @param {unknown} name */
+const isRewriteImage = (name) => typeof name === "string" && REWRITE_IMAGE_NAME.test(name);
+
+// One program argument holds this much on every system, whatever the characters are: no character
+// takes more than six bytes once it is written as JSON.
+const JSON_PIECE_CHARS = 5000;
+
+/**
+ * The one line Claude Code reads from `in.jsonl` when a rewrite has pictures, in pieces, for a
+ * shell that writes them one after another: a text as it is, and a picture's file in base64. Each
+ * text is escaped already and at most 32 KB, and none ends inside a character or an escape.
+ * @param {string} payloadText
+ * @param {{ file: string }[]} imageMetaList the copies, by name, in the order they go
+ * @returns {({ text: string } | { image: string })[] | null} null when there is no picture, too many,
+ *   or one under a name that is not ours
+ */
+export function buildClaudeStreamJsonParts(payloadText, imageMetaList) {
+  const files = (Array.isArray(imageMetaList) ? imageMetaList : []).map((one) => one?.file);
+  if (files.length === 0 || files.length > REWRITE_IMAGE_COUNT || !files.every(isRewriteImage)) return null;
+  /** @type {({ text: string } | { image: string })[]} */
+  const parts = [];
+  let before = '{"type":"user","message":{"role":"user","content":[';
+  for (const file of files) {
+    const type = JSON.stringify(REWRITE_IMAGE_TYPES.get(file.split(".")[1]));
+    before += `{"type":"image","source":{"type":"base64","media_type":${type},"data":"`;
+    parts.push({ text: before }, { image: file });
+    before = '"}},';
+  }
+  parts.push({ text: `${before}{"type":"text","text":"` });
+  const text = String(payloadText ?? "");
+  for (let at = 0; at < text.length; ) {
+    let end = Math.min(at + JSON_PIECE_CHARS, text.length);
+    const [last, next] = [text.charCodeAt(end - 1), text.charCodeAt(end)];
+    if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
+    parts.push({ text: JSON.stringify(text.slice(at, end)).slice(1, -1) });
+    at = end;
+  }
+  parts.push({ text: '"}]}}\n' });
+  return parts;
+}
 
 /**
  * Build the non-interactive CLI invocation args for Flagship Prompt Translation.
@@ -1203,14 +1280,24 @@ export function acceptRewriteFolder(printed, { windows = false, localHome = null
  * These flags are about what the model may do. They do not decide which folder the CLI starts in:
  * the caller starts it in a fresh empty folder, never in the person's project. Having a command
  * here does not put a CLI to use: only the ones in REWRITE_AGENT_IDS are ever started.
+ *
+ * With pictures every flag stays. Claude Code is given the text and the pictures as one line on its
+ * standard input, which the caller points at `in.jsonl`, and answers in the same form. Pi is given
+ * each picture as `@<file>`, by its name in the folder it starts in.
  * @param {string} providerId id of the agent whose CLI does the rewrite
  * @param {TranslatorRequest} [request]
- * @returns {ProgramCall | null} null for an agent that has no command here
+ * @returns {ProgramCall | null} null for an agent that has no command here, or none that takes the
+ *   pictures
  */
-export function buildTranslatorCommand(providerId, { systemPrompt, payload, model, effort, schema } = {}) {
+export function buildTranslatorCommand(providerId, { systemPrompt, payload, model, effort, schema, imageFiles } = {}) {
   const id = normalizeHarnessId(providerId);
   const sys = String(systemPrompt ?? "");
   const body = String(payload ?? "");
+  const images = Array.isArray(imageFiles) ? imageFiles : [];
+  if (images.length > 0) {
+    if (id !== "claude" && id !== "pi") return null;
+    if (images.length > REWRITE_IMAGE_COUNT || !images.every(isRewriteImage)) return null;
+  }
 
   if (id === "claude") {
     // In print mode Claude Code shows no folder-trust prompt, so a folder's own settings could
@@ -1221,8 +1308,11 @@ export function buildTranslatorCommand(providerId, { systemPrompt, payload, mode
     if (model && !model.isDefault) args.push("--model", model.id);
     const clamped = clampEffortForModel(model, effort) || effort || "medium";
     if (clamped) args.push("--effort", clamped);
-    args.push("--system-prompt", sys, "--output-format", "json");
+    args.push("--system-prompt", sys);
+    if (images.length > 0) args.push("--input-format", "stream-json", "--output-format", "stream-json", "--verbose");
+    else args.push("--output-format", "json");
     if (schema) args.push("--json-schema", schema);
+    if (images.length > 0) return { bin: "claude", args };
     args.push("--", body);
     return { bin: "claude", args };
   }
@@ -1248,7 +1338,7 @@ export function buildTranslatorCommand(providerId, { systemPrompt, payload, mode
     if (model && !model.isDefault) args.push("--model", model.id);
     const clamped = clampEffortForModel(model, effort);
     if (clamped) args.push("--thinking", clamped === "max" ? "xhigh" : clamped);
-    args.push("-p", "--", combined);
+    args.push("-p", ...images.map((name) => `@${name}`), "--", combined);
     return { bin: "pi", args };
   }
 

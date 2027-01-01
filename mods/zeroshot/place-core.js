@@ -604,11 +604,12 @@ function namesAnother(text, from, leader, index) {
     const raw = tokens[start];
     let starts = starters.get(raw);
     if (starts === undefined) {
-      const key = nameKey(raw);
+      work += WORK_NEW_WORD + (PLAIN_LETTERS.test(raw) ? 0 : raw.length * WORK_ODD_LETTER);
+      // The key of one endless word is a lot of work by itself. Past the limit it is not needed.
+      const key = work > REST_WORK ? "" : nameKey(raw);
       // The last "s" may be a possessive, which is no part of a name.
       starts = startsName(key) || (key.endsWith("s") && startsName(key.slice(0, -1)));
       starters.set(raw, starts);
-      work += WORK_NEW_WORD + (PLAIN_LETTERS.test(raw) ? 0 : raw.length * WORK_ODD_LETTER);
     }
     if (work > REST_WORK) return true;
     if (!starts) continue;
@@ -851,18 +852,23 @@ const isBlank = (text, at) => at < 0 || at >= text.length || isSpace(text.charCo
  * that can close it does, up to the next one that opens a quotation.
  * @param {string} text
  * @param {number} from the mark that opens it
- * @returns {number} the mark that closes it, or -1 when there is none and it is an apostrophe
+ * @returns {{ end: number, reach: number }} the mark that closes it, or -1 when there is none and it
+ *   is an apostrophe. Then no mark before `reach` has one either, and none of them is looked at again.
  */
 function singleQuoteEnd(text, from) {
   let end = -1;
+  let reach = text.length;
   APOSTROPHES.lastIndex = from + 1;
   for (let mark = APOSTROPHES.exec(text); mark; mark = APOSTROPHES.exec(text)) {
     const at = mark.index;
     if (end >= 0 && LINE_BREAKS.test(text.slice(end, at))) break;
     if (!isBlank(text, at - 1) && !isWordChar(text, at + 1)) end = at;
-    else if (!isWordChar(text, at - 1) && isWordChar(text, at + 1)) break;
+    else if (!isWordChar(text, at - 1) && isWordChar(text, at + 1)) {
+      reach = at;
+      break;
+    }
   }
-  return end;
+  return { end, reach };
 }
 
 /**
@@ -905,6 +911,7 @@ function ownStretches(text) {
   /** @type {{ from: number, to: number }[]} */
   const stretches = [];
   let from = 0;
+  let openUntil = 0;
   MARKS.lastIndex = 0;
   for (let found = MARKS.exec(text); found; found = MARKS.exec(text)) {
     const at = found.index;
@@ -925,9 +932,13 @@ function ownStretches(text) {
       end = firstOf(text, inside, QUOTE_ENDS.get(mark));
       next = end + 1;
     } else {
-      if (isWordChar(text, at - 1) || isBlank(text, inside)) continue;
-      end = singleQuoteEnd(text, at);
-      if (end < 0) continue;
+      if (at < openUntil || isWordChar(text, at - 1) || isBlank(text, inside)) continue;
+      const closing = singleQuoteEnd(text, at);
+      end = closing.end;
+      if (end < 0) {
+        openUntil = closing.reach;
+        continue;
+      }
       next = end + 1;
     }
     stretches.push({ from, to: at });

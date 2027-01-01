@@ -255,22 +255,29 @@ function localStamp(now) {
   return `${day.join("-")} ${time.join(":")}`;
 }
 
+/** @param {unknown} attachments */
+const hasPicture = (attachments) =>
+  Array.isArray(attachments) &&
+  attachments.some((file) => file?.isImage === true && typeof file.path === "string" && file.path.trim() !== "");
+
 /**
  * One note as it stands in the notes file. Text that does not fit is refused and never cut: the
- * draft is cleared after a save, and the rest would be lost with it.
+ * draft is cleared after a save, and the rest would be lost with it. A picture is a note without
+ * any text too (D113): the file can list it, which a save command cannot be asked to do.
  * @param {unknown} text
- * @param {{ attachments?: (string | { path?: string })[], now?: number }} [note]
+ * @param {{ attachments?: (string | { path?: string, isImage?: boolean })[], now?: number }} [note]
  * @returns {{ ok: boolean, block?: string, error?: string }}
  */
 export function formatBuiltInNote(text, { attachments = [], now = Date.now() } = {}) {
   const trimmed = savedText(text);
-  if (!hasLaunchableText(trimmed)) return refused(NOTHING_TO_SAVE);
+  if (!hasLaunchableText(trimmed) && !hasPicture(attachments)) return refused(NOTHING_TO_SAVE);
   if (utf8Bytes(trimmed) > NOTE_MAX_BYTES) return refused("Note is over 64 KB (kept in the editor).");
   const paths = (Array.isArray(attachments) ? attachments : [])
     .map((file) => String((typeof file === "string" ? file : file?.path) ?? "").replace(/[\0\r\n]+/g, " "))
     .filter((path) => path.trim());
-  const list = paths.length > 0 ? `\nAttachments:\n${paths.map((path) => `- ${path}\n`).join("")}` : "";
-  return { ok: true, block: `## ${localStamp(now)}\n\n${trimmed}\n${list}` };
+  const list = paths.length > 0 ? `Attachments:\n${paths.map((path) => `- ${path}\n`).join("")}` : "";
+  const parts = [`## ${localStamp(now)}\n`, trimmed && `${trimmed}\n`, list].filter(Boolean);
+  return { ok: true, block: parts.join("\n") };
 }
 
 /**

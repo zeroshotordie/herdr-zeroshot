@@ -143,7 +143,7 @@
     {
       "id": "TR23",
       "file": "triage.js",
-      "find": "    if (left < REWRITE_MIN_STEP_MS) return { ok: false, error: OUT_OF_TIME };\n",
+      "find": "    if (left < REWRITE_MIN_STEP_MS) return { ok: false, error: OUT_OF_TIME, usedImages: false };\n",
       "replace": "",
       "what": "a CLI is started with almost no time left"
     },

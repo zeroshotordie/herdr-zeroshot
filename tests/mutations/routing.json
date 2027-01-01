@@ -45,8 +45,8 @@
     {
       "id": "R07",
       "file": "rewrite-pipeline.js",
-      "find": "const cleanTitle = usedRewrite ? activeRewrite.title : deriveFallbackTitle(rawPrompt);",
-      "replace": "const cleanTitle = deriveFallbackTitle(rawPrompt);",
+      "find": "const cleanTitle = usedRewrite ? activeRewrite.title : deriveLaunchTitle(rawPrompt, attachments);",
+      "replace": "const cleanTitle = deriveLaunchTitle(rawPrompt, attachments);",
       "what": "translator's title thrown away"
     },
     {
@@ -101,8 +101,8 @@
     {
       "id": "R16",
       "file": "triage.js",
-      "find": "runTranslatorCli(id, systemPrompt, userPayload, folder, model, effort, machine, left, schema);",
-      "replace": "runTranslatorCli(id, systemPrompt, userPayload, home(), model, effort, machine, left, schema);",
+      "find": "runTranslatorCli(id, system, userPayload, folder, model, effort, machine, left, schema, files);",
+      "replace": "runTranslatorCli(id, system, userPayload, home(), model, effort, machine, left, schema, files);",
       "what": "translator started in the home folder instead of its own empty one"
     },
     {

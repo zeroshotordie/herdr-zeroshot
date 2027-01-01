@@ -39,7 +39,13 @@ import {
   resolveCliTarget,
 } from "./cli-core.js";
 import { appendBuiltInNote, loadConfigWithState, loadLearned, notesFilesDir, notesPath, pastedDir } from "./config.js";
-import { learningState, quotaAutoSwitchEffective, yesMayCount } from "./config-core.js";
+import {
+  effectiveRewriteImages,
+  learningState,
+  quotaAutoSwitchEffective,
+  rewriteImagesAllowedFor,
+  yesMayCount,
+} from "./config-core.js";
 import { anySystemOneConfigured, resolveDecisionChain } from "./decision-core.js";
 import { filterRoutableHarnesses, probeAgentsAndModels, resolveTranslatorSpec } from "./discovery.js";
 import { appendRoutingHistory } from "./history.js";
@@ -64,12 +70,18 @@ import { confirmPlace, plainFileState, resolveRealPaths } from "./learn-shell.js
 import { decidePlace, extractPlaceCandidates, indexPlaces } from "./place-core.js";
 import { freezeQuotaVerdict, probeAgentQuotas, readEvaluatedQuotas } from "./quota.js";
 import { checkTranslatorQuotaLimit } from "./quota-core.js";
-import { placeSurfacesToSend, uniqueTabTitle } from "./rewrite-core.js";
+import { placeSurfacesToSend, rewriteImagePaths, uniqueTabTitle } from "./rewrite-core.js";
 import { runLaunchPipeline, shouldTranslatePrompt, toastReason } from "./rewrite-pipeline.js";
 import { extractLocalSignals, readTypedSettings, routeLocally } from "./router-local.js";
 import { preservePastedAttachments, removePreservedAttachments, runSaveCommand } from "./save.js";
 import { buildSaveExecSpec, formatBuiltInNote, hasLaunchableText } from "./save-core.js";
-import { cloudRoutingAllowed, learnedForRouting, matchLaunchedTab, targetForPlace } from "./submit-core.js";
+import {
+  cloudRoutingAllowed,
+  hasLaunchableDraft,
+  learnedForRouting,
+  matchLaunchedTab,
+  targetForPlace,
+} from "./submit-core.js";
 import { settledWithin } from "./time-core.js";
 import { invokeTranslator } from "./triage.js";
 import { MOD_VERSION } from "./version.js";
@@ -99,6 +111,7 @@ import { MOD_VERSION } from "./version.js";
  * @typedef {object} CliRun
  * @property {CliOptions} opts
  * @property {string} prompt
+ * @property {boolean} imageOnly nothing was typed that an agent could act on: the pictures are it (D113)
  * @property {string} cwd
  * @property {HostSleep} sleep
  * @property {Config} config
@@ -121,6 +134,10 @@ const LAUNCH_WAIT_MAX_MS = 30000;
 // `herdr-app ls` may answer a moment before the new tab is on its list.
 const SESSION_LOOKS = 4;
 const SESSION_LOOK_GAP_MS = 150;
+const NO_TEXT_FOR_MACHINE =
+  "On a paired machine a prompt needs text: from here nobody can see whether the attached file is a picture.";
+// Stands in for the text when a save command is only looked at. It is never saved or handed on.
+const NO_TEXT = "nothing typed";
 
 /**
  * @param {number} exitCode
@@ -182,23 +199,27 @@ async function mustBeFolder(folder) {
  * @param {CliRun} run
  */
 async function saveText(run) {
-  const { opts, prompt, cwd, sleep, config, warnings } = run;
+  const { opts, prompt, imageOnly, cwd, sleep, config, warnings } = run;
   if (run.damaged) {
     throw refused("Your settings file could not be read, so it is not known where to save. Nothing was saved.");
   }
   if (config.saveCommandInvalid) {
     throw refused("The save command in Settings cannot be used: set it again there. Nothing was saved.");
   }
-  const spec = buildSaveExecSpec(config.saveCommand, prompt, { home: home(), platform: win().platform });
+  const machine = { home: home(), platform: win().platform };
+  const spec = buildSaveExecSpec(config.saveCommand, imageOnly ? NO_TEXT : prompt, machine);
   if (!spec.ok) throw refused(withoutEditor(spec.error));
   const target = spec.mode === "notes" ? notesPath() : spec.program;
   run.saving = { saveMode: spec.mode, target };
+  if (imageOnly && spec.mode === "command") {
+    throw refused("The save command is given text only, and there is no text. Nothing was saved.");
+  }
   const attachments = await attachmentsFrom(opts.attach, cwd);
   const report = { action: "save", dryRun: opts.dryRun, ...run.saving };
   if (opts.machine) warnings.push("The text is saved on this computer: --machine is for a launch.");
 
   if (spec.mode === "notes") {
-    const draft = formatBuiltInNote(prompt, { attachments });
+    const draft = noteOf(prompt, attachments);
     if (!draft.ok) throw refused(withoutEditor(draft.error));
   } else if (attachments.length > 0) {
     warnings.push("The save command is given the text only, without the attachments.");
@@ -212,6 +233,19 @@ async function saveText(run) {
       : (await runSaveCommand({ bin: spec.bin, args: spec.args, program: spec.program }, { sleep })).error;
   if (problem) throw failed(withoutEditor(problem));
   return { ...report, saved: true, savedTo: target };
+}
+
+/**
+ * One note as it stands in the notes file. Without text, the list of the files is the note: it looks
+ * as it does below a text.
+ * @param {string} text
+ * @param {{ path: string }[]} attachments
+ */
+function noteOf(text, attachments) {
+  if (hasLaunchableText(text)) return formatBuiltInNote(text, { attachments });
+  const files = attachments.map(({ path }) => `- ${path.replace(/[\0\r\n]+/g, " ")}`);
+  const list = ["Attachments:", ...files].join("\n");
+  return formatBuiltInNote(text ? `${text}\n\n${list}` : list);
 }
 
 /**
@@ -230,7 +264,7 @@ async function saveNote(text, attachments, sleep) {
     plainFile,
   });
   if (!kept.ok) return kept.error;
-  const note = formatBuiltInNote(text, { attachments: kept.attachments });
+  const note = noteOf(text, kept.attachments);
   const saved = note.ok ? await appendBuiltInNote(note.block, { plainFile, sleep }) : note;
   if (saved.ok) return null;
   await removePreservedAttachments(kept.copiedFiles, { notesFilesDirPath });
@@ -581,6 +615,7 @@ async function settleRoute(run, { agents, overrides, machine, learning, cachedJe
     ? checkTranslatorQuotaLimit({ translatorSpec, slots, quotaStates: quota.states })
     : null;
   return {
+    plan,
     learned: learned ? freezeLearned(plan, learned) : null,
     quota: quota ? { ...quota, frozenVerdict: freezeQuotaVerdict(plan, translatorLimited) } : null,
     translatorLimited,
@@ -592,7 +627,7 @@ async function settleRoute(run, { agents, overrides, machine, learning, cachedJe
  * @param {CliRun} run
  */
 async function launchText(run) {
-  const { opts, prompt, cwd, sleep, config, warnings } = run;
+  const { opts, prompt, imageOnly, cwd, sleep, config, warnings } = run;
   // What can be refused without asking anybody is refused first.
   if (!opts.space) {
     if (opts.folder && !opts.machine) await mustBeFolder(absolutePath(cwd, expandHome(opts.folder, home())));
@@ -601,6 +636,8 @@ async function launchText(run) {
   const open = await openSpaces(run);
   let target = await targetFrom(run, open);
   const { machine } = target;
+  // --space can name a space on a paired machine, too.
+  if (machine && imageOnly) throw refused(NO_TEXT_FOR_MACHINE);
   const attachments = await attachmentsFrom(opts.attach, cwd, machine);
   if (machine && attachments.length > 0) warnings.push(`The attachments are looked for on ${machine}, not here.`);
 
@@ -631,7 +668,8 @@ async function launchText(run) {
   /** @type {any} */
   let jevProblem = null;
   const [cachedJev, places] = await Promise.all([
-    asksJev
+    // There is nothing to ask about a draft with no words in it.
+    asksJev && !imageOnly
       ? askRouting(prompt, context).catch(
           /** @returns {null} */ (err) => {
             jevProblem = err ?? new Error("no answer");
@@ -653,7 +691,7 @@ async function launchText(run) {
     translatorEffort,
     pickedHarness: overrides.overrideHarness,
   });
-  const settled = await settleRoute(run, {
+  const { plan: planned, ...settled } = await settleRoute(run, {
     agents,
     overrides,
     machine,
@@ -669,12 +707,33 @@ async function launchText(run) {
     target = targetAt(places.targetFor(moved), open);
   }
 
-  // The rewrite can say which place is meant. It is not paid for a mere suggestion: without
-  // --auto-place it is asked only when it runs anyway.
+  // Whether the pictures go along to the rewrite (D112). The agent is settled by now: nothing read
+  // from a picture can change it, so the one asked about here is the one that starts.
+  const paths = attachments.map((file) => file.path);
+  const imagePaths = rewriteImagePaths(paths);
+  const imagesForRewrite =
+    imagePaths.length > 0 &&
+    rewriteImagesAllowedFor({
+      mode: effectiveRewriteImages(config),
+      rewriteHarness: translatorSpec.candidates[0] ?? null,
+      rewriteModel: translatorSpec.model,
+      launchHarness: planned.harness,
+      launchModel: planned.model,
+      platform: win().platform,
+      machine,
+    }).allowed;
+  if (launchMode === "jev_qa" && jevReviews && imagesForRewrite) {
+    warnings.push("The pictures go to the rewrite, so Jev's review was left out.");
+  }
+
+  // The rewrite can say which place is meant. Shown pictures it is not asked: those never move a
+  // launch. Nor is it paid for a mere suggestion: without --auto-place it is asked only when it
+  // runs anyway.
   const rewriter = translatorSpec.candidates.length > 0 && !settled.translatorLimited;
-  const gate = { launchMode, cachedJev, ...context };
+  const gate = { launchMode, cachedJev, ...context, imagesForRewrite };
   const canJudgePlaceWithRewrite =
     rewriter &&
+    !imagesForRewrite &&
     (opts.autoPlace === true || shouldTranslatePrompt(prompt, gate).translate) &&
     placeSurfacesToSend(
       prompt,
@@ -700,7 +759,9 @@ async function launchText(run) {
     extraModels,
     discoveredModels,
     slots,
-    attachments: attachments.map((file) => file.path),
+    attachments: paths,
+    imagesForRewrite,
+    imagePaths: imagesForRewrite ? imagePaths : [],
     hasImages: context.hasImages,
     cachedJev,
     machine,
@@ -788,7 +849,8 @@ async function launchText(run) {
   }
   const unable = translatorSpec.reason ?? settled.translatorLimited?.reason ?? null;
   if (opts.dryRun && rewriteNeeded && !opts.rewrite && !unable) {
-    warnings.push("A real launch rewrites this text first. Add --rewrite to see the rewritten prompt.");
+    const first = imagesForRewrite ? "sends the attached pictures to the rewrite" : "rewrites this text";
+    warnings.push(`A real launch ${first} first. Add --rewrite to see the rewritten prompt.`);
   }
   // The title is made of the prompt's own words, and so is the name of a space nobody named. What a
   // real launch prints ends up in logs, so there both are left out: the ids say where it is.
@@ -931,7 +993,13 @@ async function carryOut(opts, { cwd, stdinText = null, stdinError = null, sleep 
   // Windows PowerShell puts a mark in front of what it pipes.
   const typed = opts.readStdin || !opts.prompt ? String(stdinText ?? "").replace(/^\ufeff/, "") : opts.prompt;
   const prompt = typed.trim();
-  if (!hasLaunchableText(prompt)) throw refused("There is no prompt. Give it as text, or pipe it in.");
+  const named = opts.attach.map((path) => ({ path, isImage: IMAGE_NAME.test(path) }));
+  if (!hasLaunchableDraft(prompt, named)) {
+    const only = named.length > 0 ? " Only a picture can go without text." : "";
+    throw refused(`There is no prompt. Give it as text, or pipe it in.${only}`);
+  }
+  const imageOnly = !hasLaunchableText(prompt);
+  if (imageOnly && opts.machine) throw refused(NO_TEXT_FOR_MACHINE);
 
   const { config, learningBlockedByDamage: damaged } = await loadConfigWithState();
   if (damaged) warnings.push("Your settings file could not be read, so the built-in settings were used.");
@@ -939,6 +1007,7 @@ async function carryOut(opts, { cwd, stdinText = null, stdinError = null, sleep 
   const run = {
     opts,
     prompt,
+    imageOnly,
     cwd,
     sleep,
     config,

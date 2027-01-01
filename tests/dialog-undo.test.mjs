@@ -484,6 +484,49 @@ test("files come back with the draft", async () => {
   await again.close();
 });
 
+test("the same words with another file are another draft: the undone one is offered beside it", async () => {
+  const file = (name) => ({ path: `/srv/sandbox/${name}`, name, isImage: true });
+  const dialog = await open({
+    shared: { [DRAFT_KEY]: { text: DRAFT, attachments: [file("old.png")], at: Date.now() } },
+  });
+  dialog.screenText();
+  await dialog.pressEnter();
+  const [pill] = await dialog.openPills();
+  await dialog.close();
+  dialog.host.sharedState.set(DRAFT_KEY, { text: DRAFT, attachments: [file("new.png")], at: Date.now() });
+  await pill.click("zs-undo-btn");
+  const again = await dialog.openBeside({ props: {} });
+  assert.deepEqual(again.view.attachments, [file("new.png")], "what was put there since is left as it is");
+  await again.click("zs-undo-restore");
+  assert.deepEqual(again.view.attachments, [file("old.png")]);
+  await again.close();
+});
+
+test("two undone drafts with the same words are told apart by their files", async () => {
+  const file = (name) => ({ path: `/srv/sandbox/${name}`, name, isImage: true });
+  const dialog = await open();
+  const pills = [];
+  for (const name of ["old.png", "new.png"]) {
+    dialog.host.sharedState.set(DRAFT_KEY, { text: DRAFT, attachments: [file(name)], at: Date.now() });
+    const beside = await dialog.openBeside({ props: {} });
+    beside.screenText();
+    await beside.pressEnter();
+    pills.push(...(await dialog.openPills()));
+    await beside.close();
+  }
+  await dialog.close();
+  for (const pill of pills) await pill.click("zs-undo-btn");
+  const again = await dialog.openBeside({ props: {} });
+  assert.deepEqual(again.view.attachments, [file("old.png")], "the first one brought back is in the box");
+  assert.deepEqual(again.view.undoOffer.attachments, [file("new.png")]);
+  await again.click("zs-undo-restore");
+  again.view.undoOffer = null;
+  await again.close();
+  const next = await dialog.openBeside({ props: {} });
+  assert.equal(next.find("zs-undo-restore-banner"), null, "the one in the box was not offered beside itself");
+  await next.close();
+});
+
 test("a dialog that is open and empty is filled in, and never toggled closed", async () => {
   const dialog = await open();
   const pill = await launchAndClose(dialog);

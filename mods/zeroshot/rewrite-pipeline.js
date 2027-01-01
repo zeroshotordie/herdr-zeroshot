@@ -41,15 +41,18 @@ import {
   buildTranslatorUserPayload,
   compileInterrogationFindings,
   deriveFallbackTitle,
+  deriveLaunchTitle,
   placeSurfacesToSend,
   REVISION_SYSTEM_PROMPT,
   REWRITE_SCHEMA,
   REWRITE_SCHEMA_WITH_PLACE,
+  rewriteImagePaths,
   SCRUB_MAX_CHARS,
   sanitizeForNetwork,
   scrubString,
   shouldAutoRunJevQa,
   surfaceKey,
+  TRANSLATOR_IMAGE_RULE,
   TRANSLATOR_PLACE_RULE,
   TRANSLATOR_SYSTEM_PROMPT,
   TRIVIAL_SCOPE_THRESHOLD,
@@ -57,6 +60,7 @@ import {
   validateInterrogationAnswers,
 } from "./rewrite-core.js";
 import { detectNeedsTranslationLocally, extractLocalSignals, readTypedSettings, routeLocally } from "./router-local.js";
+import { hasLaunchableText } from "./save-core.js";
 
 // The one sentence the launched prompt carries when the rewrite step failed. Whatever the
 // translator program printed stays out of the prompt: a program's error output is not the mod's
@@ -74,6 +78,8 @@ const TOO_LONG_TO_REVISE = "The text and its draft are too long to revise";
 // Said when the scrubber sends none of the typed text: a text longer than it reads that opens with
 // one unbroken run has no place where a cut is known to fall outside a secret.
 const NOTHING_TO_SEND = "none of this text can be sent safely for a rewrite";
+const NO_QA_WITH_IMAGES = "Skipped QA (image rewrite)";
+const PICTURES_NOT_READ = "the pictures could not be read";
 const REQUEST_FIRST = "Put your request first, ahead of any long stretch without a space";
 
 const cutToLength = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -164,7 +170,9 @@ export function validateJudgedPlace(rawDestination, placeCandidates) {
  * `destinationOnly` is then true and the text launches as typed.
  * @param {unknown} rawPrompt
  * @param {{ launchMode?: string, cachedJev?: any, hasImages?: boolean, attachmentCount?: number,
- *   placeCandidates?: PlaceCandidate[] | null, canJudgePlaceWithRewrite?: boolean }} [opts]
+ *   placeCandidates?: PlaceCandidate[] | null, canJudgePlaceWithRewrite?: boolean,
+ *   imagesForRewrite?: boolean }} [opts] `imagesForRewrite` is true when the attached pictures go to
+ *   the rewrite: a short text then needs one all the same, and so does none at all
  * @returns {{ translate: boolean, reason: string, p: number, destinationOnly?: boolean }}
  */
 export function shouldTranslatePrompt(rawPrompt, opts = {}) {
@@ -180,10 +188,12 @@ export function shouldTranslatePrompt(rawPrompt, opts = {}) {
 /** Whether the text itself wants a rewrite. */
 function rewriteGate(
   rawPrompt,
-  { launchMode = "translate", cachedJev = null, hasImages = false, attachmentCount = 0 } = {},
+  { launchMode = "translate", cachedJev = null, hasImages = false, attachmentCount = 0, imagesForRewrite = false } = {},
 ) {
   const mode = normalizeLaunchMode(launchMode);
   if (mode === "raw") return { translate: false, reason: "raw_mode", p: 0 };
+  // Ahead of every look at the text: "fix this" says nothing without the picture beside it.
+  if (imagesForRewrite === true) return { translate: true, reason: "images_for_rewrite", p: 1 };
 
   const text = String(rawPrompt ?? "").trim();
   if (!text) return { translate: false, reason: "empty", p: 0 };
@@ -394,6 +404,15 @@ function allOverridesLocked(overrides) {
 /**
  * Never throws on routing, translation, or Jev interrogation errors:
  * always yields a valid, safe launch plan + finalPrompt (falling back to the local router / the text as typed).
+ *
+ * `job.imagesForRewrite` sends the attached pictures to the rewrite. What is read from them can
+ * change the wording of the prompt and nothing else (D112): the route is made from the typed text,
+ * the folder is not asked about, and no text that came from a picture goes to Jev or Clef.
+ * `deps.callTranslator` is then given `imagesForRewrite` and `imagePaths`, and answers
+ * `usedImages: true` when the pictures did go along. Going on without them it uses
+ * TRANSLATOR_SYSTEM_PROMPT as it is. A draft that is only pictures is not rewritten without them.
+ * `job.deadlineAt`, on the clock of `deps.now`, ends the rewrite before its own time is up, for
+ * launches that share one budget.
  */
 export async function runLaunchPipeline(job, deps = {}) {
   const nowFn = typeof deps.now === "function" ? deps.now : () => Date.now();
@@ -405,6 +424,11 @@ export async function runLaunchPipeline(job, deps = {}) {
   const rawPrompt = String(job?.rawPrompt ?? "").trim();
   const attachments = Array.isArray(job?.attachments) ? job.attachments : [];
   const hasImages = Boolean(job?.hasImages);
+  // Nothing was typed that an agent could act on: the pictures are the draft (D113).
+  const imageOnly = hasImages && attachments.length > 0 && !hasLaunchableText(rawPrompt);
+  const imagePaths = job?.imagesForRewrite === true && !job?.machine ? rewriteImagePaths(attachments) : [];
+  const imagesForRewrite = imagePaths.length > 0;
+  const deadlineAt = Number.isFinite(job?.deadlineAt) ? job.deadlineAt : Infinity;
   const availableHarnesses = job?.availableHarnesses ?? null;
   const authMap = job?.authMap ?? {};
   const authBypass = Boolean(job?.authBypass);
@@ -447,10 +471,11 @@ export async function runLaunchPipeline(job, deps = {}) {
 
   const stages = [];
   const notices = [];
-  let jevResult = job?.cachedJev?.answers ? job.cachedJev : null;
+  let jevResult = job?.cachedJev?.answers && !imageOnly ? job.cachedJev : null;
   let prePlan = null;
   // The same first route with nothing learned: the only plan a payload is built from.
   let sentPrePlan = null;
+  let sawImages = false;
   let jevOffline = false;
   let jevOfflineReason = null;
 
@@ -502,7 +527,8 @@ export async function runLaunchPipeline(job, deps = {}) {
       return p;
     }
 
-    if (typeof deps.queryRoutingJev === "function" && job?.jevAvailable !== false && !jevOffline) {
+    // There is nothing to ask about a draft with no words in it.
+    if (!imageOnly && typeof deps.queryRoutingJev === "function" && job?.jevAvailable !== false && !jevOffline) {
       onStage(label);
       const t0 = nowFn();
       try {
@@ -559,7 +585,7 @@ export async function runLaunchPipeline(job, deps = {}) {
   // ---- Path A: Raw mode (no rewrite) ----
   if (requestedLaunchMode === "raw") {
     const plan = await runRouting("", "routing", "Routing with Jev…");
-    const cleanTitle = deriveFallbackTitle(rawPrompt);
+    const cleanTitle = deriveLaunchTitle(rawPrompt, attachments);
     const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);
     const orchestration = buildOrchestrationContext(plan, job, routeOpts);
     const finalPrompt = assembleFinalPrompt(plan, null, rawPrompt, {
@@ -587,7 +613,7 @@ export async function runLaunchPipeline(job, deps = {}) {
   // ---- Stage 0: Fast Translation Pre-Gate ----
   // Use cached Jev if present; otherwise evaluate with local pre-gate (or quick Jev if available and no cache)
   // so clear prompts, stack traces and tiny fixes are never sent to the rewrite.
-  if (!jevResult && typeof deps.queryRoutingJev === "function" && job?.jevAvailable !== false) {
+  if (!jevResult && !imageOnly && typeof deps.queryRoutingJev === "function" && job?.jevAvailable !== false) {
     prePlan = await runRouting("", "pre_gate_routing", "Checking prompt clarity…");
     sentPrePlan = routeOpts === sentOpts ? prePlan : routeAgain(sentOpts);
   }
@@ -597,6 +623,7 @@ export async function runLaunchPipeline(job, deps = {}) {
   // places are, and a name is left in the text that is sent.
   const canJudgePlace =
     typeof callTranslator === "function" &&
+    !imagesForRewrite &&
     job?.targetOrigin !== "hand" &&
     job?.targetOrigin !== "auto" &&
     !job?.machine &&
@@ -611,6 +638,7 @@ export async function runLaunchPipeline(job, deps = {}) {
     attachmentCount: attachments.length,
     placeCandidates,
     canJudgePlaceWithRewrite: canJudgePlace,
+    imagesForRewrite,
   });
 
   if (!gate.translate || typeof callTranslator !== "function") {
@@ -623,7 +651,7 @@ export async function runLaunchPipeline(job, deps = {}) {
       latency_ms: 0,
     });
     const plan = prePlan || (await runRouting("", "routing", "Routing…"));
-    const cleanTitle = deriveFallbackTitle(rawPrompt);
+    const cleanTitle = deriveLaunchTitle(rawPrompt, attachments);
     const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);
     const orchestration = buildOrchestrationContext(plan, job, routeOpts);
     const finalPrompt = assembleFinalPrompt(plan, null, rawPrompt, {
@@ -668,13 +696,17 @@ export async function runLaunchPipeline(job, deps = {}) {
 
   // With nothing of the typed text left to send, the translator would be asked to rewrite an empty
   // request and its answer would stand in for what the person wrote. It is not asked.
-  if (sanitizeForNetwork(rawPrompt) === "") {
+  if (!imageOnly && sanitizeForNetwork(rawPrompt) === "") {
     rewriteFailure = toastReason(NOTHING_TO_SEND, REQUEST_FIRST);
     stages.push({ stage: "translate", status: "fallback", latency_ms: 0, reason: rewriteFailure });
     notices.push(NOT_REWRITTEN_NOTICE);
   } else if (translatorLimited) {
     // No other company's agent stands in for it (D36), and the last of its quota is not spent here.
     rewriteFailure = toastReason(translatorLimited.reason);
+    stages.push({ stage: "translate", status: "fallback", latency_ms: 0, reason: rewriteFailure });
+    notices.push(NOT_REWRITTEN_NOTICE);
+  } else if (deadlineAt - nowFn() < REWRITE_MIN_STEP_MS) {
+    rewriteFailure = toastReason(OUT_OF_TIME);
     stages.push({ stage: "translate", status: "fallback", latency_ms: 0, reason: rewriteFailure });
     notices.push(NOT_REWRITTEN_NOTICE);
   } else if (!isCancelled()) {
@@ -685,7 +717,7 @@ export async function runLaunchPipeline(job, deps = {}) {
     onStage(gate.destinationOnly ? "Checking the folder…" : `Translating brief (${modelLabel} · ${effLabel})…`);
 
     const tDraft = nowFn();
-    const timeLeft = () => tDraft + REWRITE_BUDGET_MS - nowFn();
+    const timeLeft = () => Math.min(tDraft + REWRITE_BUDGET_MS, deadlineAt) - nowFn();
     try {
       const harnessesForTranslator =
         Array.isArray(availableHarnesses) && availableHarnesses.length > 0
@@ -724,9 +756,14 @@ export async function runLaunchPipeline(job, deps = {}) {
         availableHarnesses,
         translatorSpec,
         timeoutMs: timeLeft(),
+        // Only with pictures: without them the request is the one it always was.
+        ...(imagesForRewrite
+          ? { systemPrompt: `${TRANSLATOR_SYSTEM_PROMPT}\n${TRANSLATOR_IMAGE_RULE}`, imagesForRewrite, imagePaths }
+          : {}),
       });
       if (isCancelled()) return { cancelled: true, stages, totalLatencyMs: Math.max(0, nowFn() - tStart) };
 
+      sawImages = imagesForRewrite && draftRes?.usedImages === true;
       const normDraft = draftRes?.ok ? normalizeStructured(draftRes.structured, rawPrompt) : null;
       judgedPlace = validateJudgedPlace(normDraft?.destination_place, placeCandidates);
       if (gate.destinationOnly) {
@@ -736,6 +773,10 @@ export async function runLaunchPipeline(job, deps = {}) {
           moved: Boolean(judgedPlace),
           latency_ms: nowFn() - tDraft,
         });
+      } else if (normDraft && imageOnly && !sawImages) {
+        // Written without the pictures, a brief for a draft of pictures is made up.
+        rewriteFailure = toastReason(PICTURES_NOT_READ);
+        stages.push({ stage: "translate", status: "fallback", latency_ms: nowFn() - tDraft, reason: rewriteFailure });
       } else if (!normDraft) {
         rewriteFailure = toastReason(draftRes?.error || "no usable rewrite came back", draftRes?.whatToDo);
         stages.push({ stage: "translate", status: "fallback", latency_ms: nowFn() - tDraft, reason: rewriteFailure });
@@ -743,6 +784,9 @@ export async function runLaunchPipeline(job, deps = {}) {
       } else {
         activeRewrite = normDraft;
         usedRewrite = true;
+        if (imageOnly && !String(draftRes.structured?.title ?? "").trim()) {
+          normDraft.title = deriveLaunchTitle(rawPrompt, attachments);
+        }
         stages.push({
           stage: "translate",
           status: "ok",
@@ -768,7 +812,10 @@ export async function runLaunchPipeline(job, deps = {}) {
           !jevOffline &&
           job?.jevAvailable !== false &&
           !isCancelled();
-        if (reviewWanted && timeLeft() < REWRITE_MIN_STEP_MS) {
+        if (reviewWanted && imagesForRewrite) {
+          // The draft may hold words from a picture, and those go to no other company.
+          stages.push({ stage: "jev_interrogation", status: "skipped", latency_ms: 0, reason: NO_QA_WITH_IMAGES });
+        } else if (reviewWanted && timeLeft() < REWRITE_MIN_STEP_MS) {
           stages.push({ stage: "jev_interrogation", status: "skipped", latency_ms: 0, reason: OUT_OF_TIME });
         } else if (reviewWanted) {
           onStage("Jev QA check…");
@@ -868,39 +915,46 @@ export async function runLaunchPipeline(job, deps = {}) {
     rewriteFailure = null;
     notices.length = 0;
   }
+  // The notice speaks of the text as typed. The toast still says what went wrong.
+  if (imageOnly) notices.length = 0;
 
   if (isCancelled()) {
     return { cancelled: true, stages, totalLatencyMs: Math.max(0, nowFn() - tStart) };
   }
 
   // ---- Stage 2: Final Post-Translation Route (Reading BOTH Scrubbed Raw + Scrubbed Brief!) ----
+  // A brief made from pictures is read by nobody but the agent it goes to.
+  const routedBrief = usedRewrite && !imagesForRewrite ? activeRewrite.rewritten_prompt : "";
   let finalPlan;
-  if (usedRewrite && !allOverridesLocked(overrides)) {
+  if (usedRewrite && imagesForRewrite && !allOverridesLocked(overrides)) {
+    finalPlan = prePlan ?? (await runRouting("", "final_routing", "Routing…"));
+    if (prePlan) stages.push({ stage: "final_routing", tier: prePlan.tier, status: "raw_kept", latency_ms: 0 });
+  } else if (usedRewrite && !allOverridesLocked(overrides)) {
     finalPlan = await runRouting(activeRewrite.rewritten_prompt, "final_routing", "Routing translated brief…");
   } else if (allOverridesLocked(overrides)) {
     finalPlan = prePlan
       ? prePlan
       : jevResult
-        ? decideRouteFromJev(jevResult, { ...routeOpts, postTranslation: usedRewrite })
+        ? decideRouteFromJev(jevResult, { ...routeOpts, postTranslation: routedBrief !== "" })
         : routeLocally(rawPrompt, {
-            rewrittenBrief: usedRewrite ? activeRewrite.rewritten_prompt : "",
+            rewrittenBrief: routedBrief,
             hasImages,
             attachmentCount: attachments.length,
             ...routeOpts,
             degradedFromJev: jevOffline,
             degradedReason: jevOfflineReason,
-            postTranslation: usedRewrite,
+            postTranslation: routedBrief !== "",
           });
     stages.push({ stage: "final_routing", tier: finalPlan.tier, status: "manual_locked", latency_ms: 0 });
   } else if (prePlan) {
     finalPlan = prePlan;
     stages.push({ stage: "final_routing", tier: prePlan.tier, status: "raw_kept", latency_ms: 0 });
   } else {
-    finalPlan = await runRouting(usedRewrite ? activeRewrite.rewritten_prompt : "", "final_routing", "Routing…");
+    finalPlan = await runRouting(routedBrief, "final_routing", "Routing…");
   }
 
   // ---- Stage 3: Final Deterministic Assembly ----
-  const cleanTitle = usedRewrite ? activeRewrite.title : deriveFallbackTitle(rawPrompt);
+  const cleanTitle = usedRewrite ? activeRewrite.title : deriveLaunchTitle(rawPrompt, attachments);
   const tabTitle = uniqueTabTitle(cleanTitle, finalPlan.mode, job?.existingTabNames);
   const orchestration = buildOrchestrationContext(finalPlan, job, routeOpts);
   const finalPrompt = assembleFinalPrompt(finalPlan, activeRewrite, rawPrompt, {
@@ -915,6 +969,7 @@ export async function runLaunchPipeline(job, deps = {}) {
     jevResult,
     launchMode: requestedLaunchMode,
     usedRewrite,
+    usedImagesForRewrite: usedRewrite && sawImages,
     rewriteFailure: usedRewrite ? null : rewriteFailure,
     translationBypassed: gate.destinationOnly === true,
     bypassReason: gate.destinationOnly ? gate.reason : undefined,

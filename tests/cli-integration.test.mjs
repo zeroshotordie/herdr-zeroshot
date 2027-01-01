@@ -25,6 +25,7 @@ const host = await import(pathToFileURL(path.join(modDir(), "cli-host.mjs")).hre
 const { runCli } = await importMod("cli-run.js");
 const learn = await importMod("learn-core.js");
 const core = await importMod("cli-core.js");
+const { IMAGE_ONLY_FALLBACK_PROMPT, TRANSLATOR_IMAGE_RULE } = await importMod("rewrite-core.js");
 
 // ---- A made-up computer ----
 
@@ -78,6 +79,13 @@ esac
 const TRAP = `import fs from "node:fs";
 globalThis.fetch = async (url, { body } = {}) => {
   fs.appendFileSync(process.env.TEST_ROOT + "/requests.jsonl", JSON.stringify({ url: String(url), body }) + "\\n");
+  if (process.env.TEST_JEV) {
+    // Jev itself, which says yes to every question and picks the first of every choice.
+    const say = ({ type, criteria }) =>
+      type === "noul" ? { noul: 0.95 } : type === "score" ? { score: 2, conf: 1 } : { choice: Object.keys(criteria)[0], conf: 1 };
+    const questions = Object.entries(JSON.parse(body).questions);
+    return new Response(JSON.stringify({ answers: Object.fromEntries(questions.map(([key, one]) => [key, say(one)])) }));
+  }
   const said = process.env.TEST_PLACE_ANSWER;
   if (!said || !String(body).includes("is_destination")) throw new Error("no network in a test");
   return new Response(JSON.stringify({ answers: { is_destination: { noul: Number(said) } } }), { status: 200 });
@@ -555,6 +563,214 @@ test("stopped from outside, it ends at once and takes what it started along", PO
   assert.deepEqual(computer.asked(), []);
 });
 
+// ---- Pictures without text ----
+
+// One real pixel: what is attached as a picture may be looked at before it is sent anywhere.
+const PIXEL = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+const addPicture = (computer, name = "work/error.png") => {
+  fs.mkdirSync(path.dirname(computer.at(name)), { recursive: true });
+  fs.writeFileSync(computer.at(name), PIXEL);
+  return computer.at(name);
+};
+const JEV_ON = { jevEnabled: true, jevConsent: true };
+const JEV_KEY = { TYPESAFE_API_KEY: "made-up" };
+
+test("a picture alone is planned with the safe request, and nobody is asked about it", POSIX, async (t) => {
+  const computer = makeComputer(t);
+  teach(computer);
+  const picture = addPicture(computer);
+  const settings = JSON.parse(computer.read(`app/${SLUG}.json`));
+  computer.config({ ...settings, ...JEV_ON });
+  for (const words of [[], ["  "], ["?"]]) {
+    const plan = await computer.json(["--dry-run", "--attach", "error.png", ...words], { more: JEV_KEY });
+    assert.deepEqual([plan.ok, plan.exitCode, plan.action, plan.error], [true, 0, "dry-run", null]);
+    assert.ok(plan.finalPrompt.includes(IMAGE_ONLY_FALLBACK_PROMPT) && plan.finalPrompt.includes(picture));
+    assert.match(plan.tabTitle, /Image: error\.png/);
+    assert.deepEqual([plan.folder, plan.place, plan.placeSuggestion], [computer.at("work"), null, null]);
+    assert.deepEqual([plan.rewriteNeeded, plan.warnings], [false, []]);
+  }
+  assert.deepEqual([computer.requests(), computer.asked()], [[], []]);
+  await computer.json(["--dry-run", "--attach", "error.png", "Fix the login bug"], { more: JEV_KEY });
+  assert.ok(computer.requests().length > 0, "with words Jev is asked, so the empty list above says something");
+});
+
+test("a picture alone is launched, and the answer names neither it nor the prompt", POSIX, async (t) => {
+  const computer = makeComputer(t);
+  const picture = addPicture(computer);
+  const launched = await computer.cli(["--json", "--attach", "error.png"]);
+  const answer = JSON.parse(launched.stdout);
+  assert.deepEqual([launched.code, answer.ok, answer.action], [0, true, "launch"]);
+  assert.deepEqual([answer.tabTitle, answer.spaceName, answer.terminal], [null, null, "t77"]);
+  assert.ok(!("finalPrompt" in answer));
+  assert.doesNotMatch(launched.stdout + launched.stderr, /error\.png|Inspect the attached/);
+
+  const [space, ...others] = computer.asked();
+  assert.equal(others.length, 0);
+  assert.match(space.tab, /Image: error\.png/);
+  const typed = JSON.stringify(space);
+  assert.ok(typed.includes(IMAGE_ONLY_FALLBACK_PROMPT) && typed.includes(picture));
+  assert.doesNotMatch(computer.data("history.jsonl"), /error\.png/);
+});
+
+test("only a picture goes without text, and only from this computer", async (t) => {
+  const computer = makeComputer(t);
+  addPicture(computer);
+  computer.write("work/server.log", "x");
+  computer.write("work/notes.txt", "x");
+  const noText = /There is no prompt\..*Only a picture can go without text/;
+  for (const [args, why] of [
+    [["--attach", "notes.txt"], noText],
+    [["--dry-run", "--attach", "notes.txt", "--attach", "server.log", " ? "], noText],
+    [["--save", "--attach", "notes.txt"], noText],
+    [["--attach", "not-there.png"], /There is no file .*not-there\.png/],
+    [["--machine", "studio", "--attach", "/srv/error.png"], /On a paired machine a prompt needs text/],
+    [["--dry-run", "--machine", "studio", "--attach", "/srv/error.png", "..."], /a prompt needs text/],
+    [["--machine", "studio"], /There is no prompt/],
+  ]) {
+    const answer = await computer.json(args);
+    assert.deepEqual([answer.ok, answer.exitCode], [false, 2], args.join(" "));
+    assert.match(answer.error, why);
+  }
+  assert.deepEqual([computer.lines("calls.jsonl"), computer.data("notes.md")], [[], null]);
+});
+
+// ---- Pictures for the rewrite ----
+
+const CODEX = '#!/bin/sh\n[ "$1" = login ] && echo "Logged in using ChatGPT"\nexit 0\n';
+const PI = `#!/bin/sh
+[ "$1" = --list-models ] || exit 1
+echo "provider  model     context  max-out  thinking  images"
+echo "acme      reader    200K     64K      yes       yes"
+echo "acme      worker    200K     64K      yes       no"
+echo "other     worker    200K     64K      yes       yes"
+`;
+const addProgram = (computer, name, text) => fs.writeFileSync(computer.at("bin", name), text, { mode: 0o755 });
+const SAME = { rewriteImages: "same", rewriteImagesNoticeShown: true };
+/** The rewrites that were paid for, each as whether it was told that pictures come along. */
+const rewritesSeen = (computer) =>
+  computer
+    .lines("calls.jsonl")
+    .filter(({ args }) => args.includes("--json-schema"))
+    .map(({ args }) => args.some((arg) => arg.includes(TRANSLATOR_IMAGE_RULE)));
+
+test("pictures go to the rewrite as Settings say, and not before the window said so", POSIX, async (t) => {
+  const computer = makeComputer(t);
+  addPicture(computer);
+  computer.write("work/scan.heic", "x");
+  addProgram(computer, "codex", CODEX);
+  computer.write("agents.json", { signedIn: true, rewrite: REWRITE });
+  const claude = ["--agent", "claude"];
+  const codex = ["--agent", "codex"];
+  const slots = { translator: "claude:opus" };
+  for (const [settings, flags, goes] of [
+    [{}, claude, false],
+    [{ rewriteImages: "same", rewriteImagesNoticeShown: false }, claude, false],
+    [SAME, claude, true],
+    [{ ...SAME, slots }, codex, false],
+    [{ rewriteImages: "never", rewriteImagesNoticeShown: true }, claude, false],
+    [{ rewriteImages: "yes", rewriteImagesNoticeShown: true }, claude, false],
+    [{ rewriteImages: "any", slots }, codex, true],
+    // Codex starts, and nobody is there to do the rewrite.
+    [{ rewriteImages: "any" }, codex, false],
+    [SAME, [...claude, "--mode", "raw"], false],
+  ]) {
+    const which = JSON.stringify([settings, flags]);
+    computer.config(settings);
+    const before = rewritesSeen(computer).length;
+    const planned = await computer.json(["--dry-run", ...flags, "--attach", "error.png", "fix this"]);
+    assert.deepEqual([planned.ok, planned.agent, planned.rewriteNeeded], [true, flags[1], goes], which);
+    assert.equal(/sends the attached pictures to the rewrite first/.test(planned.warnings.join("\n")), goes, which);
+    assert.equal(rewritesSeen(computer).length, before, "a plain dry run pays for none");
+
+    const launched = await computer.json([...flags, "--attach", "error.png", "fix this"]);
+    assert.deepEqual([launched.ok, launched.agent, launched.rewriteNeeded], [true, flags[1], goes], which);
+    assert.deepEqual(rewritesSeen(computer).slice(before), goes ? [true] : [], which);
+  }
+
+  // A long text is rewritten either way, and then without the pictures.
+  computer.config({ rewriteImages: "never" });
+  const before = rewritesSeen(computer).length;
+  assert.equal((await computer.json([...claude, "--attach", "error.png", LONG])).usedRewrite, true);
+  assert.deepEqual(rewritesSeen(computer).slice(before), [false]);
+  // Nor is there a picture to send without one, or with one of a kind that no rewrite reads.
+  computer.config(SAME);
+  for (const files of [[], ["--attach", "scan.heic"]]) {
+    assert.equal((await computer.json(["--dry-run", ...claude, ...files, "fix this"])).rewriteNeeded, false);
+  }
+  const alone = await computer.json(["--dry-run", ...claude, "--attach", "error.png"]);
+  assert.equal(alone.rewriteNeeded, true, "a picture alone is rewritten too");
+  // The file that says so cannot be read, and it may hold a no.
+  computer.config('{"rewriteImages": "any"');
+  assert.equal(
+    (await computer.json(["--dry-run", ...claude, "--attach", "error.png", "fix this"])).rewriteNeeded,
+    false,
+  );
+});
+
+test("with Pi, the same service means the same provider for both models", POSIX, async (t) => {
+  const computer = makeComputer(t);
+  addPicture(computer);
+  addProgram(computer, "pi", PI);
+  for (const [rewriteImages, rewriter, model, goes] of [
+    ["same", "acme/reader", "acme/worker", true],
+    ["same", "acme/reader", "other/worker", false],
+    ["same", "acme/worker", "acme/worker", false],
+    ["any", "acme/reader", "other/worker", true],
+    ["any", "acme/worker", "other/worker", false],
+  ]) {
+    computer.config({ rewriteImages, rewriteImagesNoticeShown: true, slots: { translator: rewriter } });
+    const plan = await computer.json(["--dry-run", "--model", model, "--attach", "error.png", "fix this"]);
+    const which = JSON.stringify([rewriteImages, rewriter, model]);
+    assert.deepEqual([plan.ok, plan.agent, plan.model], [true, "pi", model], which);
+    assert.equal(plan.rewriteNeeded, goes, which);
+  }
+});
+
+test("a rewrite that is shown pictures is never asked about the folder", POSIX, async (t) => {
+  const computer = makeComputer(t);
+  const kestrel = teach(computer);
+  addPicture(computer);
+  const settings = JSON.parse(computer.read(`app/${SLUG}.json`));
+  computer.write("agents.json", { signedIn: true, rewrite: { ...REWRITE, destination_place: "kestrel" } });
+  const asked = () => computer.lines("calls.jsonl").findLast(({ args }) => args.includes("--json-schema")).args;
+  const args = ["--auto-place", "--attach", "error.png", MENTION];
+
+  const judged = await computer.json(["--dry-run", "--rewrite", ...args]);
+  assert.equal(judged.folder, kestrel, "without pictures it is the judge");
+  assert.ok(asked().join("\n").includes("destination_place"));
+
+  computer.config({ ...settings, ...SAME });
+  const answer = await computer.json(args);
+  assert.deepEqual([answer.ok, answer.rewriteNeeded, answer.folder], [true, true, computer.at("work")]);
+  assert.deepEqual([answer.place, answer.placeSuggestion], [null, { name: "kestrel", folder: kestrel }]);
+  assert.equal(computer.asked()[0].folder, computer.at("work"));
+  assert.deepEqual(rewritesSeen(computer), [false, true]);
+  assert.ok(!asked().join("\n").includes("destination_place"));
+});
+
+test("what a rewrite made of a picture goes to no Jev", POSIX, async (t) => {
+  const computer = makeComputer(t);
+  addPicture(computer);
+  const rewrite = { ...REWRITE, rewritten_prompt: "PICTURE-WORD: rebuild the billing system." };
+  computer.write("agents.json", { signedIn: true, rewrite });
+  const how = { more: { ...JEV_KEY, TEST_JEV: "1" } };
+  const args = ["--dry-run", "--rewrite", "--mode", "jev_qa", "--attach", "error.png", "fix this"];
+  const sent = () => JSON.stringify(computer.requests());
+
+  computer.config({ ...JEV_ON, ...SAME });
+  const shown = await computer.json(args, how);
+  assert.deepEqual([shown.usedRewrite, computer.requests().length], [true, 1]);
+  assert.ok(shown.finalPrompt.includes("PICTURE-WORD") && !sent().includes("PICTURE-WORD"));
+  assert.match(shown.warnings.join("\n"), /Jev's review was left out/);
+
+  computer.config({ ...JEV_ON, rewriteImages: "never" });
+  const plain = await computer.json(args, how);
+  assert.ok(plain.usedRewrite && sent().includes("PICTURE-WORD"), "without pictures Jev reads the rewrite");
+});
+
 // ---- Places ----
 
 test("a place the text starts with moves the launch, unless a flag says otherwise", POSIX, async (t) => {
@@ -805,6 +1021,57 @@ test("a pasted screenshot is copied beside the notes, and the note names the cop
   assert.ok(notes.includes(`notes-files/${copies[0]}`) && !notes.includes("pasted/clip-1.png"), notes);
 });
 
+test("a picture alone is saved as a note of its own", POSIX, async (t) => {
+  const computer = makeComputer(t);
+  const pasted = `app/data/${SLUG}/pasted/clip-1.png`;
+  addPicture(computer, pasted);
+  // A folder may have a line break in its name, and a note has one heading.
+  addPicture(computer, "work\n## odd/error.png");
+  const cwd = computer.at("work\n## odd");
+  const files = ["--attach", computer.at(pasted), "--attach", "error.png"];
+  const shown = await computer.json(["--save", "--dry-run", ...files], { cwd });
+  assert.deepEqual([shown.ok, shown.saved, shown.saveMode, computer.data("notes.md")], [true, false, "notes", null]);
+
+  const saved = await computer.json(["--save", ...files], { cwd });
+  const target = computer.at("app", "data", SLUG, "notes.md");
+  assert.deepEqual([saved.ok, saved.saved, saved.savedTo, saved.warnings], [true, true, target, []]);
+  const [copy, ...more] = fs.readdirSync(computer.at("app", "data", SLUG, "notes-files"));
+  assert.equal(more.length, 0);
+  const kept = computer.at("app", "data", SLUG, "notes-files", copy);
+  assert.deepEqual(fs.readFileSync(kept), PIXEL);
+  const list = `Attachments:\n- ${kept}\n- ${computer.at("work ## odd", "error.png")}\n`;
+  const [head, ...rest] = computer.data("notes.md").split("\n");
+  assert.match(head, /^## \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+  assert.equal(rest.join("\n"), `\n${list}`);
+
+  await computer.json(["--save", ...files.slice(2), "?"], { cwd });
+  assert.match(computer.data("notes.md"), /\n\n\?\n\nAttachments:\n- /, "what was typed stays");
+  onlySaved(computer);
+});
+
+test("a picture alone is not handed to a save command, which takes text only", POSIX, async (t) => {
+  const computer = makeComputer(t);
+  addPicture(computer);
+  addProgram(computer, "keep", '#!/bin/sh\necho "$@" > "$TEST_ROOT/kept"\n');
+  computer.config({ saveCommand: [computer.at("bin", "keep"), "add"] });
+  for (const dryRun of [false, true]) {
+    const answer = await computer.json(["--save", ...(dryRun ? ["--dry-run"] : []), "--attach", "error.png"]);
+    const fields = {
+      ok: false,
+      exitCode: 2,
+      action: "save",
+      dryRun,
+      saved: false,
+      saveMode: "command",
+      target: "keep",
+    };
+    assert.deepEqual(saveFields(answer), fields);
+    assert.match(answer.error, /given text only, and there is no text/);
+  }
+  assert.deepEqual([computer.read("kept"), computer.data("notes.md")], [null, null]);
+  onlySaved(computer);
+});
+
 // ---- Windows, and the time limit, on a stand-in host ----
 
 /** Runs runCli() in this process on a host whose programs all answer from here. */
@@ -872,6 +1139,37 @@ test("on a paired machine the agents there are asked, and nothing of this comput
   const short = await runOnHost(t, computer, ["--json", "--space", "Far", "--attach", "shot.png", "Fix it"], answers);
   assert.deepEqual([short.ended.exitCode, launched.length], [2, 1]);
   assert.match(short.ended.result.error, /needs the whole path/);
+});
+
+test("no picture goes to a rewrite on Windows or for a paired machine, whatever Settings say", async (t) => {
+  const computer = makeComputer(t);
+  addPicture(computer);
+  computer.config({ rewriteImages: "any", rewriteImagesNoticeShown: true });
+  const far = { id: "s9", name: "Far", folder: "/srv/app", machine: "studio", tabs: [] };
+  const on = (platform) => ({
+    window: () => ({ platform, visible: true }),
+    refreshSpaces: async () => ({ ok: true, spaces: [far], error: null }),
+    exec: async (_bin, args) =>
+      args[0] === "auth" ? { code: 0, stdout: '{"loggedIn":true}', stderr: "" } : { code: 1, stdout: "", stderr: "" },
+  });
+  const here = ["--attach", computer.at("work", "error.png")];
+  const there = ["--attach", "/srv/app/error.png"];
+  const plan = async (platform, args) =>
+    (await runOnHost(t, computer, ["--json", "--dry-run", "--agent", "claude", ...args], on(platform))).ended;
+  for (const [platform, args, goes] of [
+    ["macos", here, true],
+    ["linux", here, true],
+    ["windows", here, false],
+    ["macos", ["--machine", "studio", ...there], false],
+    ["macos", ["--space", "Far", ...there], false],
+  ]) {
+    const { result } = await plan(platform, [...args, "fix this"]);
+    assert.deepEqual([result.ok, result.rewriteNeeded], [true, goes], `${platform} ${args.join(" ")}`);
+  }
+  // Without text a space on a paired machine is refused as --machine is.
+  const { exitCode, result } = await plan("macos", ["--space", "Far", ...there]);
+  assert.equal(exitCode, 2);
+  assert.match(result.error, /On a paired machine a prompt needs text/);
 });
 
 test("a Herdr that does not answer in time is asked once, and the answer says what may have happened", async (t) => {

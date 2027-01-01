@@ -208,6 +208,33 @@ test("a note has this computer's time, the text and its attachments", () => {
   );
 });
 
+test("a picture is a note without any text, and a save command is still not run for it", () => {
+  const picture = { path: "/srv/a.png", isImage: true };
+  for (const text of ["", " \n", "\u0000", null]) {
+    assert.deepEqual(
+      formatBuiltInNote(text, { now: NOW, attachments: [{ path: "/srv/b.pdf", isImage: false }, picture] }),
+      {
+        ok: true,
+        block: "## 2026-03-04 05:06:07\n\nAttachments:\n- /srv/b.pdf\n- /srv/a.png\n",
+      },
+    );
+    refuses(buildSaveExecSpec(["jot"], text), /Type something/);
+  }
+  assert.equal(
+    formatBuiltInNote("?", { now: NOW, attachments: [picture] }).block,
+    "## 2026-03-04 05:06:07\n\n?\n\nAttachments:\n- /srv/a.png\n",
+  );
+  for (const attachments of [
+    [],
+    null,
+    ["/srv/a.png"],
+    [{ path: "/srv/b.pdf", isImage: false }],
+    [{ path: " ", isImage: true }],
+  ]) {
+    refuses(formatBuiltInNote("", { now: NOW, attachments }), /Type something/);
+  }
+});
+
 test("a note that is too long is refused, never cut", () => {
   assert.equal(formatBuiltInNote("x".repeat(core.NOTE_MAX_BYTES)).ok, true);
   refuses(formatBuiltInNote("x".repeat(core.NOTE_MAX_BYTES + 1)), /over 64 KB \(kept in the editor\)/);

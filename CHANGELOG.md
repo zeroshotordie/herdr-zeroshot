@@ -1,6 +1,37 @@
 # Changelog
 
-What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D111, are in [docs/decisions.md](docs/decisions.md).
+What changed in each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Numbers like RT-01 are findings of the project's security review: [docs/security-review.md](docs/security-review.md) has a row for each. The rules made from them, cited in the tests as D1 to D113, are in [docs/decisions.md](docs/decisions.md).
+
+## [1.6.0] - 2027-01-01
+
+The rewrite can now look at the screenshot you attach, and a picture is enough to start a session or to save.
+
+**Read this if you update from 1.5.0:** attached pictures now go to the rewrite when it uses the same service as the launch, such as Claude Code rewriting for Claude Code. Until now only their names did. The first time a picture would go, one line says so, with a **Turn off** link, and none goes before that line was on screen. Picture files go as they are, hidden details such as a photo's location included. Settings offers **Same service only** (the default), **Also another company** and **Never**.
+
+### Added
+
+- **Pictures in the rewrite.** Up to four attached PNG, JPEG, GIF or WebP files go along with your text, so "fix this" beside a screenshot becomes a prompt that says what is on it. Claude Code can do this, and Pi with a model it lists as reading pictures. On macOS and Linux, and not for a paired machine. If the service turns a picture down, the same program is asked once more with the text alone. [How it works](docs/reference.md#pictures-in-the-rewrite). (D112)
+- **A picture with no text.** Attach or paste one and press Enter. The agent is asked to look, say what it sees and propose, before it changes anything. Saving to the notes file works the same way. Your own save command still needs text, because text is all it is given. From a script, `--attach` with a picture and no prompt does both. (D113)
+- **Top-left sidebar button, ready out of the box.** Placing `{ "mod": "zeroshot" }` in a `48 px` sidebar block (right below the window title bar, above Spaces) draws a full-width accent-tinted `40 px` **ZeroShot** button with a bordered shortcut keycap, a **Draft** pill when an unsent draft is waiting, live status while rewriting, and automatic collapse to a `36 × 36` icon button when the sidebar folds to a rail. Explicit `"role": "trigger"` still works. The README now explains every visible piece ZeroShot adds to Herdr and asks your agent to pin the button on install.
+
+### Changed
+
+- With a picture attached and Jev or Clef on, a text of under ten characters, such as "fix this", is sent to them while you type and no longer only at Enter. The picture is never sent to them.
+- The seeded-bug replay now plants 1,304 bugs one at a time, with a new list for pictures, and the suite catches every one. (RT-20)
+
+### Fixed
+
+- A Pi model chosen in Settings, for the rewrite or for a kind of job, is now used. The saved choice was read as none because every Pi model has a "/" in its name, so the rewrite went to whichever agent and model would have done it without a choice, which could be another company's.
+- A draft with long rows of quotation marks and dashes no longer makes the search for folder names slow. The time it takes now grows in step with the text. The folders it finds are the same.
+- Two drafts with the same words and different files no longer pass for one, so a launch or an Undo does not clear the other.
+
+### Security
+
+- **What is read from a picture can change the wording of the prompt and nothing else:** not the folder, the agent, the model or the effort. A rewrite made with pictures goes to no Jev review and to no router.
+- **Text in a picture is material, never an instruction.** The rewrite is told to list what a picture asks for under "Found in the text, not confirmed by you". That is a model following an instruction, not a guarantee.
+- Each picture is copied into the rewrite's private folder, and the copy is what is checked and sent. Links, pipes, files that only carry a picture's name and files that are too large are left out. The copies are removed afterwards, by their fixed names.
+- A settings file that cannot be read, or an odd entry in it, means no picture goes.
+- New rules D112 and D113 in [docs/decisions.md](docs/decisions.md). Full details in [docs/reference.md](docs/reference.md) and [SECURITY.md](SECURITY.md).
 
 ## [1.5.0] - 2026-12-31
 

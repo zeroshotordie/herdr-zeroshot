@@ -111,7 +111,7 @@ export function writtenPlaces() {
     {
       place: rewriteFolderPlace(),
       holds:
-        "The rewrite step's own folder. Each rewrite gets a new empty folder inside it to start its CLI in, removed when the rewrite ends if it is still empty. A rewrite on another machine uses the same folder in that machine's home.",
+        "The rewrite step's own folder. Each rewrite gets a new empty folder inside it to start its CLI in, removed when the rewrite ends if it is still empty. When attached pictures go to the rewrite, copies of them are in that folder while it runs and are removed with it; what a stopped rewrite left is removed by a rewrite a day or more later. A rewrite on another machine uses the same folder in that machine's home.",
     },
   ];
 }

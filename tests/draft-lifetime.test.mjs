@@ -109,6 +109,22 @@ test("a day-old draft is not shown again and is removed from both places when th
   assert.equal(second.host.files.get(draftFile), "");
 });
 
+test("a draft of pictures alone is kept like any other and comes back", async () => {
+  const picture = { path: "/srv/sandbox/shot.png", name: "shot.png", isImage: true };
+  const first = await openDialog(sandbox, Dialog);
+  first.view.addAttachments([picture.path], first.cx);
+  await first.close();
+  const files = Object.fromEntries(first.host.files);
+  const shared = Object.fromEntries(first.host.sharedState);
+  assert.deepEqual(shared[DRAFT_KEY].attachments, [picture]);
+  const again = await openDialog(sandbox, Dialog, { files, shared });
+  assert.deepEqual([again.view.text, again.view.attachments], ["", [picture]]);
+  assert.ok(again.view.routePlan, "and is ready to launch");
+  again.view.attachments = [];
+  await again.close();
+  assert.equal(again.host.sharedState.has(DRAFT_KEY), false);
+});
+
 // ---- owner-only files ----
 
 /** A host backed by a real temp folder, so the modes the mod sets can be read back from disk. */
@@ -284,6 +300,7 @@ test("the private folder of the rewrite step is on the list, where each platform
   const unix = config.writtenPlaces().find((entry) => entry.place.includes("-rewrite"));
   assert.equal(unix.place, `${SANDBOX_HOME}/.${MOD_SLUG}-rewrite/`);
   assert.match(unix.holds, /Each rewrite gets a new empty folder inside it/);
+  assert.match(unix.holds, /copies of them are in that folder while it runs and are removed with it/);
 
   sandbox.setHost(memoryHost({ platform: "windows" }));
   const windows = config.writtenPlaces().find((entry) => entry.place.includes("-rewrite"));

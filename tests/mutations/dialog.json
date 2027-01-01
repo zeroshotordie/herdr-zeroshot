@@ -10,7 +10,7 @@
     {
       "id": "M02",
       "file": "submit-core.js",
-      "find": "  if (!hasLaunchableText(dialog.text)) return refused(\"Type a task, bug, or idea before launching.\");\n",
+      "find": "  if (!hasLaunchableDraft(dialog.text, dialog.attachments))\n    return refused(\"Type a task, bug, or idea before launching.\");\n",
       "replace": "",
       "what": "empty-input guard removed"
     },
@@ -934,8 +934,8 @@
     {
       "id": "DL95",
       "file": "main.js",
-      "find": "      !this.signedOutEverywhere() &&\n",
-      "replace": "",
+      "find": "      !this.signedOutEverywhere() &&\n      longTextNotice(",
+      "replace": "      longTextNotice(",
       "what": "the line that says learning is on stands beside the sign-in notice"
     },
     {
@@ -1144,7 +1144,7 @@
     {
       "id": "DU10",
       "file": "main.js",
-      "find": "  if (!waiting || waiting.text.trim() === restore.draft.trim()) {",
+      "find": "  if (!waiting || sameDraft(waiting, draft)) {",
       "replace": "  if (true) {",
       "what": "Undo writes over a stored draft"
     },

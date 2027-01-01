@@ -1,12 +1,13 @@
 // Four-role ZeroShot Herdr mod (pure QuickJS, zero Node, zero layout edits):
-//   default ("modal") — Overlay-only 760x540 dialog opened via shortcut or Command Palette (place: "none").
+//   "modal"           — Overlay-only 760x540 dialog opened via shortcut or Command Palette (place: "none").
 //   "runner"          — Pure-Herdr 320x46 floating corner pill (kind: "window", frame: "none") that runs
 //                       Flagship Translation -> Final Jev/Local Route in the background while you keep working,
 //                       with a 1-click "Raw" bypass and automatic draft protection.
 //   "undo"            — 360x48 corner pill shown for 8 seconds after every launch: closes the session it
 //                       opened and brings the text back. What the launch taught is saved once it goes.
 //                       After a save into the notes file it takes that note out again instead.
-//   "trigger"         — Optional sidebar button for users who prefer a pinned launcher.
+//   "trigger"         — Optional sidebar button for users who prefer a pinned launcher. A block of the
+//                       layout names no role and has no overlay, which is how the mod knows it is one.
 //
 // ZeroShot v2 architecture:
 //   - Works out of the box with no API key (the local router + Herdr knownAgents() + live `agy models`).
@@ -60,6 +61,7 @@ import {
   LAUNCH_MODES,
   modelById,
   modelsForHarness,
+  normalizeLaunchMode,
   reconcileEffortSelection,
   resolveAvailableHarnesses,
   supportedEffortsForSelection,
@@ -98,6 +100,7 @@ import {
 } from "./config.js";
 import {
   draftRecord,
+  effectiveRewriteImages,
   forgetPatch,
   LEARN_KEYS,
   LEARN_START_BUILTIN,
@@ -107,6 +110,8 @@ import {
   QUOTA_RULES_VERSION,
   quotaAutoSwitchEffective,
   readDraftRecord,
+  rewriteImagesAllowedFor,
+  rewriteImagesPatch,
   saveCommandPatch,
   yesMayCount,
 } from "./config-core.js";
@@ -172,7 +177,7 @@ import { confirmPlace, plainFileState, removePlainFile, resolveRealPaths } from 
 import { decidePlace, extractPlaceCandidates, indexPlaces } from "./place-core.js";
 import { clearRateLimitCooldown, probeAgentQuotas, readEvaluatedQuotas } from "./quota.js";
 import { checkTranslatorQuotaLimit, freezeQuotaVerdict } from "./quota-core.js";
-import { sanitizeForNetwork } from "./rewrite-core.js";
+import { rewriteImagePaths, sanitizeForNetwork } from "./rewrite-core.js";
 import { shouldTranslatePrompt } from "./rewrite-pipeline.js";
 import { extractLocalSignals, readTypedSettings, routeLocally } from "./router-local.js";
 import { preservePastedAttachments, removePreservedAttachments, runSaveCommand } from "./save.js";
@@ -212,6 +217,7 @@ import {
   habitCountText,
   habitLaunch,
   habitRows,
+  hasLaunchableDraft,
   hasLaunchableText,
   LEARN_CARD,
   LEARN_PASSIVE_NOTICE,
@@ -236,6 +242,7 @@ import {
   planUndoClose,
   QUOTA_AUTOSWITCH_NOTICE,
   QUOTA_MIGRATION_NOTICE,
+  sameDraft,
   shortenMiddle,
   startChoices,
   targetAtEnter,
@@ -269,6 +276,17 @@ const PAIRED_QUOTA_CHIP_WIDTH = 270;
 const PAIRED_PLACE_CHIP_WIDTH = 200;
 const SAVE_COMMAND_INVALID =
   "Your save command in Settings is invalid. Fix or clear it in Settings > Save without launching.";
+const SAVE_COMMAND_TEXT_ONLY =
+  "Your save command takes text only. Type a few words to save with it. The pictures stay in the editor.";
+const IMAGES_NOTICE = `${DISPLAY_NAME} sends attached picture files (including location details) to your rewrite when it uses the same service as the launch.`;
+const IMAGES_DISCLOSURE =
+  "Picture files go as-is, including hidden details such as a photo's location. They are not blanked like text and are never sent to Jev or Clef.";
+/** @type {{ id: import("./config-core.js").Config["rewriteImages"], label: string }[]} */
+const IMAGES_MODES = [
+  { id: "same", label: "Same service only" },
+  { id: "any", label: "Also another company" },
+  { id: "never", label: "Never" },
+];
 const SETTINGS_DAMAGED_SAVE_ERROR =
   "Your settings file could not be read, so it is not known where to save. Nothing was saved.";
 const SETTINGS_SLOW_SAVE_ERROR =
@@ -338,14 +356,17 @@ function pushUndoRestore(restore) {
   pendingUndoRestores.length = Math.min(pendingUndoRestores.length, UNDO_RESTORES_KEPT);
 }
 
+/** @param {UndoRestore} restore */
+const draftOf = ({ draft, attachments }) => ({ text: draft, attachments });
+
 /**
- * Takes one of them: the one whose text is in the box already, so that it is not offered beside
- * itself, or else the newest.
- * @param {string} [inBox]
+ * Takes one of them: the one that is in the box already, so that it is not offered beside itself,
+ * or else the newest.
+ * @param {{ text: string, attachments: import("./config-core.js").Attachment[] } | null} [inBox]
  * @returns {UndoRestore | null}
  */
-function shiftUndoRestore(inBox = "") {
-  const same = pendingUndoRestores.findIndex((one) => inBox.trim() && one.draft.trim() === inBox.trim());
+function shiftUndoRestore(inBox = null) {
+  const same = inBox ? pendingUndoRestores.findIndex((one) => sameDraft(draftOf(one), inBox)) : -1;
   return pendingUndoRestores.splice(Math.max(same, 0), 1)[0] ?? null;
 }
 
@@ -410,6 +431,18 @@ function formatShortcut(raw, mac) {
       .map((m) => labels[m]),
     keyText,
   ].join(mac ? "" : "+");
+}
+
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+/**
+ * Adds a 2-hex alpha channel to a `#rrggbb` theme color, falling back cleanly for named colors.
+ * @param {unknown} color
+ * @param {string} alphaHex
+ * @param {string} fallback
+ */
+function tintHex(color, alphaHex, fallback) {
+  return typeof color === "string" && HEX_COLOR_RE.test(color) ? `${color}${alphaHex}` : fallback;
 }
 
 function triggerShortcut(mac) {
@@ -642,6 +675,9 @@ function openUndoPill({ finalJob, tabTitle, launch, plan, beforeSpaces, beforeTa
     quotaStayHarness: _quotaStay,
     decisionConfig: _decisionConfig,
     providerStatus: _providerStatus,
+    imagesForRewrite: _images,
+    imagePaths: _imagePaths,
+    shownAgent: _shownAgent,
     ...learningJob
   } = finalJob;
   const where = finalJob.machine
@@ -763,8 +799,8 @@ async function bringBack(restore, sleep) {
   }
   pushUndoRestore(restore);
   const waiting = readDraftRecord(shared(DRAFT_SHARED_KEY), Date.now());
-  if (!waiting || waiting.text.trim() === restore.draft.trim()) {
-    const draft = { text: restore.draft, attachments: restore.attachments };
+  const draft = draftOf(restore);
+  if (!waiting || sameDraft(waiting, draft)) {
     setShared(DRAFT_SHARED_KEY, draftRecord(draft, Date.now()));
     await settledWithin(saveDraft(draft), DRAFT_CLEAR_WAIT_MS, sleep);
   }
@@ -795,6 +831,72 @@ const missingPlace = (place, found) =>
     { path: place.path, label: placeLabel(place) || "the folder you named", parent: null, newSpace: false },
     found,
   );
+
+/**
+ * @typedef {{ harness: string, model: any }} LaunchedAgent the agent a launch starts, and its model
+ *   where that is known
+ */
+/**
+ * The attached pictures that go to the rewrite of one launch (D112). This is the one place that
+ * asks, for what the dialog shows, for Enter, and again where a corner window or the sidebar runs
+ * the launch.
+ * @param {import("./config-core.js").Config["rewriteImages"]} mode what effectiveRewriteImages() gave
+ * @param {{ paths: string[], launchMode: string, machine: string | null, translatorSpec: () => any, launched: () => LaunchedAgent | null }} launch
+ *   `launched` gives null while it is not settled which agent that is: no service is the same as
+ *   one nobody knows yet
+ * @returns {string[]} their paths; none when they stay here
+ */
+function picturesForRewrite(mode, { paths, launchMode, machine, translatorSpec, launched }) {
+  const pictures = rewriteImagePaths(paths);
+  if (mode === "never" || pictures.length === 0 || normalizeLaunchMode(launchMode) === "raw") return [];
+  const spec = translatorSpec();
+  const agent = launched();
+  const { allowed } = rewriteImagesAllowedFor({
+    mode,
+    rewriteHarness: spec.candidates[0] ?? null,
+    rewriteModel: spec.model ?? null,
+    launchHarness: agent?.harness ?? null,
+    launchModel: agent?.model ?? null,
+    platform: win()?.platform ?? null,
+    machine,
+  });
+  return allowed ? pictures : [];
+}
+
+/**
+ * The job with its pictures held to the settings file as it is at this moment. What the job itself
+ * says about them is not believed: the answer is worked out again from the file and the attachments.
+ * @param {any} job
+ * @param {import("./config-core.js").Config} config as just read from the file
+ */
+function withPicturesBySettings(job, config) {
+  const { imagesForRewrite: _said, imagePaths: _paths, ...plain } = job;
+  const picked = modelById(job.overrideModel, job.extraModels, job.discoveredModels);
+  const harness = picked?.harness ?? job.overrideHarness;
+  const pictures = picturesForRewrite(effectiveRewriteImages(config), {
+    paths: Array.isArray(job.attachments) ? job.attachments : [],
+    launchMode: job.launchMode,
+    machine: job.machine ?? null,
+    translatorSpec: () =>
+      resolveTranslatorSpec({
+        availableHarnesses: job.availableHarnesses,
+        authMap: job.authMap,
+        authBypass: job.authBypass,
+        slots: job.slots,
+        extraModels: job.extraModels,
+        discoveredModels: job.discoveredModels,
+        translatorEffort: job.translatorEffort,
+        pickedHarness: harness,
+      }),
+    // Without what the dialog showed, only a hand pick of an agent that is there says who it is.
+    launched: () =>
+      job.shownAgent ??
+      (job.availableHarnesses?.some(/** @param {any} one */ (one) => one.id === harness)
+        ? { harness, model: picked ?? null }
+        : null),
+  });
+  return pictures.length > 0 ? { ...plain, imagesForRewrite: true, imagePaths: pictures } : plain;
+}
 
 /**
  * Where a press of Save puts the text, in a word or two.
@@ -1014,8 +1116,8 @@ function textLink(t, id, label, onClick) {
 
 export default class RouterModalView extends View {
   init(_props, cx) {
-    this.role = props()?.role ?? "modal";
     this.isCheck = checking();
+    this.role = props()?.role ?? (this.isCheck || props()?.overlay ? "modal" : "trigger");
     /** The corner slot this window stands in, until it goes. @type {number | null} */
     this.cornerSlot = props()?.cornerSlot ?? null;
     /** @type {UndoPoll | null} */
@@ -1046,9 +1148,11 @@ export default class RouterModalView extends View {
       return;
     }
 
-    // ---- Role 2: Optional Sidebar Trigger ----
+    // ---- Role 2: Sidebar Trigger Button ----
     if (this.role === "trigger") {
       this.activeJobs = 0;
+      /** Live block width from on_size_change so collapsing the sidebar to a rail updates at once. @type {number | null} */
+      this.triggerWidth = null;
       const existing = readRequest(shared);
       this.lastRequestId = existing?.id ?? null;
       if (!this.isCheck) {
@@ -1117,6 +1221,10 @@ export default class RouterModalView extends View {
     this.quotaNoticeDrawn = false;
     /** @type {Partial<import("./config-core.js").Config> | null} */
     this.quotaNoticePatch = null;
+    // The same for the line that says pictures go to the rewrite: none goes before it was read.
+    this.imagesNoticeDrawn = false;
+    /** @type {Partial<import("./config-core.js").Config> | null} */
+    this.imagesNoticePatch = null;
     this.launchedHere = false;
     this.card = freshCard();
 
@@ -1160,8 +1268,8 @@ export default class RouterModalView extends View {
     // Blank or past its day: it is not shown, and it does not stay in Herdr's state file either.
     if (storedDraft && !savedShared && !this.isCheck) setShared(DRAFT_SHARED_KEY, null);
     // A launch just undone comes back here, once. A different draft typed since is left as it is.
-    const undone = this.isCheck ? null : shiftUndoRestore(savedShared?.text);
-    const typedSince = Boolean(savedShared) && savedShared.text.trim() !== undone?.draft.trim();
+    const undone = this.isCheck ? null : shiftUndoRestore(savedShared);
+    const typedSince = Boolean(savedShared && undone) && !sameDraft(savedShared, draftOf(undone));
     const restore = undone && !typedSince ? undone : null;
     /** The undone draft offered above the box. @type {UndoRestore | null} */
     this.undoOffer = restore ? shiftUndoRestore() : undone;
@@ -1249,7 +1357,7 @@ export default class RouterModalView extends View {
     /** The agent kept for this one launch although it is at its reserve or limit. @type {string | null} */
     this.quotaStayHarness = null;
     if (restore) this.takePicks(restore);
-    this.routePlan = this.text.trim() ? this.computeLocalPlan() : null;
+    this.routePlan = this.hasSomethingToRoute() ? this.computeLocalPlan() : null;
     // The route as last drawn, and what it was the answer to.
     /** @type {typeof this.routePlan} */
     this.shownPlan = null;
@@ -1435,8 +1543,13 @@ export default class RouterModalView extends View {
       this.shareDraft();
       const noticeSeen = this.launchedHere && this.noticeDrawn && this.config.learnNoticeShown !== true;
       this.countQuotaNotice();
+      this.countImagesNotice();
       /** @type {Partial<import("./config-core.js").Config>} */
-      const seen = { ...(noticeSeen ? { learnNoticeShown: true } : {}), ...this.quotaNoticePatch };
+      const seen = {
+        ...(noticeSeen ? { learnNoticeShown: true } : {}),
+        ...this.quotaNoticePatch,
+        ...this.imagesNoticePatch,
+      };
       await Promise.all([
         saveDraft({ text: this.text, attachments: this.attachments }),
         // Here and not at the launch: closing the window cancels a write that was started before.
@@ -1501,9 +1614,9 @@ export default class RouterModalView extends View {
    * closing cancels the window's pending file calls, and a clear lost that way brings the text
    * just launched back the next time the dialog opens.
    */
-  clearMatchingDraftAfterLaunch(rawPrompt, cx) {
+  clearMatchingDraftAfterLaunch(job, cx) {
     const cur = shared(DRAFT_SHARED_KEY);
-    if (cur && cur.text !== rawPrompt) return Promise.resolve();
+    if (cur && !sameDraft(cur, { text: job.rawPrompt, attachments: job.attachments })) return Promise.resolve();
     setShared(DRAFT_SHARED_KEY, null);
     return settledWithin(saveDraft(null), DRAFT_CLEAR_WAIT_MS, (ms) => cx.sleep(ms));
   }
@@ -1519,7 +1632,8 @@ export default class RouterModalView extends View {
     cx.spawn(async (cx) => {
       try {
         const res = await executeDispatch(
-          job,
+          // Another window may have said no to pictures since Enter.
+          job.imagesForRewrite ? withPicturesBySettings(job, await loadConfig()) : job,
           (stage) => {
             if (this.closed || this.cancelled) return;
             this.stageText = stage;
@@ -1542,7 +1656,7 @@ export default class RouterModalView extends View {
         }
         if (res?.cancelled) return;
         this.launched = true;
-        await Promise.all([this.clearMatchingDraftAfterLaunch(job.rawPrompt, cx), saved]);
+        await Promise.all([this.clearMatchingDraftAfterLaunch(job, cx), saved]);
         clearRunnerJob(setShared, shared, this.jobId);
         this.closeSelfOverlay();
       } catch (err) {
@@ -1642,7 +1756,7 @@ export default class RouterModalView extends View {
       try {
         const res = await executeDispatch(rawJob, () => {}, { sleep: (ms) => cx.sleep(ms), ...launch.hooks });
         const saved = launch.learn(res, cx);
-        await Promise.all([this.clearMatchingDraftAfterLaunch(rawJob.rawPrompt, cx), saved]);
+        await Promise.all([this.clearMatchingDraftAfterLaunch(rawJob, cx), saved]);
       } catch (err) {
         notify({
           title: `${DISPLAY_NAME} raw launch failed`,
@@ -2766,9 +2880,9 @@ export default class RouterModalView extends View {
 
   /**
    * Where the job goes, and what is still to be found out about that after Enter.
-   * @param {{ rawPrompt: string, launchMode: string }} job
+   * @param {{ rawPrompt: string, launchMode: string, imagesForRewrite?: boolean }} job
    */
-  targetFields({ rawPrompt, launchMode }) {
+  targetFields({ rawPrompt, launchMode, imagesForRewrite = false }) {
     const { spaceId, spaceName, machine, folder, createNewSpace, auto } = this.target;
     const { places } = this.learning;
     // Only when nobody has said yet which place is meant: Jev's answer is not judged again.
@@ -2777,6 +2891,8 @@ export default class RouterModalView extends View {
       this.targetOrigin === "start" &&
       this.placeCandidates.nonCurrent.length > 0 &&
       !this.placeIsSettled(rawPrompt) &&
+      // A rewrite that sees pictures is not asked about the folder: a picture must not choose it.
+      !imagesForRewrite &&
       this.rewriteCanJudge(launchMode);
     return {
       spaceId,
@@ -2866,6 +2982,93 @@ export default class RouterModalView extends View {
       const saved = await saveConfig(this.config, { learnPatch: {}, configPatch: patch, learningBlockedByDamage });
       if (saved.ok && this.quotaNoticePatch === patch) this.quotaNoticePatch = null;
     });
+  }
+
+  // ---- Pictures in the rewrite (D112) ----
+
+  /**
+   * The agent this launch starts, as far as it is settled. On Auto, with a router still to be asked
+   * at Enter, it is not: the one on screen may not be the one that starts.
+   * @returns {LaunchedAgent | null}
+   */
+  launchedAgentNow() {
+    const plan = this.routePlan;
+    if (!plan) return null;
+    const settled =
+      !hasLaunchableText(this.text) || !this.hasActiveDecisionProvider() || Boolean(this.matchingCachedJev());
+    if (settled) return { harness: plan.harness, model: plan.model };
+    const model = modelById(this.model, this.config.extraModels, this.discoveredModels);
+    return plan.harness === (model?.harness ?? this.harness) ? { harness: plan.harness, model } : null;
+  }
+
+  /**
+   * The pictures that go to the rewrite of the draft as it is.
+   * @param {import("./config-core.js").Config["rewriteImages"]} [mode]
+   * @param {string} [launchMode]
+   */
+  picturesNow(mode = effectiveRewriteImages(this.config), launchMode = this.launchMode) {
+    return picturesForRewrite(mode, {
+      paths: this.attachments.map(/** @param {any} file */ (file) => file.path),
+      launchMode,
+      machine: this.target.machine ?? null,
+      translatorSpec: () => this.translatorSpecNow(),
+      launched: () => this.launchedAgentNow(),
+    });
+  }
+
+  /**
+   * Whether the one line that says pictures go to the rewrite belongs on screen: the first time one
+   * would go. Once drawn it stays while a picture is attached, so it does not come and go as the
+   * person types.
+   */
+  imagesNoticeIsDue() {
+    return (
+      this.settingsRead &&
+      this.config.rewriteImages === "same" &&
+      this.config.rewriteImagesNoticeShown !== true &&
+      this.viewMode === "compose" &&
+      !this.submitting &&
+      !this.error &&
+      !this.undoOffer &&
+      !this.signedOutEverywhere() &&
+      this.hasImages() &&
+      (this.imagesNoticeDrawn || (this.picturesNow("same").length > 0 && !this.translatorLimitedNow()))
+    );
+  }
+
+  /**
+   * Counts the line as read once it was drawn and the person launched or closed the window: from
+   * the next launch on, pictures may go.
+   * @returns {boolean} whether it counted just now
+   */
+  countImagesNotice() {
+    if (!this.imagesNoticeDrawn || this.config.rewriteImagesNoticeShown === true) return false;
+    this.config = { ...this.config, rewriteImagesNoticeShown: true };
+    this.imagesNoticePatch = { rewriteImagesNoticeShown: true };
+    return true;
+  }
+
+  /** @param {any} cx Herdr's context */
+  readImagesNotice(cx) {
+    if (this.isCheck || !this.countImagesNotice()) return;
+    const patch = this.imagesNoticePatch;
+    cx.spawn(async () => {
+      const { learningBlockedByDamage } = this;
+      const saved = await saveConfig(this.config, { learnPatch: {}, configPatch: patch, learningBlockedByDamage });
+      if (saved.ok && this.imagesNoticePatch === patch) this.imagesNoticePatch = null;
+    });
+  }
+
+  /**
+   * An answer about pictures, from Settings or beside the line. It is kept until it is saved:
+   * closing the window cancels a write that was started before.
+   * @param {import("./config-core.js").Config["rewriteImages"]} mode
+   * @param {any} cx Herdr's context
+   */
+  setRewriteImages(mode, cx) {
+    const patch = rewriteImagesPatch(mode);
+    this.imagesNoticePatch = patch;
+    this.updateConfigPatch(patch, cx);
   }
 
   /** @param {any} cx Herdr's context */
@@ -3181,6 +3384,11 @@ export default class RouterModalView extends View {
     return this.attachments.some((a) => a.isImage);
   }
 
+  /** Text of any kind, or a picture that can be launched by itself. */
+  hasSomethingToRoute() {
+    return Boolean(this.text.trim()) || hasLaunchableDraft(this.text, this.attachments);
+  }
+
   currentOverrides() {
     return {
       overrideHarness: this.harness,
@@ -3243,7 +3451,7 @@ export default class RouterModalView extends View {
 
   recomputePlan() {
     this.planWithoutHabit = null;
-    if (!this.text.trim()) {
+    if (!this.hasSomethingToRoute()) {
       this.routePlan = null;
       return;
     }
@@ -3295,7 +3503,7 @@ export default class RouterModalView extends View {
     this.jevTimer = null;
     const trimmed = this.text.trim();
 
-    if (!trimmed) {
+    if (!this.hasSomethingToRoute()) {
       this.jevSeq += 1;
       this.jevLoading = false;
       this.jevRaw = null;
@@ -3309,7 +3517,12 @@ export default class RouterModalView extends View {
 
     // System One (Jev / Cloudflare Clef / Ollama Clef) then updates the preview once turned on.
     const chain = this.activeDecisionChain();
-    if (chain.length === 0 || trimmed.length < JEV_MIN_CHARS) {
+    // "fix this" beside a picture is a whole request, so a short one is asked about too. A draft of
+    // pictures alone has nothing in it to ask about.
+    const hasImages = this.hasImages();
+    const askable = hasImages ? hasLaunchableText(trimmed) : trimmed.length >= JEV_MIN_CHARS;
+    if (chain.length === 0 || !askable) {
+      if (hasImages) this.jevSeq += 1;
       this.jevLoading = false;
       return;
     }
@@ -3707,6 +3920,7 @@ export default class RouterModalView extends View {
         const { learningBlockedByDamage } = this;
         const res = await saveConfig(next, { learnPatch: {}, configPatch: patch, learningBlockedByDamage });
         if (res.ok && this.quotaNoticePatch === patch) this.quotaNoticePatch = null;
+        if (res.ok && this.imagesNoticePatch === patch) this.imagesNoticePatch = null;
         if (this.closed) return;
         if (res.ok) this.adoptLearnSettings(res.config);
         else {
@@ -3915,6 +4129,8 @@ export default class RouterModalView extends View {
     const quota = this.quotaInput();
     this.routePlan = this.planAtEnter();
     const frozenVerdict = quota ? freezeQuotaVerdict(this.routePlan, this.translatorLimitedNow()) : null;
+    const launchMode = forceRaw ? "raw" : this.launchMode;
+    const pictures = this.picturesNow(undefined, launchMode);
     const decisionConfig = anySystemOneConfigured(this.config) ? { ...this.config } : null;
     const statusSnap = decisionConfig
       ? {
@@ -3928,7 +4144,7 @@ export default class RouterModalView extends View {
       overrideHarness: this.harness,
       overrideModel: this.model,
       overrideEffort: this.effort,
-      launchMode: forceRaw ? "raw" : this.launchMode,
+      launchMode,
       translatorEffort: this.config.translatorEffort,
       focusOnLaunch: this.focusOnLaunch,
       yolo: this.config.yolo,
@@ -3955,6 +4171,9 @@ export default class RouterModalView extends View {
       slots: this.config.slots,
       attachments: this.attachments.map((a) => a.path),
       hasImages: this.hasImages(),
+      ...(pictures.length > 0
+        ? { imagesForRewrite: true, imagePaths: pictures, shownAgent: this.launchedAgentNow() }
+        : {}),
       cachedJev,
       undo: this.currentRestore(),
       ...this.learningFields(),
@@ -3969,6 +4188,7 @@ export default class RouterModalView extends View {
     const decision = decideLaunch(
       {
         text: this.text,
+        attachments: this.attachments,
         noAgentsInstalled: this.noAgentsInstalled,
         submitting: this.submitting,
         saving: this.saving,
@@ -4094,6 +4314,8 @@ export default class RouterModalView extends View {
     this.rawInFlight = job.launchMode === "raw";
     this.launchedHere = true;
     this.readQuotaNotice(cx);
+    // The job was made before this, so the launch that was made under the line sends no picture yet.
+    this.readImagesNotice(cx);
 
     const gate = shouldTranslatePrompt(job.rawPrompt, {
       launchMode: job.launchMode,
@@ -4102,6 +4324,7 @@ export default class RouterModalView extends View {
       attachmentCount: job.attachments.length,
       placeCandidates: job.placeCandidates,
       canJudgePlaceWithRewrite: Boolean(job.placeCandidates),
+      imagesForRewrite: job.imagesForRewrite === true,
     });
     // With the rewrite's agent at its limit the text goes as typed: there is nothing to wait for.
     const rewrites = gate.translate && !job.quotaVerdict?.translatorLimited;
@@ -4221,11 +4444,18 @@ export default class RouterModalView extends View {
    * command that cannot be used, never mean "use the notes file": the text would end up where
    * nobody looks for it.
    * @param {string} text
+   * @param {import("./config-core.js").Attachment[]} attachments
    * @returns {import("./save-core.js").SaveSpec}
    */
-  saveSpecFor(text) {
+  saveSpecFor(text, attachments) {
     if (this.learningBlockedByDamage) return { ok: false, error: SETTINGS_DAMAGED_SAVE_ERROR };
     if (this.config.saveCommandInvalid) return { ok: false, error: SAVE_COMMAND_INVALID };
+    // Pictures alone: the notes file can list them, and a program that is given the text gets nothing.
+    if (!hasLaunchableText(text) && hasLaunchableDraft(text, attachments)) {
+      return this.config.saveCommand.length > 0
+        ? { ok: false, error: SAVE_COMMAND_TEXT_ONLY }
+        : { ok: true, mode: "notes" };
+    }
     return buildSaveExecSpec(this.config.saveCommand, text, { home: home(), platform: win()?.platform });
   }
 
@@ -4238,8 +4468,8 @@ export default class RouterModalView extends View {
   saveDraftThought(cx) {
     if (this.saving || this.submitting || this.noAgentsInstalled || this.isCheck) return;
     // Pressed before the settings were read: the text waits for them, and a blank one need not.
-    const waits = !this.settingsRead && hasLaunchableText(this.text);
-    let spec = waits ? null : this.saveSpecFor(this.text);
+    const waits = !this.settingsRead && hasLaunchableDraft(this.text, this.attachments);
+    let spec = waits ? null : this.saveSpecFor(this.text, this.attachments);
     if (spec && !spec.ok) {
       this.error = spec.error;
       cx.notify();
@@ -4266,7 +4496,9 @@ export default class RouterModalView extends View {
       if (!spec) {
         await settledWithin(this.settingsReady, SETTINGS_READ_WAIT_MS, sleep);
         if (this.closed) return;
-        spec = this.settingsRead ? this.saveSpecFor(savedText) : { ok: false, error: SETTINGS_SLOW_SAVE_ERROR };
+        spec = this.settingsRead
+          ? this.saveSpecFor(savedText, savedAttachments)
+          : { ok: false, error: SETTINGS_SLOW_SAVE_ERROR };
       }
       /** @type {{ ok: boolean, error?: string, undo?: { block: string, copiedFiles: string[] } }} */
       let saved;
@@ -4292,10 +4524,8 @@ export default class RouterModalView extends View {
         });
       }
       if (this.closed) return;
-      /** @param {import("./config-core.js").Attachment[]} files */
-      const paths = (files) => JSON.stringify(files.map((file) => file.path));
       // Typed on while it ran: that is a draft of its own, and the window stays with it.
-      const untouched = this.text === savedText && paths(this.attachments) === paths(savedAttachments);
+      const untouched = sameDraft(this, { text: savedText, attachments: savedAttachments });
       if (saved.ok && untouched) {
         this.draftTimer?.cancel();
         await this.clearDraft(cx);
@@ -4444,10 +4674,12 @@ export default class RouterModalView extends View {
           decisionConfig: providerStatus ? cfg : null,
           providerStatus: providerStatus ?? null,
           quota: workerQuota,
+          // Nor for which agent was on screen: that decides whether pictures go.
+          shownAgent: null,
         };
 
         const res = await executeDispatch(
-          hydratedJob,
+          withPicturesBySettings(hydratedJob, /** @type {import("./config-core.js").Config} */ (cfg)),
           (stage) => {
             setJobStatus(setShared, {
               active: true,
@@ -4459,15 +4691,12 @@ export default class RouterModalView extends View {
           { sleep: (ms) => cx.sleep(ms), ...launch.hooks },
         );
         launch.learn(res, cx);
-        const cur = shared(DRAFT_SHARED_KEY);
-        if (!cur || cur.text === req.rawPrompt) {
-          setShared(DRAFT_SHARED_KEY, null);
-          await settledWithin(saveDraft(null), DRAFT_CLEAR_WAIT_MS, (ms) => cx.sleep(ms));
-        }
+        await this.clearMatchingDraftAfterLaunch(req, cx);
       } catch (err) {
         const msg = sanitizeForNetwork(err?.message ?? err ?? `${DISPLAY_NAME} failed.`);
-        if (!shared(DRAFT_SHARED_KEY)?.text) {
-          setShared(DRAFT_SHARED_KEY, draftRecord({ text: req.rawPrompt, attachments: [] }, Date.now()));
+        if (!readDraftRecord(shared(DRAFT_SHARED_KEY), Date.now())) {
+          const kept = { text: req.rawPrompt, attachments: req.attachments.map(asAttachment) };
+          setShared(DRAFT_SHARED_KEY, draftRecord(kept, Date.now()));
         }
         notify({
           title: `${DISPLAY_NAME} failed`,
@@ -4547,12 +4776,13 @@ export default class RouterModalView extends View {
     }
   }
 
-  // ---- Optional Sidebar Trigger View ----
+  // ---- Sidebar Trigger Button ----
 
   renderTrigger(cx) {
     const t = theme();
     const sidebar = findNode(layout(), "sidebar");
-    const width = sidebar?.size?.px ?? 240;
+    const fallbackWidth = sidebar?.size?.px ?? 240;
+    const width = typeof this.triggerWidth === "number" ? this.triggerWidth : fallbackWidth;
     const narrow = !(typeof width === "number" && width >= 160);
     const mac = win()?.platform === "macos";
 
@@ -4566,32 +4796,52 @@ export default class RouterModalView extends View {
 
     const status = readJobStatus(shared);
     const busy = Boolean(status?.active);
+    const hasDraft = !busy && Boolean(readDraftRecord(shared(DRAFT_SHARED_KEY), Date.now()));
     const hint = triggerShortcut(mac);
     const open = () => run("mod.open", { name: MOD_SLUG });
     const glyph = busy
-      ? svg(modIcon("ring")).size(14).flex_none().text_color(t.accent).spin(900)
-      : svg(modIcon("spark")).size(14).flex_none().text_color(t.accent);
+      ? svg(modIcon("ring")).size(16).flex_none().text_color(t.accent).spin(900)
+      : svg(modIcon("spark")).size(16).flex_none().text_color(t.accent);
+    const bgIdle = tintHex(t.accent, "2e", t.raised);
+    const bgHover = tintHex(t.accent, "47", t.selected);
+    const borderIdle = busy ? t.accent : tintHex(t.accent, "55", t.border);
+    /** @type {string[]} */
+    const tipParts = [DISPLAY_NAME];
+    if (busy) tipParts.push(status.text);
+    else if (hasDraft) tipParts.push("Draft saved");
+    if (hint) tipParts.push(hint);
+    const tip = tipParts.join(" · ");
+
+    /** @param {any} size @param {any} cx */
+    const trackWidth = (size, cx) => {
+      if (typeof size?.width === "number" && size.width !== this.triggerWidth) {
+        this.triggerWidth = size.width;
+        cx.notify();
+      }
+    };
 
     if (narrow) {
       return h_flex()
         .id("zs-trigger-wrap")
         .size_full()
+        .bg(t.chrome)
         .items_center()
         .justify_center()
+        .on_size_change(trackWidth)
         .child(
           h_flex()
             .id("zs-trigger")
-            .size(28)
+            .size(36)
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(6)
+            .rounded(8)
             .border_1()
-            .border_color(busy ? t.accent : t.border)
-            .bg(t.raised)
-            .hover((s) => s.bg(t.selected).border_color(t.input))
+            .border_color(borderIdle)
+            .bg(bgIdle)
+            .hover((s) => s.bg(bgHover).border_color(t.accent))
             .cursor_pointer()
-            .tooltip(busy ? `${DISPLAY_NAME} · ${status.text}` : `${DISPLAY_NAME} (${hint})`)
+            .tooltip(tip)
             .on_mouse_down("left", stop)
             .on_click(open)
             .child(glyph),
@@ -4601,40 +4851,75 @@ export default class RouterModalView extends View {
     return h_flex()
       .id("zs-trigger-wrap")
       .size_full()
+      .bg(t.chrome)
       .px(8)
-      .pb(6)
+      .py(4)
       .items_center()
+      .on_size_change(trackWidth)
       .child(
         h_flex()
           .id("zs-trigger")
-          .h(30)
+          .h(40)
           .w_full()
           .min_w(0)
-          .px(9)
+          .px(8)
           .gap(8)
           .items_center()
-          .rounded(6)
+          .rounded(8)
           .border_1()
-          .border_color(busy ? t.accent : t.input)
-          .bg(t.raised)
+          .border_color(borderIdle)
+          .bg(bgIdle)
           .text_color(t.foreground)
-          .hover((s) => s.bg(t.selected).border_color(t.accent))
+          .hover((s) => s.bg(bgHover).border_color(t.accent))
           .cursor_pointer()
-          .tooltip(`${DISPLAY_NAME} (${hint})`)
+          .tooltip(tip)
           .on_mouse_down("left", stop)
           .on_click(open)
-          .child(glyph)
+          .child(h_flex().size(18).flex_none().items_center().justify_center().child(glyph))
           .child(
             div()
               .flex_1()
               .min_w(0)
               .truncate()
-              .text_size(12.5)
-              .font_medium()
+              .text_size(13)
+              .font_semibold()
               .child(busy ? status.text : DISPLAY_NAME),
           )
-          .when(Boolean(hint) && width >= 190 && !busy, (el) =>
-            el.child(div().flex_none().text_size(11).text_color(t.dim).child(hint)),
+          .when(
+            hasDraft && !busy,
+            /** @param {any} el */ (el) =>
+              el.child(
+                h_flex()
+                  .id("zs-trigger-draft")
+                  .h(20)
+                  .px(7)
+                  .flex_none()
+                  .items_center()
+                  .rounded_full()
+                  .bg(bgHover)
+                  .text_size(11.5)
+                  .font_medium()
+                  .text_color(t.foreground)
+                  .child("Draft"),
+              ),
+          )
+          .when(
+            Boolean(hint) && width >= 185 && !busy && !hasDraft,
+            /** @param {any} el */ (el) =>
+              el.child(
+                div()
+                  .id("zs-trigger-key")
+                  .flex_none()
+                  .px(5)
+                  .py(1)
+                  .rounded(4)
+                  .border_1()
+                  .border_color(t.border)
+                  .bg(t.raised)
+                  .text_size(11.5)
+                  .text_color(t.muted)
+                  .child(hint),
+              ),
           ),
       );
   }
@@ -5651,10 +5936,58 @@ export default class RouterModalView extends View {
                 this.updateConfigPatch({ yolo: !this.config.yolo }, cx),
               ),
             ),
+          this.rewriteImagesRow(t),
         ]),
       )
       .child(card("zs-card-save", "Save without launching", this.saveCardRows(t)))
       .child(card("zs-card-quota", "Quota & Rate Limits", this.renderQuotaCardRows(t, togglePill)));
+  }
+
+  /**
+   * Which rewrite may see attached pictures, with what that means for them.
+   * @param {any} t the theme
+   */
+  rewriteImagesRow(t) {
+    const windows = win()?.platform === "windows";
+    return v_flex()
+      .id("zs-rewrite-images-mode")
+      .gap(6)
+      .child(div().text_size(12).font_medium().text_color(t.foreground).child("Send attached pictures to the rewrite"))
+      .child(
+        smallText(
+          t,
+          windows ? `On Windows no picture goes to the rewrite yet. ${IMAGES_DISCLOSURE}` : IMAGES_DISCLOSURE,
+        ),
+      )
+      .child(
+        h_flex()
+          .p(2)
+          .gap(2)
+          .rounded(7)
+          .bg(t.background)
+          .border_1()
+          .border_color(t.border)
+          .children(
+            IMAGES_MODES.map(({ id, label }) => {
+              const active = this.config.rewriteImages === id;
+              return h_flex()
+                .id(`zs-rewrite-images-${id}`)
+                .h(24)
+                .px(8)
+                .tab_index(0)
+                .items_center()
+                .rounded(5)
+                .text_size(11.5)
+                .cursor_pointer()
+                .text_color(active ? t.foreground : t.muted)
+                .when(active, /** @param {any} el */ (el) => el.bg(t.selected).font_semibold())
+                .hover(/** @param {any} s */ (s) => s.bg(t.hover).text_color(t.foreground))
+                .on_mouse_down("left", stop)
+                .on_click(/** @type {(event: any, cx: any) => void} */ ((_e, cx) => this.setRewriteImages(id, cx)))
+                .child(label);
+            }),
+          ),
+      );
   }
 
   /**
@@ -6618,6 +6951,17 @@ export default class RouterModalView extends View {
   }
 
   /**
+   * Says once that attached pictures go to the rewrite. None goes before this line was on screen and
+   * the person launched or closed the window.
+   * @param {any} t the theme
+   */
+  renderImagesNotice(t) {
+    this.imagesNoticeDrawn = true;
+    const offLink = textLink(t, "zs-images-notice-off", "Turn off", (cx) => this.setRewriteImages("never", cx));
+    return lineAboveEditor(t, "zs-images-notice", IMAGES_NOTICE, offLink).tooltip(IMAGES_NOTICE);
+  }
+
+  /**
    * Says that an undone launch is closed while another draft is in the box, and offers its text.
    * @param {any} t the theme
    */
@@ -7116,7 +7460,7 @@ export default class RouterModalView extends View {
    * @param {any} t the theme
    */
   renderSaveButton(t) {
-    const canSave = hasLaunchableText(this.text) && !this.saving;
+    const canSave = hasLaunchableDraft(this.text, this.attachments) && !this.saving;
     const shortcut = win()?.platform === "macos" ? "Cmd+Shift+S" : "Ctrl+Shift+S";
     return h_flex()
       .id("zs-save")
@@ -7307,7 +7651,8 @@ export default class RouterModalView extends View {
     const hasManualRouteLock = this.harness !== "auto" || this.model !== "auto" || this.effort !== "auto";
     const overrides = this.overrideCount();
     const trayShortcut = win()?.platform === "macos" ? "Cmd+;" : "Ctrl+;";
-    const canLaunch = hasLaunchableText(this.text) && !this.submitting && !this.saving && !this.noAgentsInstalled;
+    const canLaunch =
+      hasLaunchableDraft(this.text, this.attachments) && !this.submitting && !this.saving && !this.noAgentsInstalled;
 
     const auto = this.targetOrigin === "auto" ? this.target.auto : null;
     const autoText = auto ? autoTargetText(auto) : null;
@@ -7531,9 +7876,11 @@ export default class RouterModalView extends View {
       ? this.renderUndoOffer(t)
       : this.quotaNoticeIsDue()
         ? this.renderQuotaNotice(t)
-        : this.noticeIsDue()
-          ? this.renderLearnNotice(t)
-          : null;
+        : this.imagesNoticeIsDue()
+          ? this.renderImagesNotice(t)
+          : this.noticeIsDue()
+            ? this.renderLearnNotice(t)
+            : null;
 
     // Band 2: Flexible Editor Pane
     const editorPane = v_flex()
@@ -7629,8 +7976,9 @@ export default class RouterModalView extends View {
 
     // Band 4: Fixed 56px Footer (Honest `Est.` preview label!)
     const named = this.openCandidates();
-    const rewriteJudges = named.length > 0 && this.rewriteCanJudge(this.launchMode);
-    const gateInfo = this.text.trim()
+    const picturesGo = this.picturesNow().length > 0;
+    const rewriteJudges = named.length > 0 && !picturesGo && this.rewriteCanJudge(this.launchMode);
+    const gateInfo = this.hasSomethingToRoute()
       ? shouldTranslatePrompt(this.text.trim(), {
           launchMode: this.launchMode,
           cachedJev: this.matchingCachedJev(),
@@ -7638,6 +7986,7 @@ export default class RouterModalView extends View {
           attachmentCount: this.attachments.length,
           placeCandidates: named,
           canJudgePlaceWithRewrite: rewriteJudges,
+          imagesForRewrite: picturesGo,
         })
       : null;
     // A rewrite that only says which folder is meant leaves the text as it was typed.

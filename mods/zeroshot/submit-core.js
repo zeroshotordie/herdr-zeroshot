@@ -11,6 +11,44 @@ import { hasLaunchableText } from "./save-core.js";
 // Whether there is something to act on is one rule, for a launch and for a save.
 export { hasLaunchableText };
 
+/**
+ * There is something to launch: text to act on, or a picture to look at (D113). Saving and a save
+ * command go by the text alone, so this is a rule of its own.
+ * @param {unknown} text
+ * @param {unknown} [attachments] as the dialog keeps them
+ * @returns {boolean}
+ */
+export function hasLaunchableDraft(text, attachments) {
+  if (hasLaunchableText(text)) return true;
+  return (
+    Array.isArray(attachments) &&
+    attachments.some((file) => file?.isImage === true && typeof file.path === "string" && file.path.trim() !== "")
+  );
+}
+
+/** @param {any} draft */
+const draftPaths = (draft) =>
+  (Array.isArray(draft?.attachments) ? draft.attachments : []).map((/** @type {any} */ file) =>
+    String((typeof file === "string" ? file : file?.path) ?? ""),
+  );
+
+/**
+ * Two drafts are the same one: the same text, blanks around it aside, and the same files in the
+ * same order. By the text alone, any two drafts that are only pictures would pass for one.
+ * @param {{ text?: unknown, attachments?: unknown } | null | undefined} a files as paths or as the
+ *   dialog keeps them; no draft counts as an empty one
+ * @param {{ text?: unknown, attachments?: unknown } | null | undefined} b
+ * @returns {boolean}
+ */
+export function sameDraft(a, b) {
+  if (String(a?.text ?? "").trim() !== String(b?.text ?? "").trim()) return false;
+  const [one, other] = [draftPaths(a), draftPaths(b)];
+  return (
+    one.length === other.length &&
+    one.every((/** @type {string} */ path, /** @type {number} */ at) => path === other[at])
+  );
+}
+
 // ---- Cloud routing consent ----
 //
 // With cloud routing on, the draft goes to TypeSafe on every typing pause, before the person has
@@ -144,6 +182,7 @@ export function longTextNotice(text) {
  * What the dialog knows at a press of Enter or a launch button.
  * @typedef {object} DialogAtPress
  * @property {unknown} text what is in the box
+ * @property {unknown} [attachments] the files added to it; left out, only text can be launched
  * @property {boolean} [noAgentsInstalled]
  * @property {boolean} [submitting] a launch is on its way
  * @property {boolean} [saving] the draft is being saved without a launch
@@ -189,7 +228,8 @@ export function decideLaunch(dialog, { forceRaw = false } = {}, newJobId = () =>
   // One launch per press: Enter again while a launch is on its way does nothing, and neither does
   // "Launch Raw Now" while a raw launch is on its way.
   if (dialog.submitting && (!forceRaw || dialog.rawInFlight)) return DROPPED;
-  if (!hasLaunchableText(dialog.text)) return refused("Type a task, bug, or idea before launching.");
+  if (!hasLaunchableDraft(dialog.text, dialog.attachments))
+    return refused("Type a task, bug, or idea before launching.");
   if (dialog.machineState) {
     return refused(
       dialog.machineState === "connecting"

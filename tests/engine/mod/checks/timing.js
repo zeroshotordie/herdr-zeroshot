@@ -157,6 +157,7 @@ export const TIMED = [
   candidates("4 KB of paths with blanks in them", { unit: "~/old kestrel repo/a.sql ", length: 4 * KB }),
   candidates("4 KB of dots with a letter at the end", { unit: ".", length: 4 * KB - 16, after: "a kestrel" }),
   candidates("4 KB of common names beside a project", { unit: "docs web repo ", length: 4 * KB }),
+  candidates("4 KB of apostrophes before dashes", { unit: "'- ", length: 4 * KB }),
   candidates("4 KB of Japanese prose", { unit: "決済サービス全体をマイクロサービスに分割し、", length: 4 * KB }),
   // Working out the keys of 300 places, which happens once when the places load.
   { name: "the keys of 300 places", by: "placeKeys", unit: "x", length: 1, within: BUDGET_MS },

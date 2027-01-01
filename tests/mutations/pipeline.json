@@ -52,15 +52,15 @@
     {
       "id": "TB08",
       "file": "triage.js",
-      "find": "const structured = await endsWithin(ran, left, sleep);",
-      "replace": "const structured = await ran;",
+      "find": "return endsWithin(ran, left, sleep);",
+      "replace": "return ran;",
       "what": "the program is awaited without the mod's clock"
     },
     {
       "id": "TB09",
       "file": "triage.js",
-      "find": "const structured = await endsWithin(ran, left, sleep);",
-      "replace": "const structured = await endsWithin(ran, left + TRANSLATOR_FOLDER_TIMEOUT_MS, sleep);",
+      "find": "return endsWithin(ran, left, sleep);",
+      "replace": "return endsWithin(ran, left + TRANSLATOR_FOLDER_TIMEOUT_MS, sleep);",
       "what": "the program's own clock runs past what is left"
     },
     {
@@ -80,14 +80,14 @@
     {
       "id": "TB12",
       "file": "triage.js",
-      "find": "await settleWithin(removeTranslatorFolder(folder, machine), wait, sleep);",
-      "replace": "await removeTranslatorFolder(folder, machine);",
+      "find": "await settleWithin(removeTranslatorFolder(folder, machine, takesPictures), wait, sleep);",
+      "replace": "await removeTranslatorFolder(folder, machine, takesPictures);",
       "what": "the removal is waited for without end"
     },
     {
       "id": "TB13",
       "file": "triage.js",
-      "find": "await settleWithin(removeTranslatorFolder(folder, machine), wait, sleep);",
+      "find": "await settleWithin(removeTranslatorFolder(folder, machine, takesPictures), wait, sleep);",
       "replace": "await settleWithin(null, wait, sleep);",
       "what": "the removal is no longer asked for"
     },
@@ -136,7 +136,7 @@
     {
       "id": "RP03",
       "file": "rewrite-pipeline.js",
-      "find": "const timeLeft = () => tDraft + REWRITE_BUDGET_MS - nowFn();",
+      "find": "const timeLeft = () => Math.min(tDraft + REWRITE_BUDGET_MS, deadlineAt) - nowFn();",
       "replace": "const timeLeft = () => REWRITE_BUDGET_MS;",
       "what": "the budget never counts down: every step gets the full 75 s"
     },
@@ -346,15 +346,15 @@
     {
       "id": "LP11",
       "file": "rewrite-pipeline.js",
-      "find": "const plan = await runRouting(\"\", \"routing\", \"Routing with Jev…\");\n    const cleanTitle = deriveFallbackTitle(rawPrompt);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);",
-      "replace": "const plan = await runRouting(\"\", \"routing\", \"Routing with Jev…\");\n    const cleanTitle = deriveFallbackTitle(rawPrompt);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, null);",
+      "find": "const plan = await runRouting(\"\", \"routing\", \"Routing with Jev…\");\n    const cleanTitle = deriveLaunchTitle(rawPrompt, attachments);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);",
+      "replace": "const plan = await runRouting(\"\", \"routing\", \"Routing with Jev…\");\n    const cleanTitle = deriveLaunchTitle(rawPrompt, attachments);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, null);",
       "what": "a launch sent as typed repeats the name of an open tab"
     },
     {
       "id": "LP12",
       "file": "rewrite-pipeline.js",
-      "find": "const plan = prePlan || (await runRouting(\"\", \"routing\", \"Routing…\"));\n    const cleanTitle = deriveFallbackTitle(rawPrompt);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);",
-      "replace": "const plan = prePlan || (await runRouting(\"\", \"routing\", \"Routing…\"));\n    const cleanTitle = deriveFallbackTitle(rawPrompt);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, null);",
+      "find": "const plan = prePlan || (await runRouting(\"\", \"routing\", \"Routing…\"));\n    const cleanTitle = deriveLaunchTitle(rawPrompt, attachments);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, job?.existingTabNames);",
+      "replace": "const plan = prePlan || (await runRouting(\"\", \"routing\", \"Routing…\"));\n    const cleanTitle = deriveLaunchTitle(rawPrompt, attachments);\n    const tabTitle = uniqueTabTitle(cleanTitle, plan.mode, null);",
       "what": "a launch that needed no rewrite repeats the name of an open tab"
     },
     {

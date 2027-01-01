@@ -44,6 +44,10 @@ import { isFresh } from "./time-core.js";
  *   empty for the built-in notes file
  * @property {boolean} saveCommandInvalid the file holds a save command that cannot be used: nothing
  *   is saved anywhere until the person settles it
+ * @property {"same" | "any" | "never"} rewriteImages which rewrite may see attached pictures (D112):
+ *   one by the service the session is about to use, one by any company, or none
+ * @property {boolean} rewriteImagesNoticeShown the one line that says so was shown, or the person
+ *   set it in Settings; counts as effectiveRewriteImages() says
  * @property {boolean} authBypass launch although no agent reports a sign-in
  * @property {import("./discovery-core.js").SlotPins} slots
  * @property {import("./catalog.js").ModelEntry[]} extraModels at most 32, as written by the
@@ -108,6 +112,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   quotaNoticeShown: false,
   saveCommand: Object.freeze(/** @type {string[]} */ ([])),
   saveCommandInvalid: false,
+  rewriteImages: /** @type {"same" | "any" | "never"} */ ("same"),
+  // Until this is true no picture goes to a rewrite, whatever the line above says by itself.
+  rewriteImagesNoticeShown: false,
   authBypass: false, // Escape hatch ("Test & Continue") for custom API-key/proxy setups
   slots: Object.freeze({ ...DEFAULT_SLOTS }),
   extraModels: Object.freeze([]),
@@ -261,6 +268,8 @@ export function normalizeConfig(raw) {
     // that the text does not end up in a file the person did not choose. saveCommandPatch() ends it.
     saveCommandInvalid:
       !save.ok || (saveCommand.length === 0 && has("saveCommandInvalid") && obj.saveCommandInvalid === true),
+    rewriteImages: has("rewriteImages") ? normalizeRewriteImages(obj.rewriteImages) : DEFAULT_CONFIG.rewriteImages,
+    rewriteImagesNoticeShown: has("rewriteImagesNoticeShown") && obj.rewriteImagesNoticeShown === true,
     authBypass: has("authBypass") && typeof obj.authBypass === "boolean" ? obj.authBypass : DEFAULT_CONFIG.authBypass,
     slots: normalizeSlots(has("slots") ? obj.slots : null, extraModels),
     extraModels,
@@ -282,6 +291,17 @@ export function normalizeConfig(raw) {
         : 0,
     learnNoticeShown: has("learnNoticeShown") && obj.learnNoticeShown === true,
   };
+}
+
+/** @type {readonly unknown[]} */
+const REWRITE_IMAGE_MODES = Object.freeze(["same", "any", "never"]);
+
+/**
+ * @param {unknown} raw what the settings file says about pictures; anything that is no answer is a no
+ * @returns {Config["rewriteImages"]}
+ */
+function normalizeRewriteImages(raw) {
+  return REWRITE_IMAGE_MODES.includes(raw) ? /** @type {Config["rewriteImages"]} */ (raw) : "never";
 }
 
 /**
@@ -363,6 +383,75 @@ export function quotaAutoSwitchEffective(config) {
 }
 
 /**
+ * The change for the pictures setting, for a press in Settings or on the "Turn off" link. Either
+ * way the person knows, so the line that tells them is not shown again.
+ * @param {Config["rewriteImages"]} mode
+ * @returns {Pick<Config, "rewriteImages" | "rewriteImagesNoticeShown">}
+ */
+export function rewriteImagesPatch(mode) {
+  return { rewriteImages: normalizeRewriteImages(mode), rewriteImagesNoticeShown: true };
+}
+
+/**
+ * Which rewrite may see pictures right now. "Same service" is on without anyone having chosen it, so
+ * it counts only once the line that says so was shown. "Any company" is always somebody's choice.
+ * @param {Partial<Config> | null} config a damaged settings file reads as "never"
+ * @returns {Config["rewriteImages"]}
+ */
+export function effectiveRewriteImages(config) {
+  if (config?.rewriteImages === "any") return "any";
+  return config?.rewriteImages === "same" && config.rewriteImagesNoticeShown === true ? "same" : "never";
+}
+
+/**
+ * The provider in a Pi model's id, "google" in "google/gemini-2.5-pro".
+ * @param {{ id?: string, isDefault?: boolean } | null | undefined} model
+ * @returns {string | null} null for the model Pi is set up with: nobody here knows whose it is
+ */
+function piProviderOf(model) {
+  if (!model || model.isDefault === true) return null;
+  return /^([^/\s]+)\/[^\s]+$/.exec(String(model.id ?? ""))?.[1].toLowerCase() ?? null;
+}
+
+/**
+ * Whether the pictures of one launch may go to its rewrite, and why not. What cannot be shown to be
+ * the same service counts as another company.
+ * @param {object} launch
+ * @param {Config["rewriteImages"]} launch.mode what effectiveRewriteImages() gave
+ * @param {string | null} [launch.rewriteHarness] the agent that does the rewrite
+ * @param {{ id?: string, isDefault?: boolean, supportsImages?: boolean } | null} [launch.rewriteModel]
+ * @param {string | null} [launch.launchHarness] the agent the session starts with, once it is known
+ * @param {{ id?: string, isDefault?: boolean } | null} [launch.launchModel]
+ * @param {string | null} [launch.platform]
+ * @param {string | null} [launch.machine] the paired machine the launch goes to
+ * @returns {{ allowed: boolean, reason: string | null }} the reason is a short line for the person
+ */
+export function rewriteImagesAllowedFor({
+  mode,
+  rewriteHarness = null,
+  rewriteModel = null,
+  launchHarness = null,
+  launchModel = null,
+  platform = null,
+  machine = null,
+}) {
+  /** @param {string} reason */
+  const no = (reason) => ({ allowed: false, reason });
+  if (mode !== "same" && mode !== "any") return no("Pictures are not sent to the rewrite");
+  if (platform === "windows") return no("Not available on Windows");
+  if (machine) return no("Not available for another machine");
+  if (!REWRITE_AGENT_IDS.includes(rewriteHarness)) return no("The rewrite agent does not take pictures");
+  if (mode === "same" && rewriteHarness !== launchHarness) return no("Different service");
+  if (rewriteHarness === "claude") return { allowed: true, reason: null };
+  if (rewriteModel?.supportsImages !== true) return no("The chosen Pi model does not read pictures");
+  if (mode === "any") return { allowed: true, reason: null };
+  const provider = piProviderOf(rewriteModel);
+  return provider !== null && provider === piProviderOf(launchModel)
+    ? { allowed: true, reason: null }
+    : no("Different service");
+}
+
+/**
  * The change that sets the save command, for a press in Settings. An empty one is the built-in
  * notes file, chosen on purpose, so a mark left by a command that could not be used ends here.
  * @param {string[]} argv as parseSaveCommand() gave it
@@ -391,7 +480,9 @@ export function resolveConfigOnLoad(raw, fileState, platform) {
   const config = normalizeConfig(saved);
   // Windows reads no usage (D96), so there is nothing to switch agents by. loaded() settles the rest.
   const off = { ...config, learnPlaces: false, learnHabits: false, quotaAutoSwitch: false };
-  if (damaged || platform === "windows") return { config: off, learningBlockedByDamage: damaged };
+  // A file that cannot be read may hold a "no".
+  const quiet = { ...off, ...(damaged ? { rewriteImages: /** @type {const} */ ("never") } : {}) };
+  if (damaged || platform === "windows") return { config: quiet, learningBlockedByDamage: damaged };
 
   const learnRules = Math.max(config.learnRules, LEARN_RULES_VERSION);
   /** @param {Config} settled */

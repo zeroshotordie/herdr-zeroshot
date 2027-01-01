@@ -6,6 +6,7 @@ import { checking, exec, home, notify, run, spaces, window as win } from "herdr"
 import { DISPLAY_NAME } from "./brand.js";
 import {
   acceptRewriteFolder,
+  buildClaudeStreamJsonParts,
   buildLaunchCommand,
   buildTranslatorCommand,
   cleanLabel,
@@ -17,6 +18,7 @@ import {
   REWRITE_BASE_NAME,
   REWRITE_FOLDER_BASE_NOT_PRIVATE,
   REWRITE_FOLDER_NO_HOME,
+  REWRITE_TEMP_FILES,
   rewriteFolderCommand,
   rewriteFolderRemoval,
 } from "./catalog.js";
@@ -29,12 +31,16 @@ import { activeRateLimitCooldown, classifyTranslatorRateLimit, recordRateLimitCo
 import {
   extractStructured,
   parseJsonLoose,
+  parseStreamJsonResult,
+  REWRITE_IMAGE_LIMITS,
   REWRITE_SCHEMA,
   registerHomePath,
   sanitizeForNetwork,
+  TRANSLATOR_SYSTEM_PROMPT,
   uniqueTabTitle,
 } from "./rewrite-core.js";
 import { REWRITE_MIN_STEP_MS, runLaunchPipeline, toastReason } from "./rewrite-pipeline.js";
+import { hasLaunchableText } from "./save-core.js";
 
 // How a rejected host call reads when the program ran past its limit: the host says "took longer
 // than 65 s and was stopped", other layers say "timed out".
@@ -147,12 +153,177 @@ async function makeTranslatorFolder(machine, sleep) {
   return folder ? { folder } : { reason: NO_TRANSLATOR_FOLDER };
 }
 
-/** Never rejects. */
-async function removeTranslatorFolder(folder, machine) {
+/** Never rejects. `withImages` when pictures were asked for: the mod's own copies may be in it. */
+async function removeTranslatorFolder(folder, machine, withImages = false) {
   try {
-    const removal = rewriteFolderRemoval(folder, { windows: isLocalWindows(machine) });
+    const removal = rewriteFolderRemoval(folder, { windows: isLocalWindows(machine), withImages });
     if (removal) await exec(removal.bin, removal.args, { on: machine || null, timeout: TRANSLATOR_FOLDER_TIMEOUT_MS });
   } catch {}
+}
+
+// ---- Pictures for the rewrite (D112) ----
+//
+// A rewrite never sees the person's own file. Each picture is copied once into the rewrite's private
+// folder, under a name of ours, and the copy is what is checked, made smaller and sent. So a file
+// that changes, or is swapped for a link, between the check and the use changes nothing. The scripts
+// below are fixed texts: a path reaches them as an argument and is never part of a command.
+
+const PICTURE_STEP_TIMEOUT_MS = 15000;
+// A large photo may be copied whole only where sips can make it smaller.
+const PICTURE_COPY_MAX_BYTES = 25 * 1024 * 1024;
+const NO_PICTURE_READ = "no attached picture could be read for the rewrite";
+// How the services behind Claude Code and Pi word a refusal that is about a picture.
+const ABOUT_A_PICTURE = /\b(?:images?|pictures?)\b|image_url|media[_ ]type|multimodal/i;
+// Where the typed text starts in what buildTranslatorUserPayload() makes. Without text it is not there.
+const TYPED_TEXT_LABEL = "\n\nUser Raw Input:\n";
+
+const PICTURE_COPIES = REWRITE_TEMP_FILES.filter((name) => /^img-\d\.(?!raw$)/.test(name));
+const ALL_TEMP_FILES = REWRITE_TEMP_FILES.join(" ");
+
+// $1 the most bytes of one picture, $2 of all, $3 the longest edge in pixels, $4 how many pictures,
+// $5 the most bytes to copy where sips can shrink them, or 0 where there is no sips; then the paths.
+// Prints the names of the copies that are ready, one a line. sips is given our own names only: it
+// has no "--", and a path could read as an option. It sees a file only once its first bytes are
+// those of a picture.
+const PREPARE_PICTURES = [
+  "umask 077",
+  "ready=no",
+  `trap 'rm -f ${REWRITE_TEMP_FILES.filter((name) => name.endsWith(".raw")).join(" ")}; [ "$ready" = yes ] || rm -f ${ALL_TEMP_FILES}' EXIT`,
+  "trap 'exit 143' HUP INT TERM",
+  "max=$1; total=$2; edge=$3; most=$4; cap=$1; shrink=no",
+  'if [ "$5" -gt 0 ] && command -v sips >/dev/null 2>&1; then shrink=yes; cap=$5; fi',
+  "shift 5",
+  "kind_of() {",
+  '  case $(head -c 12 < "$1" | od -An -v -tx1 | tr -d " \\n") in',
+  "    89504e47*) echo png ;;",
+  "    ffd8ff*) echo jpg ;;",
+  "    47494638*) echo gif ;;",
+  "    52494646????????57454250) echo webp ;;",
+  "  esac",
+  "}",
+  'size_of() { wc -c < "$1" | tr -d " "; }',
+  'edge_of() { printf "%s\\n" "$seen" | sed -n "s/^ *$1: *\\([0-9][0-9]*\\).*/\\1/p"; }',
+  "count=0; sum=0; names=",
+  "for p do",
+  '  [ "$count" -lt "$most" ] || break',
+  "  case $p in /*) ;; *) continue ;; esac",
+  '  [ -f "$p" ] && [ ! -L "$p" ] || continue',
+  "  raw=img-$count.raw",
+  '  head -c "$((cap + 1))" 2>/dev/null < "$p" > "$raw" || { rm -f "$raw"; continue; }',
+  '  kind=$(kind_of "$raw"); bytes=$(size_of "$raw"); copy=$raw',
+  '  if [ -z "$kind" ] || [ "$bytes" -gt "$cap" ]; then rm -f "$raw"; continue; fi',
+  '  if [ "$shrink" = yes ]; then',
+  '    seen=$(sips -g pixelWidth -g pixelHeight "$raw" 2>/dev/null)',
+  "    long=0",
+  "    for side in $(edge_of pixelWidth) $(edge_of pixelHeight); do",
+  '      if [ "$side" -gt "$long" ]; then long=$side; fi',
+  "    done",
+  '    if [ "$bytes" -gt "$max" ] || [ "$long" -gt "$edge" ]; then',
+  // -Z also makes a small picture larger, so it is given only for one that is too long.
+  '      fit=; if [ "$long" -gt "$edge" ]; then fit="-Z $edge"; fi',
+  "      small=img-$count.jpg",
+  '      if sips $fit -s format jpeg "$raw" --out "$small" >/dev/null 2>&1 && [ "$(kind_of "$small")" = jpg ]; then',
+  '        kind=jpg; copy=$small; bytes=$(size_of "$small")',
+  '      else rm -f "$small"; fi',
+  "    fi",
+  "  fi",
+  '  if [ "$bytes" -gt "$max" ] || [ "$((sum + bytes))" -gt "$total" ]; then rm -f "$raw" "$copy"; continue; fi',
+  "  file=img-$count.$kind",
+  '  if [ "$copy" != "$file" ]; then mv "$copy" "$file" || { rm -f "$copy"; continue; }; fi',
+  '  rm -f "$raw"',
+  '  names="$names $file"; count=$((count + 1)); sum=$((sum + bytes))',
+  "done",
+  "ready=yes",
+  "printf '%s\\n' $names",
+].join("\n");
+
+// The arguments come in pairs: "text" and a piece of the message, or "file" and the name of a copy.
+// The base64 goes from one program into the next and the file, never through an argument or a variable.
+const WRITE_MESSAGE = [
+  "umask 077",
+  "written=no",
+  `trap '[ "$written" = yes ] || rm -f in.jsonl' EXIT`,
+  "trap 'exit 143' HUP INT TERM",
+  'while [ "$#" -gt 1 ]; do',
+  "  case $1 in",
+  "    text) printf '%s' \"$2\" || exit 1 ;;",
+  '    file) [ -s "$2" ] || exit 1; base64 < "$2" | tr -d "\\n" || exit 1 ;;',
+  "  esac",
+  "  shift 2",
+  "done > in.jsonl || exit 1",
+  "written=yes",
+].join("\n");
+
+// Runs the program in "$@" on that message and ends with its exit code. The shell stays, so that the
+// copies go with it; told to stop, it stops the program first.
+const RUN_ON_MESSAGE = [
+  `trap 'rm -f ${ALL_TEMP_FILES}' EXIT`,
+  "run=",
+  `trap '[ -z "$run" ] || kill "$run" 2>/dev/null; exit 143' HUP INT TERM`,
+  '"$@" < in.jsonl &',
+  "run=$!",
+  'wait "$run"',
+  "exit $?",
+].join("\n");
+
+/** @param {unknown} path */
+const isPlainPath = (path) => typeof path === "string" && path.startsWith("/") && !/[\0\r\n]/.test(path);
+
+/**
+ * One fixed script run in the rewrite's folder.
+ * @param {string} script
+ * @param {string[]} args
+ * @param {{ folder: string, timeoutMs: number, sleep: HostSleep | null }} how
+ * @returns {Promise<string | null>} what it printed, or null when it failed or took too long
+ */
+async function runInFolder(script, args, { folder, timeoutMs, sleep }) {
+  try {
+    const asked = exec("sh", ["-c", script, "sh", ...args], { cwd: folder, timeout: timeoutMs });
+    const res = await endsWithin(asked, timeoutMs, sleep);
+    return res?.code === 0 ? String(res.stdout ?? "") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Copies the pictures into the rewrite's folder, checks the copies and, for Claude Code, writes the
+ * message they go in. What is no picture, a link, too large or not there is left out. Never rejects.
+ * @param {string} id the agent that does the rewrite
+ * @param {string[]} paths
+ * @param {string} payload the text that goes with them
+ * @param {{ folder: string, deadline: number, sleep: HostSleep | null }} how
+ * @returns {Promise<string[]>} the copies that are ready, by name; none means a rewrite without any
+ */
+async function preparePictures(id, paths, payload, { folder, deadline, sleep }) {
+  const time = () => Math.min(PICTURE_STEP_TIMEOUT_MS, deadline - Date.now() - REWRITE_MIN_STEP_MS);
+  const plain = paths.filter(isPlainPath).slice(0, REWRITE_IMAGE_LIMITS.maxImages);
+  if (plain.length === 0 || time() <= 0) return [];
+  const { maxBytesPerImage, maxTotalBytes, maxEdgePx, maxImages } = REWRITE_IMAGE_LIMITS;
+  const shrinkable = win()?.platform === "macos" ? PICTURE_COPY_MAX_BYTES : 0;
+  const limits = [maxBytesPerImage, maxTotalBytes, maxEdgePx, maxImages, shrinkable].map(String);
+  const printed = await runInFolder(PREPARE_PICTURES, [...limits, ...plain], { folder, timeoutMs: time(), sleep });
+  const files = (printed ?? "").split("\n").filter((name) => PICTURE_COPIES.includes(name));
+  if (files.length === 0 || id !== "claude") return files;
+
+  const parts = buildClaudeStreamJsonParts(
+    payload,
+    files.map((file) => ({ file })),
+  );
+  if (!parts || time() <= 0) return [];
+  const pairs = parts.flatMap((part) => ("text" in part ? ["text", part.text] : ["file", part.image]));
+  const written = await runInFolder(WRITE_MESSAGE, pairs, { folder, timeoutMs: time(), sleep });
+  return written === null ? [] : files;
+}
+
+/**
+ * Whether the person typed something the rewrite can go by without the pictures.
+ * @param {unknown} userPayload
+ */
+function hasTypedRequest(userPayload) {
+  const text = String(userPayload ?? "");
+  const at = text.indexOf(TYPED_TEXT_LABEL);
+  return at >= 0 && hasLaunchableText(text.slice(at + TYPED_TEXT_LABEL.length));
 }
 
 async function runTranslatorCli(
@@ -165,6 +336,7 @@ async function runTranslatorCli(
   machine,
   timeoutMs,
   schema = REWRITE_SCHEMA,
+  /** @type {string[]} */ imageFiles = [],
 ) {
   const spec = buildTranslatorCommand(providerId, {
     systemPrompt,
@@ -172,13 +344,28 @@ async function runTranslatorCli(
     model,
     effort,
     schema,
+    ...(imageFiles.length > 0 ? { imageFiles } : {}),
   });
   if (!spec) throw new Error(`${providerId} cannot do the rewrite`);
+  // With pictures Claude Code reads its request from a file and answers one line at a time.
+  const streamed = imageFiles.length > 0 && providerId === "claude";
+  const call = streamed ? { bin: "sh", args: ["-c", RUN_ON_MESSAGE, "sh", spec.bin, ...spec.args] } : spec;
+  /** @param {unknown} stdout */
+  const readEnvelope = (stdout) => (streamed ? parseStreamJsonResult(stdout) : parseJsonLoose(stdout));
+  /**
+   * @param {any} err
+   * @param {any} rl what the rate limit check said
+   */
+  const refusal = (err, rl) => {
+    if (rl?.isRateLimit) err.rateLimitInfo = rl;
+    else err.pictureRefused = imageFiles.length > 0 && ABOUT_A_PICTURE.test(err.message);
+    return err;
+  };
 
   const started = Date.now();
   let res;
   try {
-    res = await exec(spec.bin, spec.args, { cwd: folder, on: machine || null, timeout: timeoutMs });
+    res = await exec(call.bin, call.args, { cwd: folder, on: machine || null, timeout: timeoutMs });
   } catch (err) {
     // The host rejects when a program cannot start and when it ran past its limit. The caller
     // says which of the two it was.
@@ -187,8 +374,11 @@ async function runTranslatorCli(
     failure.ranOutOfTime = Date.now() - started >= timeoutMs || RAN_OUT_OF_TIME.test(message);
     throw failure;
   }
+  const env = readEnvelope(res.stdout);
   if (res.code !== 0) {
-    const said = (res.stderr || res.stdout || `${spec.bin} exited ${res.code}`).trim();
+    // The stream holds more than the answer, so only its result line is ever quoted.
+    const stdout = streamed ? String(env?.result ?? "") : res.stdout;
+    const said = ((streamed && stdout) || res.stderr || stdout || `${spec.bin} exited ${res.code}`).trim();
     // Every option is there to keep the rewrite step shut in, so none is dropped for a CLI that
     // does not know it (an older one). The person is told what to do about it instead.
     if (REFUSED_AN_OPTION.test(said)) {
@@ -199,13 +389,10 @@ async function runTranslatorCli(
       code: res.code,
       stdout: res.stdout,
       stderr: res.stderr,
-      env: parseJsonLoose(res.stdout),
+      env,
     });
-    const err = new Error(said);
-    if (rl?.isRateLimit) /** @type {any} */ (err).rateLimitInfo = rl;
-    throw err;
+    throw refusal(new Error(said), rl);
   }
-  const env = parseJsonLoose(res.stdout);
   if (providerId === "claude" && env?.is_error) {
     const rl = classifyTranslatorRateLimit(providerId, {
       code: res.code,
@@ -213,9 +400,7 @@ async function runTranslatorCli(
       stderr: res.stderr,
       env,
     });
-    const err = new Error(String(env.result || "Claude Code reported an error"));
-    if (rl?.isRateLimit) /** @type {any} */ (err).rateLimitInfo = rl;
-    throw err;
+    throw refusal(new Error(String(env.result || "Claude Code reported an error")), rl);
   }
   const structured = extractStructured(env);
   if (!structured?.rewritten_prompt) {
@@ -234,9 +419,22 @@ async function runTranslatorCli(
  *
  * The folder step, the CLI and the wait for the folder's removal all end inside `timeoutMs`, on
  * the host `sleep` when one is given.
+ *
+ * With `imagesForRewrite` the pictures at `imagePaths` go along, as checked copies. When none of them
+ * can, or the service turns them down and there is time left, the same program is asked once more
+ * with the text alone; a draft that is only pictures has no text to ask with. The answer's
+ * `usedImages` is true when the run it speaks of was given at least one.
  */
 export async function invokeTranslator(
-  { systemPrompt, userPayload, translatorSpec, timeoutMs, schema = REWRITE_SCHEMA },
+  {
+    systemPrompt,
+    userPayload,
+    translatorSpec,
+    timeoutMs,
+    schema = REWRITE_SCHEMA,
+    imagesForRewrite = false,
+    imagePaths = /** @type {string[]} */ ([]),
+  },
   { slots, extraModels, discoveredModels, machine = null, isCancelled, sleep = null },
 ) {
   if (isCancelled?.()) return { ok: false, error: "Cancelled" };
@@ -273,18 +471,50 @@ export async function invokeTranslator(
   const { folder, reason } = await makeTranslatorFolder(machine, sleep);
   if (!folder) return { ok: false, error: reason };
 
-  const t0 = Date.now();
+  const withPictures = imagesForRewrite === true && Array.isArray(imagePaths) && imagePaths.length > 0;
+  const takesPictures =
+    withPictures && !machine && !isLocalWindows(machine) && (id !== "pi" || model?.supportsImages === true);
+  /** The copies that go along in the run under way. @type {string[]} */
+  let files = [];
+  /** @param {number} left */
+  const rewrite = (left) => {
+    // The rule about pictures is for a rewrite that has some.
+    const system = withPictures && files.length === 0 ? TRANSLATOR_SYSTEM_PROMPT : systemPrompt;
+    const ran = runTranslatorCli(id, system, userPayload, folder, model, effort, machine, left, schema, files);
+    return endsWithin(ran, left, sleep);
+  };
+
+  let t0 = Date.now();
   try {
+    if (takesPictures) {
+      const ready = await preparePictures(id, imagePaths, userPayload, { folder, deadline, sleep });
+      if (isCancelled?.()) return { ok: false, error: "Cancelled", usedImages: false };
+      files = ready;
+      t0 = Date.now();
+    }
+    if (withPictures && files.length === 0 && !hasTypedRequest(userPayload)) {
+      return { ok: false, error: NO_PICTURE_READ, usedImages: false };
+    }
     const left = deadline - t0;
-    if (left < REWRITE_MIN_STEP_MS) return { ok: false, error: OUT_OF_TIME };
-    const ran = runTranslatorCli(id, systemPrompt, userPayload, folder, model, effort, machine, left, schema);
-    const structured = await endsWithin(ran, left, sleep);
+    if (left < REWRITE_MIN_STEP_MS) return { ok: false, error: OUT_OF_TIME, usedImages: false };
+    let structured;
+    try {
+      structured = await rewrite(left);
+    } catch (err) {
+      const again = deadline - Date.now();
+      const refused = /** @type {any} */ (err)?.pictureRefused === true;
+      const textAlone = refused && hasTypedRequest(userPayload) && !isCancelled?.();
+      if (!textAlone || again < REWRITE_MIN_STEP_MS) throw err;
+      files = [];
+      structured = await rewrite(again);
+    }
     return {
       ok: true,
       provider: id,
       model: model?.id ?? null,
       structured,
       latencyMs: Date.now() - t0,
+      usedImages: files.length > 0,
     };
   } catch (err) {
     // Also the path for a CLI too old to know a flag it is given (Claude Code before 2.1.169
@@ -298,12 +528,12 @@ export async function invokeTranslator(
       : rlInfo?.isRateLimit
         ? `${harnessById(id).label} hit a rate limit`
         : sanitizeForNetwork(err?.message ?? err ?? `${id} translation failed`);
-    return { ok: false, error, whatToDo: translatorSpec.ifItFails };
+    return { ok: false, error, whatToDo: translatorSpec.ifItFails, usedImages: files.length > 0 };
   } finally {
     // The removal is asked for in every case and waited for only while there is time: an empty
     // folder it leaves is taken by the sweep of a later folder step.
     const wait = Math.min(TRANSLATOR_FOLDER_TIMEOUT_MS, Math.max(0, deadline - Date.now()));
-    await settleWithin(removeTranslatorFolder(folder, machine), wait, sleep);
+    await settleWithin(removeTranslatorFolder(folder, machine, takesPictures), wait, sleep);
   }
 }
 

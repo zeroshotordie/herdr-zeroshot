@@ -391,6 +391,7 @@ export function parsePiModelsOutput(code, stdout = "") {
     seen.add(id);
 
     const thinkingCol = (parts[4] || "").toLowerCase();
+    const imagesCol = (parts[5] || "").toLowerCase();
     const supportsThinking = thinkingCol === "yes" || thinkingCol === "true";
     const tier = inferTierFromId(modelName, id);
     const efforts = supportsThinking ? ["low", "medium", "high", "xhigh"] : [];
@@ -405,6 +406,7 @@ export function parsePiModelsOutput(code, stdout = "") {
       efforts,
       defaultEffort: inferDefaultEffort(efforts, tier),
       discovered: true,
+      supportsImages: imagesCol === "yes" || imagesCol === "true",
       desc: `${provider}/${modelName} via Pi CLI (live discovered).`,
     });
     if (models.length >= 16) break;
@@ -527,7 +529,7 @@ export function parseSlotPin(pinValue, extraModels = [], discoveredModels = []) 
   let explicitHarness = null;
   let modelToken = raw;
   const colonIdx = raw.indexOf(":");
-  if (colonIdx > 0 && !raw.includes("/")) {
+  if (colonIdx > 0 && !raw.slice(0, colonIdx).includes("/")) {
     const prefix = normalizeHarnessId(raw.slice(0, colonIdx));
     if (prefix && prefix !== "auto") {
       explicitHarness = prefix;

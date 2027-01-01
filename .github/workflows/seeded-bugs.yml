@@ -25,7 +25,7 @@ jobs:
       matrix:
         # One job for each file in tests/mutations. tests/mutate.test.mjs fails when the lists differ.
         # biome-ignore format: tests/mutate.test.mjs reads the list from one line
-        area: [catalog, cli, controls, decision, dialog, folder, history, key, launch, learn, pipeline, place, quota, rewrite-step, routing, save, scrubber]
+        area: [catalog, cli, controls, decision, dialog, folder, history, images, key, launch, learn, pipeline, place, quota, rewrite-step, routing, save, scrubber]
     runs-on: ubuntu-latest
     # Nobody has timed this on GitHub's machines yet, so the limit is only there to end a run that
     # is stuck for good.

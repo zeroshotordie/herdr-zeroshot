@@ -715,7 +715,8 @@ Where it goes (by default the folder you run it in):
       --machine <name>    a paired machine
       --auto-place        let a place named anywhere in the prompt move the launch
       --no-auto-place     do not even move to a place the prompt starts with
-      --attach <path>     add a file, ${ATTACH_MAX} at most
+      --attach <path>     add a file, ${ATTACH_MAX} at most; a picture can be launched or saved without
+                          any text
       --focus             show the new tab
       --background        leave the window as it is (default)
 

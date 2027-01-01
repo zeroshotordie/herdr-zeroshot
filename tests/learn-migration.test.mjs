@@ -151,7 +151,9 @@ test("a learning entry of the wrong type turns nothing on, and leaves nothing on
 });
 
 test("a damaged file: off, said to be damaged, and nothing of it is used", () => {
-  const nothing = { config: normalizeConfig(null), learningBlockedByDamage: true };
+  // What was never agreed to in a readable file stays off too: no picture to a rewrite.
+  const config = { ...normalizeConfig(null), rewriteImages: "never" };
+  const nothing = { config, learningBlockedByDamage: true };
   const good = { yolo: true, learnPlaces: true, learnHabits: true, learnRules: 2 };
   for (const platform of [...UNIX, "windows"]) {
     for (const raw of [null, undefined, good]) {

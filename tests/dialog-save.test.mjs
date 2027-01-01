@@ -285,7 +285,40 @@ test("an undone draft on offer is not lost when another text is saved", async ()
   await again.close();
 });
 
+test("pictures alone are a note too, and Undo brings them back", async () => {
+  const dialog = await open({ files: { [CLIP]: "pixels" } });
+  dialog.view.addAttachments(["/srv/sandbox/plan.pdf"], dialog.cx);
+  assert.equal(dialog.find("zs-save").handlers.click, undefined, "a PDF alone is no draft");
+  dialog.view.addAttachments([CLIP], dialog.cx);
+  await dialog.pressKey("s", MAC_SAVE);
+  const [copy] = copies(dialog);
+  assert.match(notesIn(dialog), /^## \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\n\nAttachments:\n/);
+  assert.ok(notesIn(dialog).endsWith(`- /srv/sandbox/plan.pdf\n- ${copy}\n`));
+  assert.equal(closedItself(dialog), true);
+  const [pill] = await dialog.openPills();
+  await dialog.close();
+  await pill.click("zs-undo-btn");
+  assert.equal(notesIn(dialog)?.trim() || null, null);
+  assert.deepEqual(copies(dialog), []);
+  const again = await dialog.openBeside({ props: {} });
+  assert.deepEqual(
+    again.view.attachments.map((file) => file.path),
+    ["/srv/sandbox/plan.pdf", CLIP],
+  );
+  await again.close();
+});
+
 // ---- the person's own command ----
+
+test("pictures alone are not given to a save command, which takes text only", async () => {
+  const dialog = await open({ settings: { saveCommand: MINE } });
+  dialog.view.addAttachments(["/srv/a.png"], dialog.cx);
+  await dialog.click("zs-save");
+  assert.match(dialog.textIn("zs-status"), /takes text only/);
+  assert.deepEqual([mine(dialog), notesIn(dialog)], [[], null]);
+  assert.equal(dialog.view.attachments.length, 1);
+  assert.equal(closedItself(dialog), false);
+});
 
 test("a save command gets the text as one argument, in the home folder, with no Undo", async () => {
   const dialog = await open({ settings: { saveCommand: MINE } });

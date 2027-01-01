@@ -444,8 +444,8 @@
     {
       "id": "QT64",
       "file": "main.js",
-      "find": "...this.quotaNoticePatch };",
-      "replace": "};",
+      "find": "        ...this.quotaNoticePatch,\n",
+      "replace": "",
       "what": "an answer to the line is lost when the window closes at once"
     },
     {

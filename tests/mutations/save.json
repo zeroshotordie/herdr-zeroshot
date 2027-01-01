@@ -430,15 +430,15 @@
     {
       "id": "SV62",
       "file": "main.js",
-      "find": "const untouched = this.text === savedText && paths",
-      "replace": "const untouched = paths",
+      "find": "const untouched = sameDraft(this, {",
+      "replace": "const untouched = sameDraft({ text: savedText, attachments: this.attachments }, {",
       "what": "what was typed while a save ran is cleared"
     },
     {
       "id": "SV63",
       "file": "main.js",
-      "find": " && paths(this.attachments) === paths(savedAttachments);",
-      "replace": ";",
+      "find": "const untouched = sameDraft(this, {",
+      "replace": "const untouched = sameDraft({ text: this.text, attachments: savedAttachments }, {",
       "what": "a file added while a save ran is dropped"
     },
     {
@@ -556,7 +556,7 @@
     {
       "id": "SV80",
       "file": "main.js",
-      "find": "const waits = !this.settingsRead && hasLaunchableText(this.text);",
+      "find": "const waits = !this.settingsRead && hasLaunchableDraft(this.text, this.attachments);",
       "replace": "const waits = false;",
       "what": "a save pressed before the settings were read goes into the notes file"
     },
@@ -570,8 +570,8 @@
     {
       "id": "SV82",
       "file": "main.js",
-      "find": "spec = this.settingsRead ? this.saveSpecFor(savedText) :",
-      "replace": "spec = true ? this.saveSpecFor(savedText) :",
+      "find": "spec = this.settingsRead\n",
+      "replace": "spec = true\n",
       "what": "a save whose settings never came goes into the notes file"
     },
     {
