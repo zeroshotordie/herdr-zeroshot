@@ -512,7 +512,6 @@ test("a picture alone is rewritten without an empty request in it, and Jev is no
 });
 
 test("a picture alone goes out with the safe request when there is no rewrite", async () => {
-  const opening = new RegExp(`^${rewrite.IMAGE_ONLY_FALLBACK_PROMPT.replace(/[()?.]/g, "\\$&")}`);
   for (const [job, how] of [
     [{ launchMode: "raw" }, {}],
     [{ imagesForRewrite: false }, {}],
@@ -522,7 +521,7 @@ test("a picture alone goes out with the safe request when there is no rewrite", 
   ]) {
     const { res, asked } = await launch({ rawPrompt: "", ...job }, how);
     assert.equal(res.usedRewrite, false, JSON.stringify([job, how]));
-    assert.match(res.finalPrompt, opening);
+    assert.equal(res.finalPrompt.startsWith(rewrite.IMAGE_ONLY_FALLBACK_PROMPT), true);
     assert.equal(res.finalPrompt.includes("PICTURE-WORD"), false);
     assert.equal(res.cleanTitle, "Image: error.png");
     assert.deepEqual(asked.jev, []);

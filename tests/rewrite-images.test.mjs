@@ -629,10 +629,22 @@ test("stopped halfway, the shell stops the program and takes the copies with it"
   for (const name of ["img-0.png", "in.jsonl", "the person's own.txt"]) fs.writeFileSync(path.join(folder, name), "x");
   // Its end is the shell's own: a program left running would keep the output open for longer.
   const pidFile = pc.at("tmp", "pid");
-  const child = spawn("sh", ["-c", script.args[1], "sh", "sh", "-c", 'echo $$ > "$0"; exec sleep 30', pidFile], {
-    cwd: folder,
-    stdio: "ignore",
-  });
+  const scriptFile = pc.at("tmp", "run.sh");
+  fs.writeFileSync(scriptFile, script.args[1]);
+  const child = spawn(
+    "sh",
+    [
+      scriptFile,
+      process.execPath,
+      "-e",
+      'require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 30000);',
+      pidFile,
+    ],
+    {
+      cwd: folder,
+      stdio: "ignore",
+    },
+  );
   const ended = new Promise((resolve) => child.once("exit", resolve));
   while (!fs.existsSync(pidFile) || fs.readFileSync(pidFile, "utf8") === "") {
     await new Promise((resolve) => setTimeout(resolve, 20));
